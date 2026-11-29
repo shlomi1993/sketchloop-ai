@@ -32,7 +32,8 @@
 /* Theme-matched packaged icons beside the page title. */
 #header { align-items: center; gap: 12px; flex-wrap: nowrap; }
 #logo-box { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
-#logo { width: 48px; height: 48px; display: block; }
+/* Cropped to the drawing and raised so the loop centers on the title while the star rises above it. */
+#logo { width: 58px; height: 34px; display: block; position: relative; top: -4px; }
 #logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
 #logo .logo-dark { display: none; }
 .dark #logo .logo-light { display: none; }

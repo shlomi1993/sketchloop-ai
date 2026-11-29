@@ -32,6 +32,9 @@ DEFAULT_ROTATION_BY_SOURCE: Final = {SketchSource.WEBCAM: Rotation.DEG_180, Sket
 STATIC_DIR: Final = Path(__file__).parent / "static"
 STYLESHEET_PATH: Final = STATIC_DIR / "ui.css"
 SCRIPT_PATH: Final = STATIC_DIR / "ui.js"
+FAVICON_PATH: Final = STATIC_DIR / "sketchloop-icon-light.svg"
+ICON_VIEWBOX: Final = 'viewBox="71 16 655 655"'
+LOGO_VIEWBOX: Final = 'viewBox="91 164 614 358"'
 
 FAKE_BACKEND_PREFIX: Final = "**Fake backend:** these images are deterministic noise, not output from a real model."
 STALE_FRAME_MESSAGE: Final = "The webcam stopped sending frames. Restart it and try again."
@@ -106,10 +109,11 @@ def build_header_logo() -> str:
     Returns:
         str: Accessible logo markup with theme-specific image variants.
     """
-    # Embed packaged icons so the app needs no repository path or extra file-serving permission.
+    # Embed packaged icons cropped to their drawing, so the app needs no repository path or extra file-serving permission.
     images = []
     for mode in ("light", "dark"):
-        encoded = b64encode((STATIC_DIR / f"sketchloop-icon-{mode}.svg").read_bytes()).decode("ascii")
+        svg = (STATIC_DIR / f"sketchloop-icon-{mode}.svg").read_text(encoding="utf-8").replace(ICON_VIEWBOX, LOGO_VIEWBOX)
+        encoded = b64encode(svg.encode("utf-8")).decode("ascii")
         images.append(f'<img class="logo-{mode}" src="data:image/svg+xml;base64,{encoded}" alt="">')
 
     return '<span id="logo" role="img" aria-label="SketchLoop logo">' + "".join(images) + '</span>'
@@ -1033,8 +1037,8 @@ def serve_app(app: gr.Blocks, controller: AppController) -> None:
     # Show only the "Built with Gradio" footer link and keep no call history, so participants find no API or settings pages.
     head = f"<script>{SCRIPT_PATH.read_text(encoding='utf-8')}</script>"
     app.launch(server_name=SERVER_HOST, share=False, ssr_mode=False, inbrowser=True, theme=THEME, css_paths=[STYLESHEET_PATH],
-               head=head, allowed_paths=[str(controller.store.root.resolve())], max_file_size="20mb", show_error=False,
-               footer_links=STUDY_FOOTER_LINKS, run_history=False)
+               head=head, favicon_path=FAVICON_PATH, allowed_paths=[str(controller.store.root.resolve())], max_file_size="20mb",
+               show_error=False, footer_links=STUDY_FOOTER_LINKS, run_history=False)
 
 
 def launch_app(controller: AppController, *, capture_interval_seconds: float = 0.5) -> None:
