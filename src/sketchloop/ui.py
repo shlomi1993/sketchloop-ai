@@ -121,10 +121,9 @@ def build_setting_row(label: str, choices: tuple[str, ...], active: str) -> str:
     for value in values:
         selected = value == active
         state = " selected" if selected else ""
-        suffix = '<span class="setting-check" aria-hidden="true">✓</span>' if selected else ""
         description = ' aria-label="' + escape(value, quote=True) + ', active"' if selected else ""
         text = f'<span class="setting-label">{escape(value)}</span>'
-        chips.append(f'<span class="setting-value{state}"{description}>{suffix}{text}</span>')
+        chips.append(f'<span class="setting-value{state}"{description}>{text}</span>')
 
     return f'<div class="setting-row"><span class="setting-key">{escape(label)}</span><div class="setting-values">{"".join(chips)}</div></div>'  # noqa: E501
 
@@ -436,7 +435,7 @@ class SketchPage:
         # Keep every tab in step with the shared canvas and lock its shape during a drawing.
         width, height = self.controller.canvas_size
         orientation = "Portrait" if height > width else "Landscape"
-        return gr.Radio(value=orientation, interactive=not is_drawing_open(self.controller.latest_drawing()))
+        return gr.Radio(value=orientation, interactive=not is_drawing_open(self.controller.latest_drawing()), render=False)
 
     def change_canvas_orientation(self, orientation: str) -> gr.Radio:
         """
@@ -903,7 +902,11 @@ class SketchPage:
         # A logo placeholder beside the title.
         with gr.Row(elem_id="header"):
             gr.HTML('<div id="logo">SL</div>', elem_id="logo-box")
-            gr.Markdown("# SketchLoop")
+            gr.Markdown("# SketchLoop", elem_id="page-title")
+            gr.HTML('<div class="theme-options" role="group" aria-label="Color theme">'
+                    '<button type="button" data-sketchloop-theme="light" aria-pressed="false">Light</button>'
+                    '<button type="button" data-sketchloop-theme="dark" aria-pressed="false">Dark</button></div>',
+                    elem_id="theme-switch")
 
         with gr.Row(equal_height=True):
             # The large sketch, and below it the camera beside its source and rotation.

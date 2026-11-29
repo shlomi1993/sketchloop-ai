@@ -78,7 +78,7 @@ The download script fetches about 7 GB into the git-ignored `models/` folder and
 
 ## Using the browser page
 
-Run `sketchloop`, which is short for `sketchloop start`. The page is served on 127.0.0.1 only, with no share link and Gradio analytics off.
+Run `sketchloop`, which is short for `sketchloop start`. The page is served on 127.0.0.1 only, with no share link and Gradio analytics off. Use Light or Dark in the header to change the whole page. The browser remembers your choice and uses the system preference until you choose.
 
 The page is for guided drawing. The experimenter types an experiment name such as `participant1_car`, chooses With AI or Without AI, and presses Start. The name becomes the session folder, as in `runs/participant1_car/`. While the drawing is open, the page saves the sketch every 2 s. With AI, **Suggest a prompt** and **Suggest next strokes** appear, and suggested parts show in color over the live sketch. Each suggestion is checked against what is drawn next and recorded as followed, not followed, or undetermined, part by part. The participant never sees these decisions, and `sketchloop dev show` prints them. Image generation stays available from the command line with `sketchloop dev run`.
 

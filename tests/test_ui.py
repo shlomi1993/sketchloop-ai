@@ -176,9 +176,16 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     system = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "system")
     assert "System settings" in system.value and "templates" in system.value, "The panel must name the prompt suggester"
 
+    # Theme choices live in the header and operate locally without adding drawing actions.
+    theme = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "theme-switch")
+    assert 'data-sketchloop-theme="light"' in theme.value, "The header must offer light mode"
+    assert 'data-sketchloop-theme="dark"' in theme.value, "The header must offer dark mode"
+
     # The prompt names no object, the condition has no default, and the panel starts open so the webcam can start.
     prompts = [block for block in blocks if isinstance(block, gradio.Textbox) and block.label == "Prompt"]
     assert [box.placeholder for box in prompts] == [ui.STUDY_PROMPT_PLACEHOLDER], f"Unexpected prompt boxes {prompts}"
+    radio_labels = [block.label for block in blocks if isinstance(block, gradio.Radio)]
+    assert radio_labels == ["Source", "Sketch orientation", "Condition"], f"Unexpected choice controls {radio_labels}"
     conditions = [block for block in blocks if isinstance(block, gradio.Radio) and block.label == "Condition"]
     assert len(conditions) == 1 and conditions[0].value is None, "The condition must have no default"
 
