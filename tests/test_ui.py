@@ -170,7 +170,7 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     assert "# SketchLoop" in texts and controller.describe_backend() not in texts[0], f"Unexpected header {texts[0]!r}"
     system = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "system")
     assert "System settings" in system.value and "templates" not in system.value, "Removed prompt suggestions must not appear"
-    assert "Image generation" not in system.value and "Next strokes" in system.value, "Only active page settings should appear"
+    assert "Image generation" not in system.value and "Next strokes" not in system.value, "Only active settings expected"
 
     # Finish follows the experiment status in the layout rather than sitting beside Start.
     experiment_status = next(block for block in blocks if getattr(block, "elem_id", None) == "experimenter-status")

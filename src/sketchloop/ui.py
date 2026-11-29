@@ -868,11 +868,8 @@ class SketchPage:
         """
         controller = self.controller
         strokes = controller.stroke_suggester
-        groups = [
-            ("Next strokes", build_setting_row("Suggester", tuple(STROKE_SUGGESTERS), identify_component(strokes))
-             + build_runtime_rows(strokes, strokes.controls)),
-        ]
-        cards = "".join(f'<section class="settings-group"><h4>{title}</h4>{rows}</section>' for title, rows in groups)
+        rows = build_setting_row("Suggester", tuple(STROKE_SUGGESTERS), identify_component(strokes))
+        cards = f'<section class="settings-group">{rows + build_runtime_rows(strokes, strokes.controls)}</section>'
         warnings = "".join(f'<p class="settings-warning">{escape(warning)}</p>'
                            for warning in controller.list_stand_in_warnings(include_prompt_suggester=False))
         return f'<div class="system-settings"><h3>System settings</h3>{cards}{warnings}</div>'  # noqa: E501
