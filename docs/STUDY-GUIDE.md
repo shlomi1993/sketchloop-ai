@@ -22,9 +22,9 @@ Wait until the terminal says next-stroke suggestions are ready, about 30 s. Fix 
 
 1. Give the participant a fresh sheet and tell them the task.
 2. Open the Experimenter panel and check that the camera shows the whole sheet.
-3. Enter a name such as `p1_car_ai`, choose With AI or Without AI, and press Start.
-4. The participant draws. In the AI condition they can ask for suggestions.
-5. When they are done, press Finish twice.
+3. Enter a name such as `p1_car_ai`, choose With AI or Without AI, enter an optional Initial prompt, and press Start.
+4. Initial prompt stays visible and locked. The participant draws and can edit Guidance prompt. In the AI condition they can ask for suggestions using both prompts.
+5. When they are done, press Finish once to save the final frame and guidance. A failed capture or save leaves the drawing open for retry.
 
 Use one browser tab only. Reloading the page is safe. If an amber "check needed" alert appears, fix the camera before continuing.
 

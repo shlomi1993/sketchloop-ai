@@ -121,6 +121,8 @@ class DrawingView:
     condition: StudyCondition | None = None  # Study condition, None outside study mode
     suggestions_enabled: bool = True  # Whether the page offers AI help, next-stroke and prompt suggestions, in this drawing
     started_at: datetime | None = None  # Local start time for the experimenter's status line, None only in page tests
+    initial_prompt: str | None = None  # Frozen starting prompt, None for older or library-only drawings
+    guidance_prompt: str = ""  # Latest saved guidance prompt
     latest_suggestion_failed: bool = False  # Whether the latest suggestion failed, so the page can word it for the participant
 
 
@@ -189,6 +191,7 @@ def build_drawing_view(drawing: GuidedDrawing, experiment: str | None) -> Drawin
                        suggestion_lines=tuple(describe_suggestion(suggestion) for suggestion in record.suggestions),
                        condition=record.study.condition if record.study else None,
                        suggestions_enabled=record.suggestions_enabled, started_at=record.started_at.astimezone(),
+                       initial_prompt=record.initial_prompt, guidance_prompt=record.guidance_prompt,
                        latest_suggestion_failed=bool(record.suggestions) and record.suggestions[-1].failure is not None)
 
 
@@ -463,12 +466,13 @@ class AppController:
         model = self.suggester.identity.model_id
         return f"Prompt suggestions: {model.reason if isinstance(model, Unavailable) else model}."
 
-    def list_stand_in_warnings(self) -> tuple[str, ...]:
+    def list_stand_in_warnings(self, *, include_prompt_suggester: bool = True) -> tuple[str, ...]:
         """
         Warn about each suggester that stands in for a real one, so a study does not run with them by mistake.
         """
+        show_templates = include_prompt_suggester and isinstance(self.suggester, TemplateSuggester)
         warnings = (FAKE_STROKES_WARNING if isinstance(self.stroke_suggester, FakeStrokeSuggester) else None,
-                    TEMPLATE_PROMPTS_WARNING if isinstance(self.suggester, TemplateSuggester) else None)
+                    TEMPLATE_PROMPTS_WARNING if show_templates else None)
         return tuple(warning for warning in warnings if warning is not None)
 
     def run_round(self, sketch: Path | np.ndarray | None, source: SketchSource, prompt: str, *, n_candidates: int,
@@ -599,7 +603,8 @@ class AppController:
         short_side, long_side = sorted(self.canvas_size)
         self.canvas_size = (short_side, long_side) if orientation == "Portrait" else (long_side, short_side)
 
-    def start_drawing(self, name: str, condition: StudyCondition | None = None) -> DrawingView:
+    def start_drawing(self, name: str, condition: StudyCondition | None = None, *,
+                      initial_prompt: str | None = None) -> DrawingView:
         """
         Start a named experiment as a new session folder and open its first drawing, as a study drawing when given a condition.
 
@@ -607,6 +612,7 @@ class AppController:
             name (str): Experiment name, such as participant1_car, which also names the session folder.
             condition (StudyCondition | None, optional): Study condition, where without AI the drawing offers no suggestions, or
                 None outside study mode. Defaults to None.
+            initial_prompt (str | None, optional): Starting text to freeze, or None for legacy callers. Defaults to None.
 
         Returns:
             DrawingView: The open drawing as the page shows it.
@@ -627,11 +633,30 @@ class AppController:
         offers_ai = study is None or study.condition == StudyCondition.AI
         drawing = session.start_drawing(self.stroke_suggester if offers_ai else None, canvas_width=width, canvas_height=height,
                                         save_interval_seconds=self.save_interval_seconds, follow_detector=self.follow_detector,
-                                        study=study)
+                                        study=study, initial_prompt=initial_prompt)
 
         # Forget the cached prompt list, so the first prompt suggestion of the experiment runs the suggester.
         self._suggestions, self._suggestion_index, self._suggested_signature = (), 0, None
         return build_drawing_view(drawing, session.name)
+
+    def save_guidance_prompt(self, prompt: str, experiment: str | None, drawing_number: int) -> None:
+        # Refuse edits sent by an old tab after a different drawing has started.
+        """
+        Save guidance only for the expected open drawing.
+
+        Args:
+            prompt (str): Guidance text to save.
+            experiment (str | None): Expected experiment name.
+            drawing_number (int): Expected drawing number.
+
+        Returns:
+            None: None.
+        """
+        drawing = self._find_open_drawing()
+        if drawing is None or self.session.name != experiment or drawing.record.number != drawing_number:
+            raise SketchLoopError("This drawing is no longer open. Reload the page before editing guidance.")
+
+        drawing.save_guidance_prompt(prompt)
 
     def suggest_strokes(self, sketch: Path | np.ndarray | None, source: SketchSource, prompt: str, *, rotation: int,
                         seed: int | None = None, frame_age_seconds: float | None = None,
@@ -654,6 +679,13 @@ class AppController:
         """
         # Check the inputs before reading any file, then suggest with the prompt box text exactly as typed, empty included.
         drawing = self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
+
+        # Preserve both raw fields and record the combined model input in the suggestion request.
+        if drawing.record.initial_prompt is not None:
+            drawing.save_guidance_prompt(prompt)
+            initial = drawing.record.initial_prompt
+            prompt = f"Initial prompt: {initial}\nGuidance prompt: {prompt}" if initial and prompt else initial or prompt
+
         captured = capture_browser_sketch(sketch)
         suggestion = drawing.suggest(captured, source=source, rotation=rotation, prompt=prompt, seed=seed,
                                      frame_age_seconds=frame_age_seconds, prompt_suggestion_id=prompt_suggestion_id)

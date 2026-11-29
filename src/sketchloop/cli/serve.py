@@ -11,21 +11,10 @@ from rich.console import Console
 
 from sketchloop.app import AppController
 from sketchloop.cli.common import make_configured_generator
-from sketchloop.components import make_evaluator, make_preprocessor, make_prompt_suggester, make_store, make_stroke_suggester
+from sketchloop.components import make_evaluator, make_preprocessor, make_store, make_stroke_suggester
 from sketchloop.domain import SketchLoopError
 from sketchloop.settings import Settings
 from sketchloop.stroke_suggestion import StrokeSuggester
-from sketchloop.suggestion import PromptSuggester
-
-
-def warm_up_suggester(suggester: PromptSuggester, console: Console) -> None:
-    """
-    Load the suggestion model in the background, printing why suggestions are unavailable if it cannot load.
-    """
-    try:
-        suggester.warm_up()
-    except SketchLoopError as error:
-        console.print(f"Prompt suggestions are unavailable: {error}", style="yellow", markup=False, soft_wrap=True)
 
 
 def warm_up_stroke_suggester(suggester: StrokeSuggester, width: int, height: int, console: Console) -> None:
@@ -56,17 +45,13 @@ def make_controller(settings: Settings, console: Console) -> AppController:
     store = make_store(settings.storage)
     generator, setup_seconds = make_configured_generator(settings, console)
 
-    # Build the configured prompt suggester apart from the image backend, and load any model in the background.
-    suggester = make_prompt_suggester(settings)
-    threading.Thread(target=warm_up_suggester, args=(suggester, console), daemon=True).start()
-
     # Warm up the configured next-stroke suggester at the canvas size, so the first press does not wait for the model.
     drawing = settings.drawing
     stroke_suggester = make_stroke_suggester(settings)
     warm_up_arguments = (stroke_suggester, drawing.canvas_width, drawing.canvas_height, console)
     threading.Thread(target=warm_up_stroke_suggester, args=warm_up_arguments, daemon=True).start()
     controller = AppController(generator, store, make_evaluator(settings),
-                               preprocessor=make_preprocessor(settings.preprocessing), suggester=suggester,
+                               preprocessor=make_preprocessor(settings.preprocessing),
                                generator_setup_seconds=setup_seconds, stroke_suggester=stroke_suggester,
                                canvas_size=(drawing.canvas_width, drawing.canvas_height),
                                save_interval_seconds=drawing.save_interval_seconds)
@@ -82,7 +67,7 @@ def announce_study_mode(controller: AppController, console: Console) -> None:
     Say that the page is in study mode, and warn about each suggester that stands in for a real one.
     """
     console.print("Serving the study page: participants see the sketch, the prompt, and AI help only in the AI condition.")
-    for warning in controller.list_stand_in_warnings():
+    for warning in controller.list_stand_in_warnings(include_prompt_suggester=False):
         console.print(warning, style="yellow", markup=False, soft_wrap=True)
 
 

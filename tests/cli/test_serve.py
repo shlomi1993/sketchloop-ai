@@ -2,23 +2,19 @@
 Tests that the ui subcommand launches the page with telemetry off and the settings applied.
 """
 
-import io
 import os
 import pytest
 import sys
 import types
 
 from pathlib import Path
-from rich.console import Console
 
 import sketchloop
 from sketchloop.app import AppController
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.cli import main
-from sketchloop.cli.serve import warm_up_suggester
-from sketchloop.experiments import load_session
 from sketchloop.stroke_suggesters.fake import FakeStrokeSuggester
-from sketchloop.suggestion import FLORENCE_MODEL, FlorenceSuggester, SuggestionError, TemplateSuggester
+from sketchloop.suggestion import TemplateSuggester
 
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
@@ -106,10 +102,8 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     controller_runs = config_controller.store.root.resolve()
     assert controller_runs == (config_dir / "file-runs").resolve(), f"Runs must sit next to the file, got {controller_runs}"
 
-    # The file's Florence-2 prompt suggester reads its model from the same [models] folder as the backend.
-    suggester_folder = config_controller.suggester._model_folder.resolve()
-    expected_folder = (config_dir / "weights" / FLORENCE_MODEL.folder).resolve()
-    assert suggester_folder == expected_folder, f"The suggester must read {expected_folder}, got {suggester_folder}"
+    # A legacy prompt setting never creates or loads a prompt model for the page.
+    assert isinstance(config_controller.suggester, TemplateSuggester), "The page must not instantiate Florence-2"
 
     # The controller holds the file's stroke suggester and drawing settings.
     assert isinstance(config_controller.stroke_suggester, FakeStrokeSuggester), f"Bad suggester {config_controller}"
@@ -123,7 +117,7 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_cli_ui_builds_prompt_suggester_from_settings(tmp_path: Path,
                                                       launches: list[tuple[AppController, dict[str, object]]]) -> None:
     """
-    The ui command builds the templates by default and Florence-2 from the file, which warns and records a failed press.
+    The page ignores legacy prompt model settings and never constructs Florence-2.
     """
     config = tmp_path / "prompts.toml"
     config.write_text('[prompt_suggester]\nname = "florence"\n\n[models]\ndir = "no-weights"\n', encoding="utf-8")
@@ -131,22 +125,10 @@ def test_cli_ui_builds_prompt_suggester_from_settings(tmp_path: Path,
     florence_exit = main(["start", "--backend", "fake", "--stroke-suggester", "fake", "--config", str(config)])
     default_controller, florence_controller = launches[0][0], launches[1][0]
 
-    # The templates are the default with the fake backend, and the file chooses Florence-2 with the fake backend too.
+    # Legacy settings remain readable, but neither launch creates or loads a prompt model.
     assert (default_exit, florence_exit) == (0, 0), f"Expected two launches, got {default_exit}, {florence_exit}"
-    assert isinstance(default_controller.suggester, TemplateSuggester), f"Got {type(default_controller.suggester).__name__}"
-    assert isinstance(florence_controller.suggester, FlorenceSuggester), f"Got {type(florence_controller.suggester).__name__}"
-
-    # The warm-up prints why Florence-2 is unavailable without weights.
-    output = io.StringIO()
-    warm_up_suggester(florence_controller.suggester, Console(file=output, width=200))
-    assert "Prompt suggestions are unavailable: Model folder" in output.getvalue(), f"Got {output.getvalue()!r}"
-
-    # A press is then refused with the download hint and recorded as failed in the next round.
-    with pytest.raises(SuggestionError, match="download_models.py"):
-        florence_controller.request_prompt_suggestion(EXAMPLE_SKETCH, 0, False)
-    florence_controller.run_round(EXAMPLE_SKETCH, "upload", "a chair", n_candidates=1)
-    recorded = load_session(florence_controller.session.folder).rounds[0].prompt_suggestions
-    assert [item.status for item in recorded] == ["failed"], f"Expected one failed press, got {recorded}"
+    assert isinstance(default_controller.suggester, TemplateSuggester), "Default launch must be model-free for prompts"
+    assert isinstance(florence_controller.suggester, TemplateSuggester), "Legacy Florence setting must not load a prompt model"
 
 
 def test_cli_ui_warns_about_stand_ins(capsys: pytest.CaptureFixture[str],
@@ -157,6 +139,6 @@ def test_cli_ui_warns_about_stand_ins(capsys: pytest.CaptureFixture[str],
     exit_code = main(["start", "--backend", "fake", "--stroke-suggester", "fake"])
     output = " ".join(capsys.readouterr().out.split())
 
-    # Both stand-ins are named before the page opens.
+    # Only the active stroke stand-in is named before the page opens.
     assert exit_code == 0 and len(launches) == 1, f"Expected one launch, got {exit_code}"
-    assert "fake stroke suggester" in output and "fixed style templates" in output, f"Missing warnings in {output}"
+    assert "fake stroke suggester" in output and "fixed style templates" not in output, f"Unexpected warnings in {output}"

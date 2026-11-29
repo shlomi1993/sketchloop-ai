@@ -16,7 +16,6 @@ from sketchloop.components import (
     FAKE_BACKEND,
     GENERATORS,
     NO_RUN_SKETCH_MESSAGE,
-    PROMPT_SUGGESTERS,
     STROKE_SUGGESTERS,
     check_component_names,
 )
@@ -66,7 +65,6 @@ FLAG_SETTINGS: Final[dict[str, dict[str, str]]] = {
         "mode": "generator.diffusers.mode",
         "precision": "generator.diffusers.precision",
         "stroke_suggester": "stroke_suggester.name",
-        "prompt_suggester": "prompt_suggester.name",
     },
     Command.RERUN: {"runs_dir": "storage.runs_dir"},
     Command.STUDY: {"runs_dir": "storage.runs_dir"},
@@ -230,7 +228,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ui_parser.add_argument("--mode", type=GenerationMode, choices=list(GenerationMode), default=unset, help="mode of a real backend. Defaults to fast on CPU and quality on a GPU")  # noqa: E501
     ui_parser.add_argument("--precision", type=TorchPrecision, choices=list(TorchPrecision), default=unset, help="precision of a real backend. Defaults to float16 on a GPU and float32 on CPU")  # noqa: E501
     ui_parser.add_argument("--stroke-suggester", choices=list(STROKE_SUGGESTERS), default=unset, help="next-stroke suggester behind Suggest next strokes. Defaults to fake")  # noqa: E501
-    ui_parser.add_argument("--prompt-suggester", choices=list(PROMPT_SUGGESTERS), default=unset, help="prompt suggester behind Suggest a prompt. Defaults to templates")  # noqa: E501
     ui_parser.add_argument("--config", type=Path, help=CONFIG_HELP)
 
     # Export the study's final drawings under random codes, or summarize its drawings.

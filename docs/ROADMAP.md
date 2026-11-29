@@ -31,7 +31,7 @@ If the project becomes a thesis, the study extends to professional artists: 40 m
 
 ## Next bounded task
 
-T09 continuation revision (S01): review the [InstructPix2Pix trial](research/instructpix2pix-continuation-trial.md) with the owner before choosing another method. Neither the earlier masking comparison nor this 18-call instruction-editing trial demonstrated dependable small continuations. A larger editor needs a memory plan and download approval. The two-prompt UI, removal of prompt suggestions, and one-click Finish remain pending a separate workflow slice.
+T09 continuation revision (S01): review the [InstructPix2Pix trial](research/instructpix2pix-continuation-trial.md) with the owner before choosing another method. Neither the earlier masking comparison nor this 18-call instruction-editing trial demonstrated dependable small continuations. A larger editor needs a memory plan and download approval. The two-prompt UI, removal of page prompt suggestions, and one-click Finish are implemented in the current workflow slice. See [ADR 0030](decisions/0030-initial-and-guidance-prompts.md).
 
 T10 CLI usability refinement: `sketchloop start` opens the UI, development commands are grouped under visible `sketchloop dev`, and study summary and export stay top-level. This preserves R06, R07, R09, and S03 to S05 behavior. See [ADR 0027](decisions/0027-start-and-development-commands.md).
 

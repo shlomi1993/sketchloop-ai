@@ -283,8 +283,23 @@ class SketchSession:
 
     def start_drawing(self, suggester: StrokeSuggester | None, *, canvas_width: int, canvas_height: int,
                       save_interval_seconds: float, follow_detector: FollowDetector | None = None,
-                      study: DrawingStudy | None = None) -> GuidedDrawing:
+                      study: DrawingStudy | None = None, initial_prompt: str | None = None) -> GuidedDrawing:
         # Allow one open drawing at a time, so captures and suggestions always belong to a single drawing.
+        """
+        Start the next drawing with a fixed canvas and initial prompt.
+
+        Args:
+            suggester (StrokeSuggester | None): Stroke suggester or None without AI.
+            canvas_width (int): Canvas width in pixels.
+            canvas_height (int): Canvas height in pixels.
+            save_interval_seconds (float): Seconds between saved captures.
+            follow_detector (FollowDetector | None): Follow detector or None for the default.
+            study (DrawingStudy | None): Study condition or None.
+            initial_prompt (str | None): Frozen starting text or None for legacy callers.
+
+        Returns:
+            GuidedDrawing: Newly saved open drawing.
+        """
         if self.drawings and self.drawings[-1].is_open:
             raise SketchLoopError(f"Drawing {self.drawings[-1].record.number} is still open. Finish it before starting another.")
 
@@ -298,7 +313,7 @@ class SketchSession:
         self.ensure_session_record()
         drawing = GuidedDrawing(self.store, self.session_id, len(self.drawings) + 1, suggester, canvas_width=canvas_width,
                                 canvas_height=canvas_height, save_interval_seconds=save_interval_seconds,
-                                follow_detector=follow_detector, study=study)
+                                follow_detector=follow_detector, study=study, initial_prompt=initial_prompt)
         self.drawings.append(drawing)
         return drawing
 

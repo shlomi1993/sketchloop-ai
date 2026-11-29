@@ -343,6 +343,14 @@ def test_drawing_survives_failed_saves(sheet_capture: CapturedSketch, make_promp
     assert drawing.record.prompt_suggestions == (), f"The entry must be removed, got {drawing.record.prompt_suggestions}"
     assert store.drawings[(SESSION_ID, 1)].prompt_suggestions == (), "The store must not hold the unsaved entry"
 
+    # A failed guidance save keeps the last saved text, and a retry persists the edit.
+    store.failures_left = 1
+    with pytest.raises(StoreError, match="No space left"):
+        drawing.save_guidance_prompt("add wheels")
+    assert drawing.record.guidance_prompt == "", "A failed save must roll back the guidance edit"
+    drawing.save_guidance_prompt("add wheels")
+    assert store.drawings[(SESSION_ID, 1)].guidance_prompt == "add wheels", "A retry must persist guidance"
+
     # A failed finish leaves the drawing and its last window open, so finishing again ends and decides it.
     suggest(drawing, sheet_capture)
     store.failures_left = 1
@@ -385,7 +393,8 @@ def test_drawing_saved_by_older_versions_loads(sheet_capture: CapturedSketch) ->
     unaligned = json.loads(json.dumps(data))
 
     # Delete what T09 slices and T10 added, standing in for a drawing saved before them.
-    for key in ("rule", "interval_jpeg_quality", "study", "prompt_suggestions", "final_prompt", "final_prompt_origin"):
+    for key in ("rule", "interval_jpeg_quality", "study", "prompt_suggestions", "final_prompt", "final_prompt_origin",
+                "initial_prompt", "guidance_prompt"):
         del data[key]
     for capture in data["captures"]:
         del capture["filled"]
@@ -393,6 +402,7 @@ def test_drawing_saved_by_older_versions_loads(sheet_capture: CapturedSketch) ->
     del data["suggestions"][0]["window"], data["suggestions"][0]["decision"], data["suggestions"][0]["prompt_origin"]
     loaded = drawing_from_dict(data)
     suggestion, alignment = loaded.suggestions[0], loaded.captures[1].follow.alignment
+    assert loaded.initial_prompt is None and loaded.guidance_prompt == "", "Old drawings must have no invented prompts"
 
     # The older drawing has no rule, window, decision, masks, or study fields, and its scores can still be decided.
     assert loaded.rule is None and suggestion.window is None and suggestion.decision is None, f"Unexpected {suggestion}"

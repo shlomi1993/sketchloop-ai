@@ -98,11 +98,15 @@ def test_cli_without_command_opens_ui_with_settings(tmp_path: Path) -> None:
 
 def test_cli_ui_chooses_suggesters(tmp_path: Path) -> None:
     """
-    The ui suggester flags choose the stroke and prompt suggesters and override the settings file.
+    The stroke suggester flag chooses the page model and the removed prompt flag is rejected.
     """
     (tmp_path / "sketchloop.toml").write_text('[prompt_suggester]\nname = "templates"\n', encoding="utf-8")
-    settings = parse_args(["start", "--stroke-suggester", "controlnet", "--prompt-suggester", "florence"]).settings
+    settings = parse_args(["start", "--stroke-suggester", "controlnet"]).settings
 
     # Each flag sets its suggester's registry name over the file.
     chosen = (settings.stroke_suggester.name, settings.prompt_suggester.name)
-    assert chosen == ("controlnet", "florence"), f"Expected the flags' suggesters, got {chosen}"
+    assert chosen == ("controlnet", "templates"), f"Expected the stroke flag and legacy default, got {chosen}"
+
+    # Removed prompt suggestions have no page option.
+    with pytest.raises(SystemExit):
+        parse_args(["start", "--prompt-suggester", "florence"])

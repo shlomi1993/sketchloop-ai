@@ -16,7 +16,7 @@ from typing import Final, TypeAlias
 
 from sketchloop.app import NO_FRAME_MESSAGE, AppController, DrawingView, SuggestionView
 from sketchloop.backends.diffusers import GenerationMode, TorchDevice, TorchPrecision
-from sketchloop.components import GENERATORS, PROMPT_SUGGESTERS, STROKE_SUGGESTERS
+from sketchloop.components import GENERATORS, STROKE_SUGGESTERS
 from sketchloop.domain import Rotation, SketchLoopError, SketchSource
 from sketchloop.experiments import StudyCondition
 from sketchloop.generation import ControlSpec
@@ -57,7 +57,6 @@ DRAWING_STATUS: Final = "Drawing. Tell the experimenter when you are done."
 FINISHED_STATUS: Final = "Finished. Thank you."
 DONE_REMINDER: Final = "Tell the experimenter when you are done."
 SUGGESTION_FAILED_STATUS: Final = "That suggestion did not work. Keep drawing, or press again."
-PROMPT_FAILED_STATUS: Final = "That did not work. Keep drawing, or press again."
 CONDITION_CHOICES: Final = [("With AI", StudyCondition.AI), ("Without AI", StudyCondition.NO_AI)]
 CONDITION_WORDS: Final = {StudyCondition.AI: "with AI", StudyCondition.NO_AI: "without AI"}
 CHOOSE_CONDITION_MESSAGE: Final = "Choose a condition, then start the drawing."
@@ -66,13 +65,9 @@ EXPERIMENTER_LABEL: Final = "Experimenter"
 CAMERA_STOPPED_NOTICE: Final = "**The webcam stopped sending frames, so nothing is being saved.** Open this panel and restart it."
 START_LABEL: Final = "Start drawing"
 FINISH_LABEL: Final = "Finish drawing"
-FINISH_CONFIRM_LABEL: Final = "Press again to finish"
 
 # The class that tells ui.js to close the experimenter panel once the webcam streams, after a reload during a drawing.
 CLOSE_PANEL_CLASS: Final = "close-panel-when-streaming"
-
-# Seconds a first press of Finish waits for the second, so one stray click never ends a drawing.
-FINISH_CONFIRM_SECONDS: Final = 5.0
 
 # The study page's sketch view height and its right column's width in pixels, fixed so nothing moves between conditions.
 STUDY_SKETCH_HEIGHT: Final = 560
@@ -97,8 +92,8 @@ THEME: Final = gr.themes.Default(primary_hue="indigo", neutral_hue="slate", radi
 UploadCaptureKey: TypeAlias = tuple[str | None, int, str]
 
 
-# Participant status, Suggest a prompt, Suggest next strokes, the name box, the condition, Finish, and the experimenter status.
-StudyDrawingOutputs: TypeAlias = tuple[str, gr.Button, gr.Button, gr.Textbox, gr.Radio, gr.Button, str]
+# Participant status, Suggest next strokes, name, condition, Finish, and experimenter status.
+StudyDrawingOutputs: TypeAlias = tuple[str, gr.Button, gr.Textbox, gr.Radio, gr.Button, str]
 
 # A drawing's experiment, number, open state, and suggestion count, or None before the first drawing.
 DrawingSignature: TypeAlias = tuple[str | None, int, bool, int] | None
@@ -303,13 +298,6 @@ def sign_drawing(view: DrawingView | None) -> DrawingSignature:
     return view.experiment, view.number, view.is_open, view.suggestion_count
 
 
-def is_finish_armed(armed_at: float | None, now: float) -> bool:
-    """
-    Tell whether Finish was pressed once within the confirmation window, so the next press finishes.
-    """
-    return armed_at is not None and 0 <= now - armed_at <= FINISH_CONFIRM_SECONDS
-
-
 def build_study_drawing_outputs(view: DrawingView | None, *, clear_inputs: bool = False) -> StudyDrawingOutputs:
     """
     Turn the latest drawing into the study page's statuses, the AI buttons, the start inputs, and Finish.
@@ -331,8 +319,26 @@ def build_study_drawing_outputs(view: DrawingView | None, *, clear_inputs: bool 
     name_box = gr.Textbox(info=FINISH_FIRST_MESSAGE if is_open else EXPERIMENT_NAME_HINT, interactive=not is_open, **name_update)
     condition = gr.Radio(interactive=not is_open, **condition_update)
     finish = gr.Button(value=FINISH_LABEL, interactive=is_open, visible=is_open)
-    return (describe_participant_status(view), gr.Button(visible=shows_ai), gr.Button(visible=shows_ai, interactive=shows_ai),
+    return (describe_participant_status(view), gr.Button(visible=shows_ai, interactive=shows_ai),
             name_box, condition, finish, describe_experimenter_status(view))
+
+
+def build_prompt_updates(view: DrawingView | None) -> tuple[gr.Textbox, gr.Textbox]:
+    # Lock the starting text while drawing and restore saved guidance after reloads or a drawing change.
+    """
+    Restore both prompt fields and their editing state.
+
+    Args:
+        view (DrawingView | None): Latest drawing or None before Start.
+
+    Returns:
+        tuple[gr.Textbox, gr.Textbox]: Updates for Initial prompt and Guidance prompt.
+    """
+    is_open = is_drawing_open(view)
+    initial = gr.Textbox(value=(view.initial_prompt or "") if view else "", interactive=not is_open,
+                         elem_classes=["locked-prompt"] if is_open else [])
+    guidance = gr.Textbox(value=view.guidance_prompt if view else "", interactive=is_open, visible=view is not None)
+    return initial, guidance
 
 
 def name_upload_capture(view: DrawingView | None, choice: str, upload_path: str | None) -> UploadCaptureKey | None:
@@ -363,12 +369,11 @@ def decode_preview(payload: bytes) -> np.ndarray:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ParticipantArea:
     """
-    The study page's participant components: the sketch view, the prompt, the AI buttons, and the status.
+    The participant sketch, initial and guidance prompts, suggestion button, and status.
     """
     sketch_view: gr.Image  # Paper canvas with the open suggestion's overlay, empty outside a drawing
-    prompt: gr.Textbox  # Optional prompt, sent with each stroke suggestion and kept as the final prompt
-    prompt_suggestion: gr.State  # ID of the prompt suggestion written into the prompt box, None until one is
-    suggest_prompt: gr.Button  # Writes a suggested prompt, shown only in an open drawing with AI help
+    initial_prompt: gr.Textbox  # Starting prompt, locked after Start
+    guidance_prompt: gr.Textbox  # Editable direction during drawing, kept as the final prompt
     suggest_strokes: gr.Button  # Suggests next strokes, shown only in an open drawing with AI help
     status: gr.Markdown  # The drawing's state in the same words in both conditions
     shown_drawing: gr.State  # Signature of the drawing the status and buttons show, so the timer follows other tabs
@@ -391,7 +396,6 @@ class ExperimenterPanel:
     rotation: gr.Dropdown  # Degrees to turn the sketch clockwise
     webcam: gr.Image  # Live webcam preview that streams frames
     upload: gr.Image  # Uploaded sketch file, for dry runs
-    finish_armed: gr.State  # When this tab's Finish was pressed once, None until it is
 
 
 class SketchPage:
@@ -524,29 +528,6 @@ class SketchPage:
         payload = guided or self.controller.preview_sketch(sketch, rotation, use_raw)
         return None if payload is None else decode_preview(payload)
 
-    def suggest_another(self, choice: str, upload_path: str | None, rotation_degrees: int,
-                        use_raw: bool = False) -> tuple[str, str]:
-        """
-        Write a suggested style for the current sketch, the next one for the same drawing, or show why there is none.
-
-        Args:
-            choice (str): Chosen sketch source.
-            upload_path (str | None): Uploaded sketch file, if any.
-            rotation_degrees (int): Degrees to turn the sketch clockwise.
-            use_raw (bool, optional): Whether to skip preprocessing and rotation. Defaults to False.
-
-        Returns:
-            tuple[str, str]: The suggested prompt for the box, and its ID, which the tab keeps and sends with each use.
-        """
-        # A failure leaves the prompt box and the kept ID as they were.
-        sketch = self.pick_current_sketch(choice, upload_path)
-        try:
-            suggestion = self.controller.request_prompt_suggestion(sketch, int(rotation_degrees or 0), use_raw)
-        except (SketchLoopError, OSError) as error:
-            raise gr.Error(str(error)) from error
-
-        return suggestion.text, suggestion.suggestion_id
-
     def find_sketch(self, choice: str, upload_path: str | None) -> tuple[Path | np.ndarray | None, float | None]:
         """
         Return the chosen source's sketch and a webcam frame's age, or None and None when there is no fresh sketch.
@@ -566,7 +547,7 @@ class SketchPage:
 
         return sketch, frame_age_seconds
 
-    def open_drawing(self, name: str | None, condition: StudyCondition | None = None) -> DrawingView:
+    def open_drawing(self, name: str | None, condition: StudyCondition | None = None, initial_prompt: str = "") -> DrawingView:
         """
         Start a named experiment with its first drawing, refusing while a drawing is open and showing errors as one line.
         """
@@ -576,7 +557,7 @@ class SketchPage:
 
         # An invalid or taken name is refused with one line, and the current session stays.
         try:
-            return self.controller.start_drawing(name or "", condition)
+            return self.controller.start_drawing(name or "", condition, initial_prompt=initial_prompt)
         except (SketchLoopError, OSError) as error:
             raise gr.Error(str(error)) from error
 
@@ -707,67 +688,73 @@ class SketchPage:
         is_open = is_drawing_open(self.controller.latest_drawing())
         return gr.Button(value=label_start_button(condition), interactive=can_start_study_drawing(name, condition, is_open))
 
-    def start_study_drawing(self, name: str | None, condition: str | None) -> tuple[object, ...]:
+    def start_study_drawing(self, name: str | None, condition: str | None,
+                            initial_prompt: str = "") -> tuple[object, ...]:
+        # Refuse a start without a condition before creating any record.
         """
-        Start a study drawing with the chosen condition, clearing the name, condition, and prompt, and closing the panel.
+        Start a study drawing and freeze its initial prompt.
 
         Args:
-            name (str | None): Experiment name as typed.
-            condition (str | None): Chosen condition, ai or no_ai, or None when none was chosen.
+            name (str | None): Experiment code as typed.
+            condition (str | None): Chosen study condition.
+            initial_prompt (str): Starting text to preserve.
 
         Returns:
-            tuple[object, ...]: The study drawing outputs, Start drawing, the emptied sketch view, the cleared prompt and its
-                kept ID, the closed panel, the drawing this tab shows, and a disarmed Finish.
+            tuple[object, ...]: Drawing controls, prompt fields, sketch, and panel updates.
         """
-        # Refuse a start without a condition, so no drawing gets a condition nobody chose.
         if not condition:
             raise gr.Error(CHOOSE_CONDITION_MESSAGE)
 
-        view = self.open_drawing(name, StudyCondition(condition))
-
-        # Hide Start so Finish takes its place, empty the view until the paper is found, and clear the previous prompt.
+        view = self.open_drawing(name, StudyCondition(condition), initial_prompt)
         start = gr.Button(value=START_LABEL, interactive=False, visible=False)
-        return (*build_study_drawing_outputs(view, clear_inputs=True), start, gr.Image(value=None), gr.Textbox(value=""), None,
-                gr.skip(), sign_drawing(view), None)
+        return (*build_study_drawing_outputs(view, clear_inputs=True), start, sign_drawing(view),
+                *build_prompt_updates(view), gr.Image(value=None), gr.skip())
 
-    def press_finish(self, choice: str, upload_path: str | None, rotation_degrees: int, prompt_text: str | None,
-                     prompt_suggestion_id: str | None, armed_at: float | None) -> tuple[object, ...]:
+    def save_guidance_prompt(self, prompt: str | None, shown_drawing: DrawingSignature) -> None:
+        # Bind an edit to the drawing this tab shows, so an old tab cannot change another experiment.
         """
-        Arm Finish on a first press, and on a second press within the window finish the drawing and empty the sketch view.
+        Save guidance for the drawing shown in this tab.
+
+        Args:
+            prompt (str | None): Guidance text as typed.
+            shown_drawing (DrawingSignature): Drawing signature used to reject stale edits.
+
+        Returns:
+            None: None.
+        """
+        if shown_drawing is None:
+            raise gr.Error("Reload the page before editing guidance.")
+
+        try:
+            self.controller.save_guidance_prompt(prompt or "", shown_drawing[0], shown_drawing[1])
+        except (SketchLoopError, OSError) as error:
+            raise gr.Error(str(error)) from error
+
+    def press_finish(self, choice: str, upload_path: str | None, rotation_degrees: int,
+                     guidance_prompt: str | None, shown_drawing: DrawingSignature) -> tuple[object, ...]:
+        # Save the final guidance and frame on the first press, leaving the drawing open if saving fails.
+        """
+        Save the final sketch and guidance on one press.
 
         Args:
             choice (str): Chosen sketch source.
-            upload_path (str | None): Uploaded sketch file, if any.
-            rotation_degrees (int): Degrees to turn the sketch clockwise.
-            prompt_text (str | None): Prompt box text at finish, kept as the final prompt.
-            prompt_suggestion_id (str | None): ID of the prompt suggestion written into the prompt box, or None.
-            armed_at (float | None): When this tab's Finish was pressed first, or None.
+            upload_path (str | None): Uploaded sketch path or None.
+            rotation_degrees (int): Clockwise rotation in degrees.
+            guidance_prompt (str | None): Current guidance text.
+            shown_drawing (DrawingSignature): Drawing signature used to reject stale actions.
 
         Returns:
-            tuple[object, ...]: The study drawing outputs, the sketch view, the drawing this tab shows, and the armed time.
+            tuple[object, ...]: Finished drawing controls, prompts, and sketch update.
         """
-        # A first press only asks for a second, leaving everything else as it is.
-        now = time.monotonic()
-        if not is_finish_armed(armed_at, now):
-            unchanged = [gr.skip()] * 5
-            return (*unchanged, gr.Button(value=FINISH_CONFIRM_LABEL), gr.skip(), gr.skip(), gr.skip(), now, gr.skip())
+        self.save_guidance_prompt(guidance_prompt, shown_drawing)
 
-        # Finishing puts Start back in Finish's place.
-        view = self.close_drawing(choice, upload_path, rotation_degrees, prompt_text or "", prompt_suggestion_id)
+        view = self.close_drawing(choice, upload_path, rotation_degrees, guidance_prompt or "", None)
         start = gr.Button(value=START_LABEL, interactive=False, visible=True)
-        return *build_study_drawing_outputs(view), gr.Image(value=None), sign_drawing(view), None, start
-
-    def disarm_finish(self, armed_at: float | None) -> tuple[gr.Button | dict, float | None | dict]:
-        """
-        Turn an armed Finish back into Finish drawing once the confirmation window has passed, and change nothing otherwise.
-        """
-        if armed_at is None or is_finish_armed(armed_at, time.monotonic()):
-            return gr.skip(), gr.skip()
-
-        return gr.Button(value=FINISH_LABEL), None
+        return (*build_study_drawing_outputs(view), start, sign_drawing(view), *build_prompt_updates(view),
+                gr.Image(value=None))
 
     def suggest_study_strokes(self, choice: str, upload_path: str | None, prompt_text: str | None,
-                              prompt_suggestion_id: str | None, rotation_degrees: int) -> tuple[object, ...]:
+                              rotation_degrees: int, shown_drawing: DrawingSignature) -> tuple[object, ...]:
         """
         Suggest next strokes on the study page, telling the participant calmly about a failure and the experimenter its cause.
 
@@ -775,16 +762,16 @@ class SketchPage:
             choice (str): Chosen sketch source.
             upload_path (str | None): Uploaded sketch file, if any.
             prompt_text (str | None): Prompt box text, sent exactly as typed, possibly empty.
-            prompt_suggestion_id (str | None): ID of the prompt suggestion written into the prompt box, or None.
             rotation_degrees (int): Degrees to turn the sketch clockwise.
+            shown_drawing (DrawingSignature): Drawing shown in the tab, used to reject stale edits.
 
         Returns:
             tuple[object, ...]: The participant status, the sketch view, the experimenter status, and the drawing this tab shows.
         """
         # Show the suggestion, or a calm line for the participant with the full error in the experimenter's status.
         try:
-            status, sketch_view = self.suggest_next_strokes(choice, upload_path, prompt_text, prompt_suggestion_id,
-                                                            rotation_degrees)
+            self.save_guidance_prompt(prompt_text, shown_drawing)
+            status, sketch_view = self.suggest_next_strokes(choice, upload_path, prompt_text, None, rotation_degrees)
         except gr.Error as error:
             view = self.controller.latest_drawing()
             problem = f"Suggestion failed: {error.message}"
@@ -793,29 +780,6 @@ class SketchPage:
 
         view = self.controller.latest_drawing()
         return status, sketch_view, describe_experimenter_status(view), sign_drawing(view)
-
-    def suggest_study_prompt(self, choice: str, upload_path: str | None, rotation_degrees: int) -> tuple[object, ...]:
-        """
-        Write a suggested prompt on the study page, telling the participant calmly about a failure and the experimenter its cause.
-
-        Args:
-            choice (str): Chosen sketch source.
-            upload_path (str | None): Uploaded sketch file, if any.
-            rotation_degrees (int): Degrees to turn the sketch clockwise.
-
-        Returns:
-            tuple[object, ...]: The prompt, its kept ID, the participant status, and the experimenter status, with the prompt
-                and ID left as they were after a failure and both statuses left as they were after a success.
-        """
-        # Show a calm line instead of a popup, and keep the prompt box and its ID as they were.
-        try:
-            text, suggestion_id = self.suggest_another(choice, upload_path, rotation_degrees)
-        except gr.Error as error:
-            problem = f"Prompt suggestion failed: {error.message}"
-            return (gr.skip(), gr.skip(), f"{PROMPT_FAILED_STATUS}\n\n{DONE_REMINDER}",
-                    describe_experimenter_status(self.controller.latest_drawing(), problem))
-
-        return text, suggestion_id, gr.skip(), gr.skip()
 
     def refresh_study_preview(self, choice: str, upload_path: str | None, rotation_degrees: int) -> np.ndarray | dict:
         """
@@ -859,8 +823,7 @@ class SketchPage:
             shown_drawing (DrawingSignature): The drawing state this tab's participant status and buttons show.
 
         Returns:
-            tuple[object, ...]: The notice, the panel, the participant status, both AI buttons, and the drawing this tab
-                shows, each a skip when unchanged.
+            tuple[object, ...]: Saving notices, drawing controls, and prompt fields, each a skip when unchanged.
         """
         # Save when due, then name any problem once in the terminal.
         self.save_due_capture(choice, upload_path, rotation_degrees)
@@ -877,11 +840,13 @@ class SketchPage:
         # Follow a start, finish, or suggestion from another tab, and leave this tab's status alone otherwise.
         signature = sign_drawing(view)
         if signature == shown_drawing:
-            return *notice_updates, gr.skip(), gr.skip(), gr.skip(), gr.skip()
+            return (*notice_updates, *(gr.skip() for _ in range(10)))
 
-        shows_ai = offers_ai_help(view)
-        return (*notice_updates, describe_participant_status(view), gr.Button(visible=shows_ai),
-                gr.Button(visible=shows_ai, interactive=shows_ai), signature)
+        start = gr.Button(value=START_LABEL, interactive=False, visible=not is_drawing_open(view))
+        # A suggestion count change must not overwrite guidance being typed in this tab.
+        same_drawing = signature is not None and shown_drawing is not None and signature[:3] == shown_drawing[:3]
+        prompts = (gr.skip(), gr.skip()) if same_drawing else build_prompt_updates(view)
+        return (*notice_updates, *build_study_drawing_outputs(view), start, signature, *prompts)
 
     def restore_study_view(self) -> tuple[object, ...]:
         """
@@ -891,7 +856,7 @@ class SketchPage:
         status, *outputs = build_study_drawing_outputs(view)
         marked_status = gr.Markdown(value=status, elem_classes=[CLOSE_PANEL_CLASS] if is_drawing_open(view) else [])
         start = gr.Button(value=START_LABEL, interactive=False, visible=not is_drawing_open(view))
-        return marked_status, *outputs, start, sign_drawing(view)
+        return marked_status, *outputs, start, sign_drawing(view), *build_prompt_updates(view)
 
     def describe_system(self) -> str:
         """
@@ -905,11 +870,10 @@ class SketchPage:
              + build_runtime_rows(generator, generator.capabilities.controls)),
             ("Next strokes", build_setting_row("Suggester", tuple(STROKE_SUGGESTERS), identify_component(strokes))
              + build_runtime_rows(strokes, strokes.controls)),
-            ("Prompt", build_setting_row("Suggester", tuple(PROMPT_SUGGESTERS), identify_component(controller.suggester))),
         ]
         cards = "".join(f'<section class="settings-group"><h4>{title}</h4>{rows}</section>' for title, rows in groups)
         warnings = "".join(f'<p class="settings-warning">{escape(warning)}</p>'
-                           for warning in controller.list_stand_in_warnings())
+                           for warning in controller.list_stand_in_warnings(include_prompt_suggester=False))
         return f'<div class="system-settings"><h3>System settings</h3>{cards}{warnings}</div>'  # noqa: E501
 
     def _build_layout(self) -> tuple[ParticipantArea, ExperimenterPanel]:
@@ -949,12 +913,13 @@ class SketchPage:
                 gr.Markdown(f"### {EXPERIMENTER_LABEL}")
                 name = gr.Textbox(label="Experiment name", info=EXPERIMENT_NAME_HINT, max_lines=1)
                 condition = gr.Radio(choices=CONDITION_CHOICES, value=None, label="Condition")
-                prompt = gr.Textbox(label="Prompt", placeholder=STUDY_PROMPT_PLACEHOLDER, lines=3)
+                initial_prompt = gr.Textbox(label="Initial prompt", placeholder=STUDY_PROMPT_PLACEHOLDER, lines=3)
+                guidance_prompt = gr.Textbox(label="Guidance prompt", placeholder="Optional. Guide what to add or change",
+                                             lines=3, visible=False, interactive=False)
                 with gr.Row():
                     start = gr.Button(START_LABEL, interactive=False)
                     finish = gr.Button(FINISH_LABEL, variant="stop", interactive=False, visible=False)
                 with gr.Column(elem_id="ai-help"):
-                    suggest_prompt = gr.Button("Suggest a prompt", visible=False, elem_id="suggest-prompt")
                     suggest_strokes = gr.Button("Suggest next strokes", variant="primary", visible=False,
                                                 elem_id="suggest-strokes")
                 status = gr.Markdown(WAITING_STATUS, visible=False)
@@ -962,13 +927,11 @@ class SketchPage:
                 capture_notice = gr.Markdown(visible=False, elem_id="capture-notice")
                 gr.HTML(self.describe_system(), elem_id="system")
 
-        participant = ParticipantArea(sketch_view=sketch_view, prompt=prompt, prompt_suggestion=gr.State(None),
-                                      suggest_prompt=suggest_prompt, suggest_strokes=suggest_strokes, status=status,
-                                      shown_drawing=gr.State(None))
+        participant = ParticipantArea(sketch_view=sketch_view, initial_prompt=initial_prompt, guidance_prompt=guidance_prompt,
+                                      suggest_strokes=suggest_strokes, status=status, shown_drawing=gr.State(None))
         experimenter = ExperimenterPanel(panel=panel, name=name, condition=condition, start=start, finish=finish,
                                          status=experimenter_status, capture_notice=capture_notice, source=source,
-                                         orientation=orientation, rotation=rotation, webcam=webcam, upload=upload,
-                                         finish_armed=gr.State(None))
+                                         orientation=orientation, rotation=rotation, webcam=webcam, upload=upload)
         return participant, experimenter
 
     def _wire_study_events(self, app: gr.Blocks, participant: ParticipantArea, experimenter: ExperimenterPanel) -> None:
@@ -992,40 +955,37 @@ class SketchPage:
         experimenter.orientation.input(self.change_canvas_orientation, [experimenter.orientation], [experimenter.orientation],
                                         concurrency_id="session", concurrency_limit=1, show_progress="hidden")
 
-        # Start needs a name and a condition and names the condition, and it runs in the session queue with errors as one line.
-        drawing_outputs = [participant.status, participant.suggest_prompt, participant.suggest_strokes, experimenter.name,
-                           experimenter.condition, experimenter.finish, experimenter.status]
+        # Keep drawing state and both prompt fields together on Start, Finish, reload, and cross-tab drawing changes.
+        drawing_outputs = [participant.status, participant.suggest_strokes, experimenter.name, experimenter.condition,
+                           experimenter.finish, experimenter.status]
+        state_outputs = [*drawing_outputs, experimenter.start, participant.shown_drawing,
+                         participant.initial_prompt, participant.guidance_prompt]
         start_inputs = [experimenter.name, experimenter.condition]
         for component in start_inputs:
             component.change(self.update_study_start_button, start_inputs, [experimenter.start], show_progress="hidden")
-        start_outputs = [*drawing_outputs, experimenter.start, participant.sketch_view, participant.prompt,
-                         participant.prompt_suggestion, experimenter.panel, participant.shown_drawing, experimenter.finish_armed]
-        starting = experimenter.start.click(self.start_study_drawing, start_inputs, start_outputs, concurrency_id="session",
-                                           concurrency_limit=1, show_progress="hidden")
+        starting = experimenter.start.click(self.start_study_drawing, [*start_inputs, participant.initial_prompt],
+                                           [*state_outputs, participant.sketch_view, experimenter.panel],
+                                           concurrency_id="session", concurrency_limit=1, show_progress="hidden")
         starting.then(self.show_canvas_orientation, None, [experimenter.orientation], show_progress="hidden")
 
-        # Finish takes two presses within a few seconds, and a timer turns an unconfirmed first press back.
-        prompt_inputs = [participant.prompt, participant.prompt_suggestion]
-        finish_outputs = [*drawing_outputs, participant.sketch_view, participant.shown_drawing, experimenter.finish_armed,
-                          experimenter.start]
-        finish_inputs = [*sketch_inputs, *prompt_inputs, experimenter.finish_armed]
-        finishing = experimenter.finish.click(self.press_finish, finish_inputs, finish_outputs, concurrency_id="session",
+        # Finish saves the current frame and guidance on one press.
+        finish_inputs = [*sketch_inputs, participant.guidance_prompt, participant.shown_drawing]
+        finishing = experimenter.finish.click(self.press_finish, finish_inputs,
+                                             [*state_outputs, participant.sketch_view], concurrency_id="session",
                                              concurrency_limit=1, show_progress="hidden")
         finishing.then(self.show_canvas_orientation, None, [experimenter.orientation], show_progress="hidden")
-        finish_timer = gr.Timer(1)
-        finish_timer.tick(self.disarm_finish, [experimenter.finish_armed], [experimenter.finish, experimenter.finish_armed],
-                          show_progress="hidden")
 
-        # Write a suggested prompt and keep its ID in the session queue, so it cannot cross a Finish and the next Start.
-        participant.suggest_prompt.click(self.suggest_study_prompt, sketch_inputs,
-                                         [*prompt_inputs, participant.status, experimenter.status], concurrency_id="session",
-                                         concurrency_limit=1)
+        # Persist participant edits without invoking an AI model.
+        participant.guidance_prompt.input(self.save_guidance_prompt, [participant.guidance_prompt, participant.shown_drawing],
+                                          None, concurrency_id="session", concurrency_limit=1, trigger_mode="always_last",
+                                          show_progress="hidden")
 
         # Say at once that a suggestion is running, then show it or a calm failure line, and re-enable the button.
         status = participant.status
         waiting = participant.suggest_strokes.click(self.show_suggesting, None, [status, participant.suggest_strokes],
                                                     queue=False, show_progress="hidden")
-        suggest_inputs = [experimenter.source, experimenter.upload, *prompt_inputs, experimenter.rotation]
+        suggest_inputs = [experimenter.source, experimenter.upload, participant.guidance_prompt, experimenter.rotation,
+                          participant.shown_drawing]
         suggesting = waiting.then(self.suggest_study_strokes, suggest_inputs,
                                   [status, participant.sketch_view, experimenter.status, participant.shown_drawing],
                                   concurrency_id="session", concurrency_limit=1, show_progress="minimal",
@@ -1036,17 +996,17 @@ class SketchPage:
         frame_timer = gr.Timer(self.capture_interval_seconds)
         frame_timer.tick(self.refresh_study_preview, sketch_inputs, [participant.sketch_view], show_progress="hidden")
         capture_timer = gr.Timer(self.controller.save_interval_seconds)
-        capture_outputs = [experimenter.capture_notice, experimenter.panel, participant.status, participant.suggest_prompt,
-                           participant.suggest_strokes, participant.shown_drawing]
+        capture_outputs = [experimenter.capture_notice, experimenter.panel, *state_outputs]
         capture_timer.tick(self.save_study_capture, [*sketch_inputs, experimenter.capture_notice, participant.shown_drawing],
                            capture_outputs, concurrency_id="drawing-capture", concurrency_limit=1, show_progress="hidden")
 
         # Refresh orientation and its lock in all tabs, including when another tab starts or finishes a drawing.
-        finish_timer.tick(self.show_canvas_orientation, None, [experimenter.orientation], show_progress="hidden")
+        orientation_timer = gr.Timer(1)
+        orientation_timer.tick(self.show_canvas_orientation, None, [experimenter.orientation], show_progress="hidden")
         app.load(self.show_canvas_orientation, None, [experimenter.orientation])
 
         # Restore the latest drawing on load.
-        app.load(self.restore_study_view, None, [*drawing_outputs, experimenter.start, participant.shown_drawing])
+        app.load(self.restore_study_view, None, state_outputs)
 
     def _build_study_page(self, app: gr.Blocks) -> None:
         """

@@ -1,4 +1,4 @@
-# Settings for the user study. Run sketchloop ui --config study.toml from this folder.
+# Settings for the user study. Run sketchloop start --config study.toml from this folder.
 # The paths resolve next to this file, so runs and models stay in this repository's ignored folders.
 
 [generator]
@@ -9,7 +9,4 @@ source = "camera"
 
 [stroke_suggester]
 name = "controlnet"
-
-[prompt_suggester]
-name = "florence"
 

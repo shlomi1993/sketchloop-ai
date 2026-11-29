@@ -316,6 +316,8 @@ class DrawingRecord:
     prompt_suggestions: tuple[PromptSuggestionRecord, ...] | None = None  # Shown during the drawing, None in older drawings
     final_prompt: str | Unavailable | None = Unavailable(FINAL_PROMPT_NOT_RECORDED)  # Prompt box text at finish, None if none
     final_prompt_origin: PromptOrigin | Unavailable | None = Unavailable(ORIGIN_NOT_RECORDED)  # None exactly when final_prompt is
+    initial_prompt: str | None = None  # Frozen prompt at Start, None in older drawings
+    guidance_prompt: str = ""  # Latest saved guidance text during drawing
 
     def __post_init__(self) -> None:
         # Identity, times, and the end are consistent.
@@ -352,6 +354,8 @@ class DrawingRecord:
         self._check_follow()
         self._check_windows()
         self._check_study()
+        require(self.initial_prompt is None or isinstance(self.initial_prompt, str), "Initial prompt must be text or null.")
+        require(isinstance(self.guidance_prompt, str), "Guidance prompt must be text.")
         self._check_prompts()
 
     def _check_study(self) -> None:
@@ -925,6 +929,8 @@ def drawing_to_dict(record: DrawingRecord) -> dict[str, object]:
         "captures": [capture_to_dict(capture) for capture in record.captures],
         "suggestions": [suggestion_to_dict(suggestion) for suggestion in record.suggestions],
         "prompt_suggestions": prompt_list,
+        "initial_prompt": record.initial_prompt,
+        "guidance_prompt": record.guidance_prompt,
         "final_capture": record.final_capture,
         "final_prompt": encode_value(record.final_prompt),
         "final_prompt_origin": prompt_origin_to_dict(origin) if origin is not None else None,
@@ -957,7 +963,8 @@ def drawing_from_dict(data: Mapping[str, object]) -> DrawingRecord:
                          interval_jpeg_quality=quality, rule=rule_from_dict(data.get("rule")),
                          study=study_from_dict(data.get("study")),
                          prompt_suggestions=prompt_suggestions_or_none(data.get("prompt_suggestions")),
-                         final_prompt=final_prompt, final_prompt_origin=final_prompt_origin_from_dict(data))
+                         final_prompt=final_prompt, final_prompt_origin=final_prompt_origin_from_dict(data),
+                         initial_prompt=data.get("initial_prompt"), guidance_prompt=data.get("guidance_prompt", ""))
 
 
 def list_drawing_images(record: DrawingRecord) -> list[ImageRef]:

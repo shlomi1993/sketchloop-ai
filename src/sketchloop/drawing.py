@@ -189,7 +189,26 @@ class GuidedDrawing:
 
     def __init__(self, store: ExperimentStore, session_id: str, number: int, suggester: StrokeSuggester | None, *,
                  canvas_width: int, canvas_height: int, save_interval_seconds: float,
-                 follow_detector: FollowDetector | None = None, study: DrawingStudy | None = None) -> None:
+                 follow_detector: FollowDetector | None = None, study: DrawingStudy | None = None,
+                 initial_prompt: str | None = None) -> None:
+        """
+        Create and save an open drawing with its frozen starting text.
+
+        Args:
+            store (ExperimentStore): Artifact and record store.
+            session_id (str): Owning session identifier.
+            number (int): Drawing number in the session.
+            suggester (StrokeSuggester | None): Stroke suggester or None without AI.
+            canvas_width (int): Canvas width in pixels.
+            canvas_height (int): Canvas height in pixels.
+            save_interval_seconds (float): Seconds between saved captures.
+            follow_detector (FollowDetector | None): Follow detector or None for the default.
+            study (DrawingStudy | None): Study condition or None.
+            initial_prompt (str | None): Frozen starting text or None for legacy callers.
+
+        Returns:
+            None: None.
+        """
         self.store = store
         self.session_id = session_id
         self.suggester = suggester
@@ -211,7 +230,8 @@ class GuidedDrawing:
                                      suggestions=(), final_capture=None,
                                      follow_detector=describe_follow_method(self.follow_detector) if suggester else None,
                                      interval_jpeg_quality=INTERVAL_JPEG_QUALITY, rule=PROVISIONAL_RULE if suggester else None,
-                                     study=study, prompt_suggestions=(), final_prompt=None, final_prompt_origin=None)
+                                     study=study, prompt_suggestions=(), final_prompt=None, final_prompt_origin=None,
+                                     initial_prompt=initial_prompt)
 
         # Save the empty record now, so the drawing folder exists and loads as not finished if the server stops.
         self._save({})
@@ -258,6 +278,30 @@ class GuidedDrawing:
         # A finished drawing is a closed record, so refuse anything that would change it.
         if not self.is_open:
             raise SketchLoopError(f"Drawing {self._record.number} is finished. Start a new drawing.")
+
+    def save_guidance_prompt(self, prompt: str) -> None:
+        # Save changes atomically and leave the previous text available if storage fails.
+        """
+        Persist guidance atomically while the drawing is open.
+
+        Args:
+            prompt (str): Latest guidance text.
+
+        Returns:
+            None: None.
+        """
+        with self._lock:
+            self._require_open()
+            if prompt == self._record.guidance_prompt:
+                return
+
+            previous = self._record
+            self._record = replace(previous, guidance_prompt=prompt)
+            try:
+                self._save({})
+            except StoreError:
+                self._record = previous
+                raise
 
     def _resolve_prompt_origin(self, prompt: str, suggestion_id: str | None, used_at: datetime) -> PromptOrigin | Unavailable:
         # Look the ID up in this drawing only, so an ID from another drawing or a stale tab is recorded as unavailable.
