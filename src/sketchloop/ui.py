@@ -22,7 +22,7 @@ from sketchloop.experiments import StudyCondition
 from sketchloop.generation import ControlSpec
 
 
-SOURCE_CHOICES: Final = [("Live webcam", SketchSource.WEBCAM), ("Upload a file", SketchSource.UPLOAD)]
+SOURCE_CHOICES: Final = [("Webcam", SketchSource.WEBCAM), ("File", SketchSource.UPLOAD)]
 
 # A webcam facing the person sees the paper upside down.
 DEFAULT_ROTATION_BY_SOURCE: Final = {SketchSource.WEBCAM: Rotation.DEG_180, SketchSource.UPLOAD: Rotation.DEG_000}
@@ -942,7 +942,7 @@ class SketchPage:
                         orientation = gr.Radio(choices=["Landscape", "Portrait"], value=canvas.value,
                                                interactive=canvas.interactive, label="Sketch orientation")
                         rotation = gr.Dropdown(choices=list(Rotation), value=DEFAULT_ROTATION_BY_SOURCE[SketchSource.WEBCAM],
-                                               label="Clockwise rotation")
+                                               label="Clockwise rotation", elem_id="rotation")
 
             # The experiment sidebar, from the name and condition down to the suggestions, with the fixed info at the end.
             with gr.Column(scale=1, min_width=STUDY_CONTROLS_WIDTH, elem_id="experimenter", elem_classes="card") as panel:
