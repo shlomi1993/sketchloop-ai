@@ -4,11 +4,11 @@ Checked 2026-11-28. This source review preceded model execution. At the time of 
 
 ## Recommendation
 
-Start with an isolated InstructPix2Pix comparison because its pipeline is already available in the installed Diffusers version and its selected float16 weights are much smaller than the newer editors. This is the cheapest way to test whether an instruction-trained editor follows requests like adding chair legs. It is not a claim that it will solve sketch continuation.
+Updated 2026-11-29 after the owner confirmed that the current app's strokes remain unhelpful. The two-prompt workflow and layout were checked by the owner. InstructPix2Pix has already failed the small continuation comparison, so do not repeat it as the next candidate.
 
-Keep FLUX.2 Klein 4B as the next candidate if InstructPix2Pix does not improve usefulness. Its native editing and short sampling schedule are promising, but unquantized weights leave too little headroom on the study machine's 16 GB shared memory. Quantization and its Apple execution path need their own measured prototype. Do not add a second inference framework to the application before quality is demonstrated.
+The owner approved the separate 4-bit FLUX.2 Klein 4B trial, and [all 24 calls completed](klein-continuation-trial.md). Guided chair legs improved, but car and airplane edits failed the small-addition and preservation gate. Do not integrate this configuration. A stricter-instruction comparison using the same weights is the proposed next experiment.
 
-## Candidates
+## Candidates at the initial source review
 
 | Candidate | Verified capabilities and integration | Main limitation for this project |
 | --- | --- | --- |
@@ -24,20 +24,39 @@ Model repository license labels are reported as metadata, not a legal assessment
 
 The repository already measured SD 1.5 in float16 on the M2 Pro, but that does not validate another model. InstructPix2Pix has the closest architecture and the smallest verified download in this shortlist, which motivates testing it first. Its original project's >18 GB GPU setup is not a minimum claim for the optimized Diffusers pipeline.
 
-The FLUX.2 model card advertises around 13 GB VRAM and the official inference README also mentions around 8 GB under unspecified conditions. Neither is a demonstrated fit or timing for a 16 GB M2 Pro. The actual full component files are a stronger reason to require quantization or staged loading before a Mac trial. NVIDIA CPU offloading examples do not establish an MPS path. MFLUX supports quantization and image-conditioned editing, but would add MLX and platform-specific implementation work if adopted. Its generic prequantized-repository pattern was found, but the exact 4-bit Klein repository could not be verified during this review. Do not promise a download size or memory footprint for it yet.
+The FLUX.2 model card advertises around 13 GB VRAM and the official inference README also mentions around 8 GB under unspecified conditions. Neither is a demonstrated fit or timing for a 16 GB M2 Pro. The actual full component files are a stronger reason to require quantization or staged loading before a Mac trial. NVIDIA CPU offloading examples do not establish an MPS path. MFLUX supports quantization and image-conditioned editing, but would add MLX and platform-specific implementation work if adopted. During the initial review, the generic prequantized-repository pattern was found but an exact 4-bit Klein repository was not verified. The approved experiment below subsequently pinned a package and measured its isolated GPU memory use.
 
 The previous prototype selected CPU float32 in the available execution environment. Future runs must print and record their actual device before inference and must not be reported as MPS validation unless MPS is used.
 
-## Proposed next experiment, pending owner approval
+## Approved Klein experiment design
 
-1. Download only the selected InstructPix2Pix safetensors and required small files into ignored local model storage, with an exact revision pinned. Budget roughly 2.2 GB for the float16 set. Verify file metadata immediately before download.
-2. Extend the isolated comparison script rather than the application. Run one model at a time. Preserve the current baseline artifacts for comparison.
-3. Express the Initial prompt as context and the Guidance prompt as an edit request. Record both original fields and the composed instruction. Explicitly ask for a small continuation, consistent viewpoint and line style, and preservation of existing strokes. This prompt format is proposed, not validated.
-4. Compare at least three seeds on the existing car, chair, and airplane inputs. Include a neutral continuation request without explicit part guidance, to check whether useful suggestions require the participant to specify the exact addition. Inspect raw output before any masking or filtering.
-5. Judge requested additions, their placement, line style, preservation, unnecessary changes, and usefulness as something a person can draw next. Record timings and actual device. Pixel counts and similarity are diagnostics, not usefulness scores.
-6. Show the owner representative successes and failures. Adopt no backend and change no main UI until the outputs justify it. If quality remains poor, evaluate quantized Klein separately rather than treating instruction training alone as a solution.
+### Download and environment
 
-All candidates produce edited raster images rather than additive strokes with an exact preservation guarantee. A successful prototype still needs an addition-extraction and overlay design. Local inference avoids transmitting participant drawings to a service. The requested two-prompt UI, removal of prompt suggestions, and one-click Finish remain pending.
+Public model metadata checked on 2026-11-29 identifies `mlx-community/flux2-klein-4b-4bit` at revision `860e87183ceb29e39627c0612ebd66d8ea66e68c`. The complete repository totals 4,619,708,452 bytes. Selected transformer, text encoder, VAE, index, and tokenizer files total 4,619,700,117 bytes, about 4.62 GB. Omit the README, Git attributes, and unrelated desktop metadata. File sizes are download sizes, not peak RAM.
+
+Use an ignored, separate environment with `mflux==0.24.0`, then record its resolved dependency versions and hashes. Its published requirements include MLX 0.32.x on macOS and Pillow >=13, whereas the app pins Pillow 12.3.0. Do not install it into the application environment or add it to application dependencies. Package downloads are additional to the model size and must be recorded. Neither MFLUX nor MLX was installed at planning time. The completed trial installed both in a separate environment.
+
+The current MFLUX source supports image-conditioned editing and an explicit local model path. Supply the pinned local package, base-model identity, and offline loading so absent files fail instead of fetching original full-precision weights. Verify the installed release's behavior before inference, since the reviewed source branch can differ from a released wheel. No small encoder, alternative decoder, LoRA, or additional model is part of this trial.
+
+### Hardware and run protocol
+
+The study machine has 16 GB shared memory. Upstream measurements on other Apple machines do not establish its editing peak or latency. Use four-bit weights, low-memory loading, and one model process at a time. Check actual MLX GPU availability before downloading weights. A read-only PyTorch probe found MPS unavailable inside the sandbox but available outside it. The subsequent MLX probe passed before the approved download. Previous trials remain CPU measurements.
+
+1. After approval, resolve the isolated environment and verify Metal execution. Refuse a CPU-only run.
+2. Download only the selected files at the pinned revision into ignored storage, validate sizes and checksums, then disable network loading.
+3. Reuse the three synthetic car, chair, and airplane inputs. Add a synthetic sparse curve to examine ambiguity like the owner's current example, without copying the screenshot into the repository. Pad 512x360 canvases to 512x384 rather than stretching them, and record any further model-side resizing.
+4. Compare guided and neutral continuation instructions for seeds 7, 19, and 42, giving 24 outputs. Preserve both original prompts and the exact composed instruction. Use four steps and distilled guidance 1.0. Start with one feasibility call, then complete the fixed matrix if execution is viable.
+5. Save untouched edits before thresholding or filtering. Save diagnostic addition masks and overlays separately. Record actual device, precision, versions, model revision, timings, peak memory, and failures after each call.
+
+### Review and adoption gate
+
+For each output, inspect requested-part relevance, attachment and placement, existing-stroke preservation, unnecessary edits, and whether a person can draw the proposed continuation. A generated wheel elsewhere on the page fails. A finished replacement car fails. A sparse curve may support several interpretations, so assess ambiguity separately from recognizable partial objects.
+
+Require useful guided additions on at least two of three seeds for each recognizable object before proposing integration. This is an owner-review gate, not a statistical quality claim. Review neutral guidance separately. Good preservation diagnostics alone do not pass. Stop on unsupported hardware, unsafe memory pressure, or unexpected downloads and report the failure.
+
+If the trial passes, separately design additive extraction and the single Suggest continuation action. It must preserve the physical sketch, use both prompts, and show no unrelated fragments from a failed edit. If it fails, retain the evidence and reconsider the method rather than renaming the existing strokes as a quality improvement.
+
+The source review itself made no environment or app changes. The subsequently approved isolated trial installed its own tools, downloaded the pinned package, and completed the matrix. The [trial report](klein-continuation-trial.md) records actual measurements and limitations. No application dependency or behavior changed, and no new test functions were added.
 
 ## Sources
 
@@ -51,3 +70,9 @@ Primary sources checked on the date above:
 - [FLUX.1 Kontext dev model card](https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev).
 - [MagicBrush author checkpoint and limitations](https://huggingface.co/osunlp/InstructPix2Pix-MagicBrush).
 - Local read-only import checks against the installed Diffusers 0.40.0. Import availability is not runtime or model validation.
+
+Updated primary sources for the next trial:
+
+- [Prequantized MLX model](https://huggingface.co/mlx-community/flux2-klein-4b-4bit) and [pinned file metadata](https://huggingface.co/api/models/mlx-community/flux2-klein-4b-4bit/revision/860e87183ceb29e39627c0612ebd66d8ea66e68c?blobs=true).
+- [MFLUX 0.24.0 package metadata](https://pypi.org/pypi/mflux/0.24.0/json) and [published package](https://pypi.org/project/mflux/0.24.0/).
+- [FLUX.2 editing and memory options](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/flux2/README.md), [editing command implementation](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/flux2/cli/flux2_edit_generate.py), and [explicit path resolution](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/common/resolution/prequantized_resolution.py).
