@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/sketchloop-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/sketchloop-logo-light.svg">
+    <img src="assets/sketchloop-logo-light.svg" alt="SketchLoop AI" width="720">
+  </picture>
+</p>
+
 # SketchLoop AI
 
 [![Repository checks](https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml/badge.svg)](https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml)

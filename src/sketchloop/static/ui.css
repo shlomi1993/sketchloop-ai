@@ -29,11 +29,14 @@
                   color: var(--error-text-color); }
 #experimenter.needs-check { border-left: 6px solid var(--error-border-color); }
 
-/* The logo placeholder beside the title, to be swapped for an image file. */
+/* Theme-matched packaged icons beside the page title. */
 #header { align-items: center; gap: 12px; flex-wrap: nowrap; }
 #logo-box { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
-#logo { width: 48px; height: 48px; border-radius: 12px; display: flex; align-items: center; justify-content: center;
-        font-weight: 700; background: var(--button-primary-background-fill); color: var(--button-primary-text-color); }
+#logo { width: 48px; height: 48px; display: block; }
+#logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
+#logo .logo-dark { display: none; }
+.dark #logo .logo-light { display: none; }
+.dark #logo .logo-dark { display: block; }
 
 /* Read-only configuration chips wrap within the sidebar, with a green highlight for the active value. */
 .system-settings { border-top: 1px solid var(--border-color-primary); margin-top: 8px; padding-top: 18px; }

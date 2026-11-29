@@ -8,6 +8,7 @@ import numpy as np
 import threading
 import time
 
+from base64 import b64encode
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -27,7 +28,7 @@ SOURCE_CHOICES: Final = [("Live webcam", SketchSource.WEBCAM), ("Upload a file",
 DEFAULT_ROTATION_BY_SOURCE: Final = {SketchSource.WEBCAM: Rotation.DEG_180, SketchSource.UPLOAD: Rotation.DEG_000}
 
 
-# The page's CSS and script, shipped as package data.
+# Page styles, scripts, and icons shipped as package data.
 STATIC_DIR: Final = Path(__file__).parent / "static"
 STYLESHEET_PATH: Final = STATIC_DIR / "ui.css"
 SCRIPT_PATH: Final = STATIC_DIR / "ui.js"
@@ -101,6 +102,22 @@ StudyDrawingOutputs: TypeAlias = tuple[str, gr.Button, gr.Button, gr.Textbox, gr
 
 # A drawing's experiment, number, open state, and suggestion count, or None before the first drawing.
 DrawingSignature: TypeAlias = tuple[str | None, int, bool, int] | None
+
+
+def build_header_logo() -> str:
+    """
+    Embed the packaged light and dark icons for the page header.
+
+    Returns:
+        str: Accessible logo markup with theme-specific image variants.
+    """
+    # Embed packaged icons so the app needs no repository path or extra file-serving permission.
+    images = []
+    for mode in ("light", "dark"):
+        encoded = b64encode((STATIC_DIR / f"sketchloop-icon-{mode}.svg").read_bytes()).decode("ascii")
+        images.append(f'<img class="logo-{mode}" src="data:image/svg+xml;base64,{encoded}" alt="">')
+
+    return '<span id="logo" role="img" aria-label="SketchLoop logo">' + "".join(images) + '</span>'
 
 
 def build_setting_row(label: str, choices: tuple[str, ...], active: str) -> str:
@@ -899,9 +916,9 @@ class SketchPage:
         """
         Lay out the logo and title, the sketch with the camera and its settings below it, and the experiment sidebar.
         """
-        # A logo placeholder beside the title.
+        # Theme-matched branding beside the title.
         with gr.Row(elem_id="header"):
-            gr.HTML('<div id="logo">SL</div>', elem_id="logo-box")
+            gr.HTML(build_header_logo(), elem_id="logo-box")
             gr.Markdown("# SketchLoop", elem_id="page-title")
             gr.HTML('<div class="theme-options" role="group" aria-label="Color theme">'
                     '<button type="button" data-sketchloop-theme="light" aria-pressed="false">Light</button>'

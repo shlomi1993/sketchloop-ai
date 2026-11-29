@@ -43,7 +43,7 @@ markers = ["model: runs a real generative model, needs downloaded weights"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-sketchloop = ["static/*.css", "static/*.js"]
+sketchloop = ["static/*.css", "static/*.js", "static/*.svg"]
 
 [tool.ruff]
 line-length = 130

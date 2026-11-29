@@ -176,6 +176,11 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     system = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "system")
     assert "System settings" in system.value and "templates" in system.value, "The panel must name the prompt suggester"
 
+    # Packaged icons render in both themes without exposing repository paths.
+    logo = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "logo-box")
+    assert 'class="logo-light"' in logo.value and 'class="logo-dark"' in logo.value, "Both logo variants must be present"
+    assert "data:image/svg+xml;base64," in logo.value, "Logo images must be embedded from packaged assets"
+
     # Theme choices live in the header and operate locally without adding drawing actions.
     theme = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "theme-switch")
     assert 'data-sketchloop-theme="light"' in theme.value, "The header must offer light mode"
