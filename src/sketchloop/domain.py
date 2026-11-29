@@ -108,6 +108,15 @@ class UnsupportedConfigurationError(SketchLoopError):
     """
 
     def __init__(self, issues: Sequence[ValidationIssue]) -> None:
+        """
+        Keep nonempty validation issues and build their combined error message.
+
+        Args:
+            issues (Sequence[ValidationIssue]): Validation problems to report.
+
+        Returns:
+            None: No return value.
+        """
         # An error without issues would give the person nothing to fix.
         if not issues:
             raise ValueError("UnsupportedConfigurationError needs at least one issue.")
@@ -118,6 +127,9 @@ class UnsupportedConfigurationError(SketchLoopError):
 
 
 def _new_id() -> str:
+    """
+    Create a random hexadecimal identifier.
+    """
     return uuid.uuid4().hex
 
 
@@ -158,10 +170,16 @@ def first_line(error: BaseException) -> str:
 
 
 def _is_int(value: object) -> bool:
+    """
+    Recognize integers while excluding booleans.
+    """
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _is_text(value: object) -> bool:
+    """
+    Recognize nonblank text.
+    """
     return isinstance(value, str) and bool(value.strip())
 
 
@@ -173,6 +191,9 @@ class Unavailable:
     reason: str
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the unavailable fields.
+        """
         require(_is_text(self.reason), "Unavailable needs a non-empty reason.")
 
 
@@ -189,6 +210,9 @@ class ImageRef:
     sha256: str
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the image ref fields.
+        """
         # Reject Windows separators, drive letters, and traversal so the path stays inside the run folder.
         unsafe = "\\" in self.path or ":" in self.path or {"", ".", ".."} & set(self.path.split("/"))
         require(not unsafe, f"Image path {self.path!r} must be relative POSIX without ':', empty, '.', or '..' parts.")
@@ -214,6 +238,9 @@ class Guidance:
     controls: Mapping[str, ControlValue] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the guidance fields.
+        """
         object.__setattr__(self, "controls", freeze_controls(self.controls))
 
 
@@ -228,6 +255,9 @@ class GenerationRequest:
     seed: int | None = None
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the generation request fields.
+        """
         require(_is_int(self.n_candidates) and self.n_candidates >= 1, "n_candidates must be an int >= 1.")
         require(self.seed is None or (_is_int(self.seed) and self.seed >= 0), "seed must be None or an int >= 0.")
 
@@ -243,6 +273,9 @@ class BackendIdentity:
     model_id: str | Unavailable
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the backend identity fields.
+        """
         require(_is_text(self.adapter) and _is_text(self.adapter_version), "Adapter and version must be non-empty.")
         require(self.execution in list(ExecutionKind), "Execution must be fake, in_process, or remote.")
         require(isinstance(self.model_id, Unavailable) or _is_text(self.model_id), "Model ID must be non-empty.")
@@ -268,6 +301,9 @@ class EffectiveSettings:
     controls: Mapping[str, ControlValue | Unavailable]
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the effective settings fields.
+        """
         # Copy into a read-only view so the recorded settings cannot change after the fact.
         object.__setattr__(self, "controls", MappingProxyType(dict(self.controls)))
 
@@ -283,6 +319,9 @@ class Candidate:
     seed: int | Unavailable
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the candidate fields.
+        """
         require(_is_int(self.index) and self.index >= 0, f"Candidate index must be an int >= 0, got {self.index!r}.")
 
 
@@ -296,6 +335,9 @@ class GenerationResult:
     effective: EffectiveSettings
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the generation result fields.
+        """
         # Candidates need distinct IDs and files so a selection and its stored image are unambiguous.
         count = len(self.candidates)
         require(count >= 1, "A generation result needs at least one candidate.")
@@ -319,6 +361,9 @@ class Iteration:
     result: GenerationResult
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the iteration fields.
+        """
         # Block a self-loop in the lineage and a backend that silently returned a different candidate count.
         require(self.parent_id != self.id, "An iteration cannot be its own parent.")
         expected, actual = self.request.n_candidates, len(self.result.candidates)
@@ -337,6 +382,9 @@ class SelectionEvent:
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the selection event fields.
+        """
         # Require unique picks and an aware timestamp so timings compare correctly across machines.
         selected = self.selected_candidate_ids
         require(len(set(selected)) == len(selected), f"Selected candidate IDs must be unique, got {selected}.")

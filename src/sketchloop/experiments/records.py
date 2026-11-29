@@ -149,6 +149,9 @@ class Hardware:
     memory_bytes: int | Unavailable  # Total physical memory
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the hardware fields.
+        """
         # Each fact is a real value or unavailable with a reason, never an empty name or an impossible count.
         valid_cpu = isinstance(self.cpu, Unavailable) or (isinstance(self.cpu, str) and bool(self.cpu.strip()))
         require(valid_cpu, f"Hardware cpu must be non-empty text or unavailable, got {self.cpu!r}.")
@@ -167,6 +170,9 @@ class BenchmarkPlan:
     measured_rounds: int  # Rounds the statistics cover, after the warm-up
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the benchmark plan fields.
+        """
         # Exclude bool explicitly, since it is a subclass of int.
         counts = (self.warmup_rounds, self.measured_rounds)
         are_ints = all(isinstance(count, int) and not isinstance(count, bool) for count in counts)
@@ -185,6 +191,9 @@ class Environment:
     hardware: Hardware | Unavailable  # CPU, cores, and memory of the machine
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the environment fields.
+        """
         # Copy into a read-only view so the recorded versions cannot change after the fact.
         object.__setattr__(self, "packages", MappingProxyType(dict(self.packages)))
 
@@ -204,6 +213,9 @@ class SessionRecord:
     name: str | None = None  # Experiment name the experimenter entered, also the folder name, None for a time-based folder
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the session record fields.
+        """
         require(self.created_at.utcoffset() is not None, "Session created_at must be timezone-aware.")
         valid_name = self.name is None or (is_experiment_name(self.name) and self.name == self.session_id)
         require(valid_name, f"Experiment name {self.name!r} must follow the naming rules and equal the session ID.")
@@ -221,6 +233,9 @@ class RoundFailure:
     message: str  # First line of the error message
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the round failure fields.
+        """
         # Hold a known stage as the enum, so a stage loaded from JSON text matches a recorded one.
         require(self.stage in list(RoundStage), f"Failure stage must be one of {', '.join(RoundStage)}, got {self.stage!r}.")
         object.__setattr__(self, "stage", RoundStage(self.stage))
@@ -262,6 +277,9 @@ class RoundRecord:
     prompt_origin: PromptOrigin | Unavailable = Unavailable(ORIGIN_NOT_RECORDED)  # How the round's prompt came about
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the round record fields.
+        """
         # A complete round has an iteration built from its request, and a failed one has only the failure.
         complete = self.iteration is not None and self.failure is None
         require(self.status in list(RoundStatus), f"Round status must be complete or failed, got {self.status!r}.")
@@ -298,6 +316,12 @@ class RoundRecord:
         self._check_prompts()
 
     def _check_prompts(self) -> None:
+        """
+        Validate prompt suggestions and origins against their recorded texts and times.
+
+        Returns:
+            None: No return value.
+        """
         # Suggestions shown outside a drawing are numbered in order and follow no capture.
         if self.prompt_suggestions is not None:
             object.__setattr__(self, "prompt_suggestions", tuple(self.prompt_suggestions))

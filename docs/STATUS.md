@@ -2,6 +2,8 @@
 
 ## Current state
 
+Source documentation: added missing function, class, and module docstrings throughout `src/`. The pass preserves executable ASTs and adds no tests.
+
 Drawing workflow (R07, S01, S04): Initial prompt is saved at Start and shown gray and read-only while drawing. Guidance prompt appears after Start, remains editable, saves edits atomically, and restores on reload. Stroke suggestions combine both prompts and retain the exact model input. Finish saves the final frame and guidance on one press, with failed captures or saves leaving the drawing open for retry. Page prompt suggestions, their launch option and settings card, and Florence-2 startup loading are removed. Legacy records, library adapters, and configuration parsing remain compatible. Existing tests are adapted with no new test functions. See [ADR 0030](decisions/0030-initial-and-guidance-prompts.md). Full offline repository checks passed with 243 tests and 4 model tests deselected. Browser visual review and a real-camera check remain unverified. Next action: owner reviews this workflow, then selects a separate continuation method based on the trials below.
 
 

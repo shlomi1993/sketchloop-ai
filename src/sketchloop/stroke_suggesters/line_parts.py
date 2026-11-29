@@ -1,3 +1,7 @@
+"""
+Extraction and grouping of new line parts from generated sketch images.
+"""
+
 import cv2
 import numpy as np
 
@@ -11,6 +15,9 @@ from sketchloop.stroke_suggestion import StrokeSuggestionRequest
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LinePartParams:
+    """
+    Thresholds for extracting useful new stroke parts from a generated drawing.
+    """
     line_contrast: int = 40  # A line pixel is at least this much darker than the local median
     median_pixels: int = 31  # Odd window of the local median that stands for the paper level
     dark_level: int = 90  # Pixels darker than this are lines whatever their surroundings
@@ -31,10 +38,16 @@ class LinePartParams:
 
 
 def list_extraction_settings(params: LinePartParams) -> dict[str, ControlValue]:
+    """
+    Expose every part-extraction parameter as a recorded control value.
+    """
     return {f"extract_{name}": value for name, value in asdict(params).items()}
 
 
 def make_ellipse(diameter_pixels: int) -> np.ndarray:
+    """
+    Create a circular morphology kernel of the requested pixel diameter.
+    """
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter_pixels, diameter_pixels))
 
 
@@ -64,6 +77,17 @@ def decode_canvas(request: StrokeSuggestionRequest, canvas_payload: bytes) -> np
 
 
 def find_straight_segments(grown_lines: np.ndarray, min_length: int, params: LinePartParams) -> list[list[int]]:
+    """
+    Detect long straight segments with canvas-scaled Hough parameters.
+
+    Args:
+        grown_lines (np.ndarray): Dilated binary line mask.
+        min_length (int): Minimum segment length in pixels.
+        params (LinePartParams): Line-part extraction thresholds.
+
+    Returns:
+        list[list[int]]: Detected line endpoints as x1, y1, x2, y2.
+    """
     max_gap = round(params.long_line_gap_share * max(grown_lines.shape))
     found = cv2.HoughLinesP(grown_lines, 1, np.pi / 180, threshold=round(params.long_line_vote_share * min_length),
                             minLineLength=min_length, maxLineGap=max_gap)
@@ -71,11 +95,24 @@ def find_straight_segments(grown_lines: np.ndarray, min_length: int, params: Lin
 
 
 def is_on_canvas_border(x: int, y: int, canvas_shape: tuple[int, ...], border_pixels: int) -> bool:
+    """
+    Check whether a point lies inside the canvas border margin.
+    """
     height, width = canvas_shape
     return x <= border_pixels or y <= border_pixels or x >= width - 1 - border_pixels or y >= height - 1 - border_pixels
 
 
 def mark_attached_lines(grown_lines: np.ndarray, near_existing: np.ndarray) -> np.ndarray:
+    """
+    Mark connected line components that reach existing strokes.
+
+    Args:
+        grown_lines (np.ndarray): Dilated binary line mask.
+        near_existing (np.ndarray): Mask of pixels near existing sketch strokes.
+
+    Returns:
+        np.ndarray: Boolean mask of components connected to the existing sketch.
+    """
     # Label the connected lines and keep those that reach the existing strokes.
     _, labels = cv2.connectedComponents(grown_lines, connectivity=8)
     attached = np.unique(labels[near_existing & (grown_lines > 0)])
@@ -83,6 +120,17 @@ def mark_attached_lines(grown_lines: np.ndarray, near_existing: np.ndarray) -> n
 
 
 def is_loose_border_line(segment: list[int], attached_lines: np.ndarray, params: LinePartParams) -> bool:
+    """
+    Identify border segments whose endpoints do not attach to the sketch.
+
+    Args:
+        segment (list[int]): Line endpoints as x1, y1, x2, y2.
+        attached_lines (np.ndarray): Mask of lines connected to existing sketch strokes.
+        params (LinePartParams): Line-part extraction thresholds.
+
+    Returns:
+        bool: Whether a border segment is detached from existing strokes.
+    """
     # A segment with neither end on the canvas border is not a border line.
     start_x, start_y, end_x, end_y = segment
     shape = attached_lines.shape
@@ -96,6 +144,17 @@ def is_loose_border_line(segment: list[int], attached_lines: np.ndarray, params:
 
 
 def mark_long_lines(lines: np.ndarray, near_existing: np.ndarray, params: LinePartParams) -> np.ndarray:
+    """
+    Mark long line segments likely to be unrelated paper or frame edges.
+
+    Args:
+        lines (np.ndarray): Binary generated-line mask.
+        near_existing (np.ndarray): Mask of pixels near existing sketch strokes.
+        params (LinePartParams): Line-part extraction thresholds.
+
+    Returns:
+        np.ndarray: Mask of detected long line segments.
+    """
     # Search the slightly grown lines for straight segments that are long relative to the canvas.
     longer_side = max(lines.shape)
     grown = cv2.dilate(lines, make_ellipse(params.long_line_grow_pixels))
@@ -119,6 +178,17 @@ def mark_long_lines(lines: np.ndarray, near_existing: np.ndarray, params: LinePa
 
 
 def extract_new_lines(line_drawing_gray: np.ndarray, canvas_strokes: np.ndarray, params: LinePartParams) -> np.ndarray:
+    """
+    Extract generated lines away from existing strokes and likely frame edges.
+
+    Args:
+        line_drawing_gray (np.ndarray): Generated grayscale line drawing.
+        canvas_strokes (np.ndarray): Existing sketch stroke mask.
+        params (LinePartParams): Line-part extraction thresholds.
+
+    Returns:
+        np.ndarray: Binary mask of new generated strokes.
+    """
     # Lines are pixels clearly darker than the local paper, or dark outright.
     median = cv2.medianBlur(line_drawing_gray, params.median_pixels)
     is_line = (median.astype(np.int16) - line_drawing_gray > params.line_contrast) | (line_drawing_gray < params.dark_level)
@@ -132,12 +202,32 @@ def extract_new_lines(line_drawing_gray: np.ndarray, canvas_strokes: np.ndarray,
 
 
 def drop_specks(lines: np.ndarray, min_pixels: int) -> np.ndarray:
+    """
+    Discard connected line components below the minimum pixel area.
+
+    Args:
+        lines (np.ndarray): Binary generated-line mask.
+        min_pixels (int): Minimum connected-component area in pixels.
+
+    Returns:
+        np.ndarray: Binary mask with small components removed.
+    """
     count, labels, stats, _ = cv2.connectedComponentsWithStats(lines, connectivity=8)
     kept = [label for label in range(1, count) if stats[label, cv2.CC_STAT_AREA] >= min_pixels]
     return np.where(np.isin(labels, kept), 255, 0).astype(np.uint8)
 
 
 def is_frame_line(part: np.ndarray, params: LinePartParams) -> bool:
+    """
+    Recognize a long narrow part lying near a canvas border.
+
+    Args:
+        part (np.ndarray): Binary suggested-part mask.
+        params (LinePartParams): Line-part extraction thresholds.
+
+    Returns:
+        bool: Whether the part resembles an unwanted canvas frame.
+    """
     # A nearly straight part is much longer than it is wide.
     (_, _), (side_a, side_b), _ = cv2.minAreaRect(cv2.findNonZero(part))
     length, width = max(side_a, side_b), min(side_a, side_b)
@@ -157,6 +247,17 @@ def is_frame_line(part: np.ndarray, params: LinePartParams) -> bool:
 
 
 def group_parts(new_lines: np.ndarray, params: LinePartParams, max_parts: int) -> list[np.ndarray]:
+    """
+    Group nearby new strokes and return the largest usable part masks.
+
+    Args:
+        new_lines (np.ndarray): Binary mask of newly generated lines.
+        params (LinePartParams): Line-part extraction thresholds.
+        max_parts (int): Maximum number of suggested parts to retain.
+
+    Returns:
+        list[np.ndarray]: Part masks ordered by retained stroke area.
+    """
     # Link strokes within the link distance by growing each by half of it, then label the linked groups.
     lines = drop_specks(new_lines, params.min_speck_pixels)
     linked = cv2.dilate(lines, make_ellipse(params.link_pixels + 1))
@@ -175,5 +276,8 @@ def group_parts(new_lines: np.ndarray, params: LinePartParams, max_parts: int) -
 
 
 def count_skeleton_pixels(mask: np.ndarray) -> int:
+    """
+    Count skeleton pixels with a minimum of one for area normalization.
+    """
     # Any non-empty mask has a skeleton of at least one pixel.
     return max(1, cv2.countNonZero(find_skeleton(mask)))

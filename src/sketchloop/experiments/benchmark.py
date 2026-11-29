@@ -45,6 +45,9 @@ class BenchmarkSummary:
     varying_settings: tuple[str, ...]  # Effective control names, other than seeds, that differ across measured rounds
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the benchmark summary fields.
+        """
         # Copy into a read-only view so the statistics cannot change after the fact.
         object.__setattr__(self, "stages", MappingProxyType(dict(self.stages)))
 

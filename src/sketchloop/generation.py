@@ -46,6 +46,9 @@ class ControlSpec:
     default: ControlValue | None = None
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the control spec fields.
+        """
         # Only numeric controls may have bounds, and the bounds must be ordered.
         require(self.kind in list(ControlKind), f"Control {self.name} kind must be int, float, bool, or choice.")
         object.__setattr__(self, "kind", ControlKind(self.kind))
@@ -77,6 +80,9 @@ class GeneratorCapabilities:
     supports_seed: bool
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the generator capabilities fields.
+        """
         # Duplicate names would make request validation ambiguous.
         names = [spec.name for spec in self.controls]
         require(len(set(names)) == len(names), f"Control names must be unique, got {names}.")
@@ -96,6 +102,9 @@ class GenerationOutput:
     load_seconds: float | None = None  # Seconds this call spent loading models, None when it loaded none
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the generation output fields.
+        """
         # A reported load time is finite seconds of at least 0.
         if self.load_seconds is not None:
             require_duration(self.load_seconds, "load_seconds")
@@ -146,6 +155,16 @@ class Generator(ABC):
 
 
 def _control_problem(spec: ControlSpec, value: ControlValue) -> tuple[IssueCode, str] | None:
+    """
+    Identify a control type, range, or choice violation.
+
+    Args:
+        spec (ControlSpec): Supported control specification.
+        value (ControlValue): Value being checked.
+
+    Returns:
+        tuple[IssueCode, str] | None: Issue code and reason, or None for a supported value.
+    """
     # Bools pass isinstance checks for int and float, so reject them unless the control is a bool.
     if not isinstance(value, _ACCEPTED_TYPES_BY_KIND[spec.kind]) or (isinstance(value, bool) and spec.kind != ControlKind.BOOL):
         return IssueCode.WRONG_TYPE, f"Expected {spec.kind}, got {type(value).__name__}."

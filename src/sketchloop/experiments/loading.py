@@ -219,6 +219,16 @@ def load_drawings(folder: Path) -> tuple[list[DrawingRecord], list[str], int]:
 
 
 def find_unknown_prompt_origins(rounds: list[RoundRecord], drawings: list[DrawingRecord]) -> list[str]:
+    """
+    Find prompt origins whose suggestion identifier is absent from the saved session.
+
+    Args:
+        rounds (list[RoundRecord]): Loaded round records to inspect.
+        drawings (list[DrawingRecord]): Loaded drawing records to inspect.
+
+    Returns:
+        list[str]: Descriptions of origins naming unknown prompt suggestions.
+    """
     # A round's origin may name a suggestion of any round or drawing of the session, so it is checked against all of them.
     suggestions = [item for record in [*rounds, *drawings] for item in record.prompt_suggestions or ()]
     known = {item.id for item in suggestions if item.status == PromptSuggestionStatus.SHOWN}

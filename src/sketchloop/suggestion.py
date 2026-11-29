@@ -115,6 +115,9 @@ class PromptSuggester(ABC):
     @property
     @abstractmethod
     def identity(self) -> BackendIdentity:
+        """
+        Identify the prompt adapter, execution kind, and model revision.
+        """
         ...  # Adapter, version, execution kind, and model ID with revision or unavailable
 
     def warm_up(self) -> None:
@@ -134,6 +137,9 @@ class TemplateSuggester(PromptSuggester):
 
     @property
     def identity(self) -> BackendIdentity:
+        """
+        Identify the prompt adapter, execution kind, and model revision.
+        """
         # A real suggester that always works, so it runs in process rather than as a fake.
         return BackendIdentity(adapter=self.ADAPTER_NAME, adapter_version=self.ADAPTER_VERSION,
                                execution=ExecutionKind.IN_PROCESS, model_id=Unavailable("fixed style templates, no model"))
@@ -155,11 +161,27 @@ class FlorenceSuggester(PromptSuggester):
     ADAPTER_VERSION: Final = "1"
 
     def __init__(self, models_dir: Path = Path("models"), *, captioner: Callable[[bytes], str] | None = None) -> None:
+        """
+        Configure the local Florence model folder and optional captioning callable.
+
+        Args:
+            models_dir (Path): Directory containing downloaded model folders.
+            captioner (Callable[[bytes], str] | None): Injected captioning callable or None to load Florence.
+
+        Returns:
+            None: No return value.
+        """
         self._model_folder = models_dir / FLORENCE_MODEL.folder
         self._captioner = captioner
         self._load_lock = threading.Lock()
 
     def _load_captioner(self) -> Callable[[bytes], str]:
+        """
+        Load a local Florence model and return a deterministic captioning callable.
+
+        Returns:
+            Callable[[bytes], str]: Callable that produces a caption from encoded sketch bytes.
+        """
         # Report a missing download before the slow library imports.
         if not self._model_folder.is_dir():
             message = f"Model folder {self._model_folder.as_posix()} is missing. Run python scripts/download_models.py and retry."
@@ -181,6 +203,15 @@ class FlorenceSuggester(PromptSuggester):
             raise SuggestionError(f"Cannot load the suggestion model: {first_line(error).rstrip('.')}.") from error
 
         def caption(sketch_payload: bytes) -> str:
+            """
+            Caption the sketch with greedy local inference.
+
+            Args:
+                sketch_payload (bytes): Encoded sketch image bytes.
+
+            Returns:
+                str: Decoded Florence caption with task markers removed.
+            """
             # Caption greedily, so the same sketch always gets the same suggestions.
             image = Image.open(io.BytesIO(sketch_payload)).convert("RGB")
             inputs: Any = processor(text=CAPTION_TASK, images=image, return_tensors="pt").to(device, dtype)
@@ -193,6 +224,9 @@ class FlorenceSuggester(PromptSuggester):
 
     @property
     def identity(self) -> BackendIdentity:
+        """
+        Identify the prompt adapter, execution kind, and model revision.
+        """
         # Name the model with the revision its local folder was downloaded at, as the stroke suggester does.
         model_id = f"{FLORENCE_MODEL.repo_id}@{local_revision(self._model_folder)}"
         return BackendIdentity(adapter=self.ADAPTER_NAME, adapter_version=self.ADAPTER_VERSION,

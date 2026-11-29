@@ -92,6 +92,9 @@ class OpenCVCamera(VideoSource):
     """
 
     def __init__(self, camera_index: int) -> None:
+        """
+        Open the camera using the platform-specific OpenCV backend.
+        """
         self._capture = cv2.VideoCapture(camera_index, CAMERA_BACKEND_BY_PLATFORM.get(sys.platform, cv2.CAP_ANY))
 
     def is_opened(self) -> bool:
@@ -332,6 +335,9 @@ class FileCapture(CaptureSource):
     """
 
     def __init__(self, path: Path) -> None:
+        """
+        Keep the path of the sketch file to capture.
+        """
         self.path = path
 
     @property
@@ -356,6 +362,9 @@ class CameraCapture(CaptureSource):
     """
 
     def __init__(self, camera_index: int, open_camera: Callable[[int], VideoSource] = OpenCVCamera) -> None:
+        """
+        Keep the camera index and injectable camera-opening factory.
+        """
         self.camera_index = camera_index
         self.open_camera = open_camera
 

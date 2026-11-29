@@ -300,6 +300,25 @@ class AppController:
                  stroke_suggester: StrokeSuggester | None = None, canvas_size: tuple[int, int] = DEFAULT_CANVAS_SIZE,
                  save_interval_seconds: float = DEFAULT_SAVE_INTERVAL_SECONDS,
                  follow_detector: FollowDetector | None = None) -> None:
+        """
+        Connect the shared generators, storage, drawing settings, and session state.
+
+        Args:
+            generator (Generator): Image generator reused by the session.
+            store (ExperimentStore): Record and artifact storage.
+            evaluator (Evaluator | None): Candidate evaluator or None for the default.
+            preprocessor (Preprocessor | None): Sketch preprocessor or None for the default.
+            suggester (PromptSuggester | None): Prompt suggester or None for the default.
+            generator_setup_seconds (float | Unavailable): Generator construction time in seconds or an unavailable
+                reason.
+            stroke_suggester (StrokeSuggester | None): Stroke suggester or None for the default.
+            canvas_size (tuple[int, int]): Canvas width and height in pixels.
+            save_interval_seconds (float): Seconds between saved drawing captures.
+            follow_detector (FollowDetector | None): Follow detector or None for the default.
+
+        Returns:
+            None: No return value.
+        """
         # The page shows candidates from their saved files, so refuse a store that keeps none.
         if store.root is None:
             raise SketchLoopError(NO_FILES_MESSAGE)
@@ -344,6 +363,20 @@ class AppController:
 
     def _check_round_inputs(self, sketch: Path | np.ndarray | None, source: SketchSource, prompt: str, rotation: int,
                             use_raw: bool, frame_age_seconds: float | None) -> None:
+        """
+        Validate generation inputs before capturing or loading a sketch.
+
+        Args:
+            sketch (Path | np.ndarray | None): Sketch path or captured frame.
+            source (SketchSource): Sketch input source.
+            prompt (str): Prompt text as supplied by the caller.
+            rotation (int): Clockwise rotation in degrees.
+            use_raw (bool): Whether to keep the sketch without preprocessing.
+            frame_age_seconds (float | None): Age of the captured frame in seconds or None.
+
+        Returns:
+            None: No return value.
+        """
         # Refuse a missing sketch, a blank prompt, rotation settings that preprocessing cannot apply, and a misplaced age.
         if sketch is None:
             raise InvalidSketchError(NO_SKETCH_MESSAGE)
@@ -383,11 +416,20 @@ class AppController:
             return None
 
     def _find_open_drawing(self) -> GuidedDrawing | None:
+        """
+        Return the latest drawing only while it is open.
+        """
         # Only the session's latest drawing can be open.
         drawings = self.session.drawings
         return drawings[-1] if drawings and drawings[-1].is_open else None
 
     def _check_prompt_suggestions_allowed(self) -> None:
+        """
+        Refuse prompt suggestions when AI help is disabled for the open drawing.
+
+        Returns:
+            None: No return value.
+        """
         # The open drawing decides whether AI help is offered, and outside a drawing it always is.
         drawing = self._find_open_drawing()
         if drawing is not None and not drawing.record.suggestions_enabled:
@@ -395,6 +437,17 @@ class AppController:
 
     def _record_failed_prompt_suggestion(self, requested_at: datetime, seconds: float,
                                          error: Exception) -> PromptSuggestionFailure:
+        """
+        Record a failed prompt request with a redacted error and elapsed seconds.
+
+        Args:
+            requested_at (datetime): Timezone-aware request time.
+            seconds (float): Elapsed time in seconds.
+            error (Exception): Failure to describe or record.
+
+        Returns:
+            PromptSuggestionFailure: Redacted failure saved with the prompt request.
+        """
         # Record the failed press with the error's class and first line, paths redacted, in the drawing or for the next round.
         failure = PromptSuggestionFailure(error=type(error).__name__, message=redact_paths(first_line(error)))
         record = PromptSuggestionRecord(number=1, id=uuid.uuid4().hex, status=PromptSuggestionStatus.FAILED,
@@ -405,6 +458,16 @@ class AppController:
         return failure
 
     def _run_prompt_suggester(self, payload: bytes, requested_at: datetime) -> tuple[tuple[str, ...], float]:
+        """
+        Run and time prompt suggestions, recording failures before reporting them.
+
+        Args:
+            payload (bytes): Encoded image bytes.
+            requested_at (datetime): Timezone-aware request time.
+
+        Returns:
+            tuple[tuple[str, ...], float]: Suggested prompts and elapsed inference seconds.
+        """
         # Run and time the suggester, recording a failure before passing it on as one line.
         started = time.perf_counter()
         try:
@@ -559,6 +622,12 @@ class AppController:
         return self.stroke_suggester.describe()
 
     def _end_open_drawing(self) -> None:
+        """
+        End the current drawing without a final capture when replacing its session.
+
+        Returns:
+            None: No return value.
+        """
         # End an open drawing without a final capture, since the session it belongs to is being replaced.
         drawing = self._find_open_drawing()
         if drawing is not None:
@@ -566,6 +635,18 @@ class AppController:
 
     def _check_drawing_inputs(self, sketch: Path | np.ndarray | None, source: SketchSource, rotation: int,
                               frame_age_seconds: float | None) -> GuidedDrawing:
+        """
+        Require an open drawing and valid capture inputs before reading the sketch.
+
+        Args:
+            sketch (Path | np.ndarray | None): Sketch path or captured frame.
+            source (SketchSource): Sketch input source.
+            rotation (int): Clockwise rotation in degrees.
+            frame_age_seconds (float | None): Age of the captured frame in seconds or None.
+
+        Returns:
+            GuidedDrawing: The current open drawing after input validation.
+        """
         # Refuse a missing drawing or frame, a rotation preprocessing cannot apply, and a misplaced age, before reading anything.
         drawing = self._find_open_drawing()
         if drawing is None:

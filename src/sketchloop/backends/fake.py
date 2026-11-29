@@ -35,6 +35,9 @@ class FakeGenerator(Generator):
     ADAPTER_NAME: Final = "sketchloop.fake"
 
     def __init__(self, capabilities: GeneratorCapabilities | None = None, *, size: tuple[int, int] = (256, 256)) -> None:
+        """
+        Set deterministic test capabilities and output dimensions.
+        """
         self._capabilities = capabilities or _DEFAULT_CAPABILITIES
         self._size = size
 
@@ -88,6 +91,18 @@ class FakeGenerator(Generator):
         return GenerationOutput(result=result, payloads=payloads)
 
     def _render(self, request: GenerationRequest, controls: Mapping[str, ControlValue], index: int, seed: int) -> bytes:
+        """
+        Render deterministic test pixels from the complete generation request.
+
+        Args:
+            request (GenerationRequest): Validated generation or suggestion request.
+            controls (Mapping[str, ControlValue]): Effective control values.
+            index (int): Zero-based candidate or part index.
+            seed (int): Seed for reproducible inference.
+
+        Returns:
+            bytes: Deterministic grayscale PNG bytes.
+        """
         # Hash every input that affects the output, so identical requests give identical bytes.
         material = {"sketch": request.sketch.sha256, "prompt": request.guidance.prompt, "controls": dict(controls),
                     "negative_prompt": request.guidance.negative_prompt, "index": index, "seed": seed}
@@ -101,10 +116,24 @@ class FakeGenerator(Generator):
 
 
 def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    """
+    Encode a PNG chunk with its length and checksum.
+    """
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
 def _encode_grayscale_png(width: int, height: int, pixels: bytes) -> bytes:
+    """
+    Encode raw grayscale pixels as an eight-bit PNG.
+
+    Args:
+        width (int): Image width in pixels.
+        height (int): Image height in pixels.
+        pixels (bytes): Row-major grayscale pixel bytes.
+
+    Returns:
+        bytes: Encoded image or serialized chunk bytes.
+    """
     # Prefix each row with filter type 0 (none), then write the 8-bit grayscale header, pixel data, and end chunks.
     rows = b"".join(b"\x00" + pixels[row * width:(row + 1) * width] for row in range(height))
     header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)

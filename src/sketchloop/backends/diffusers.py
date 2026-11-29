@@ -136,6 +136,9 @@ class DiffusersRunner(PipelineRunner):
     """
 
     def __init__(self, pipeline: Any, torch_module: Any) -> None:
+        """
+        Keep the loaded pipeline and Torch module for inference.
+        """
         self._pipeline = pipeline
         self._torch = torch_module
 
@@ -176,11 +179,24 @@ def select_device() -> TorchDevice:
 
 
 def pick_default_precision(device: TorchDevice) -> TorchPrecision:
+    """
+    Choose float32 on CPU and float16 on a GPU.
+    """
     # Half precision halves the models' memory and is faster on a GPU, but has no fast CPU kernels, so the CPU uses float32.
     return TorchPrecision.FLOAT32 if device == TorchDevice.CPU else TorchPrecision.FLOAT16
 
 
 def require_model_folders(models_dir: Path, sources: Sequence[ModelSource]) -> None:
+    """
+    Check that every required model folder exists locally.
+
+    Args:
+        models_dir (Path): Directory containing downloaded model folders.
+        sources (Sequence[ModelSource]): Required model sources.
+
+    Returns:
+        None: No return value.
+    """
     for source in sources:
         folder = models_dir / source.folder
         if not folder.is_dir():
@@ -189,6 +205,9 @@ def require_model_folders(models_dir: Path, sources: Sequence[ModelSource]) -> N
 
 
 def fuse_lcm_lora(pipeline: Any, models_dir: Path) -> None:
+    """
+    Load and fuse the local LCM-LoRA weights into the pipeline.
+    """
     # Fusing the LCM-LoRA into the model lets 4 to 5 steps give a usable image.
     pipeline.load_lora_weights(str(models_dir / LCM_LORA_MODEL.folder), weight_name=LCM_LORA_WEIGHTS)
     pipeline.fuse_lora()
@@ -285,6 +304,19 @@ class DiffusersSketchGenerator(Generator):
     def __init__(self, model_dir: Path = Path("models"), *, mode: GenerationMode | None = None,
                  device: TorchDevice | None = None, precision: TorchPrecision | None = None,
                  runner: PipelineRunner | None = None) -> None:
+        """
+        Configure local model loading and inference defaults without loading weights.
+
+        Args:
+            model_dir (Path): Directory containing downloaded model folders.
+            mode (GenerationMode | None): Generation mode or None for the device default.
+            device (TorchDevice | None): Torch execution device.
+            precision (TorchPrecision | None): Numeric precision or None for the device default.
+            runner (PipelineRunner | None): Injected inference callable or None to load the pipeline.
+
+        Returns:
+            None: No return value.
+        """
         self._model_dir = model_dir
         self.device = TorchDevice(device) if device else select_device()
         default_mode = GenerationMode.FAST if self.device == TorchDevice.CPU else GenerationMode.QUALITY
@@ -326,9 +358,15 @@ class DiffusersSketchGenerator(Generator):
         return f"Using the {self.BACKEND_NAME} backend with {self.MODEL_LABEL} {run_conditions}, running {steps} steps."
 
     def _list_model_sources(self) -> tuple[ModelSource, ...]:
+        """
+        List the model sources required for the selected mode.
+        """
         return MODEL_SOURCES if self.mode == GenerationMode.FAST else (BASE_MODEL, CONTROLNET_MODEL)
 
     def _build_pipeline(self, diffusers: Any, dtype: Any) -> Any:
+        """
+        Build the image pipeline from local model weights.
+        """
         # Load the base model with the scribble ControlNet but no safety checker, whose weights are not downloaded.
         controlnet = diffusers.ControlNetModel.from_pretrained(str(self._model_dir / CONTROLNET_MODEL.folder), dtype=dtype)
         return diffusers.StableDiffusionControlNetPipeline.from_pretrained(
@@ -341,9 +379,18 @@ class DiffusersSketchGenerator(Generator):
         )
 
     def _fuse_lcm_lora(self, diffusers: Any, pipeline: Any) -> None:
+        """
+        Fuse local LCM-LoRA weights into the image pipeline.
+        """
         fuse_lcm_lora(pipeline, self._model_dir)
 
     def _load_runner(self) -> PipelineRunner:
+        """
+        Load the local model pipeline and wrap its inference call.
+
+        Returns:
+            PipelineRunner: Callable that runs the loaded image pipeline.
+        """
         # Report a missing download before the slow library imports.
         require_model_folders(self._model_dir, self._list_model_sources())
 
@@ -378,12 +425,26 @@ class DiffusersSketchGenerator(Generator):
         return DiffusersRunner(pipeline, torch)
 
     def _build_conditioning_kwargs(self, conditioning: np.ndarray, conditioning_scale: ControlValue) -> dict[str, Any]:
+        """
+        Build the backend-specific sketch conditioning arguments.
+        """
         # Diffusers reads a NumPy image as a batch of RGB values in [0, 1], shaped (1, height, width, 3).
         conditioning_batch = np.repeat(conditioning[None, :, :, None], 3, axis=3).astype(np.float32) / 255
         return {"image": conditioning_batch, "controlnet_conditioning_scale": conditioning_scale}
 
     def _build_pipeline_kwargs(self, request: GenerationRequest, controls: dict[str, ControlValue],
                          sketch_payload: bytes) -> dict[str, Any]:
+        """
+        Build inference arguments from the sketch, prompt, and effective controls.
+
+        Args:
+            request (GenerationRequest): Validated generation or suggestion request.
+            controls (dict[str, ControlValue]): Effective control values.
+            sketch_payload (bytes): Encoded sketch image bytes.
+
+        Returns:
+            dict[str, Any]: Inference keyword arguments with effective controls and sketch conditioning.
+        """
         conditioning = scribble_conditioning(sketch_payload)
         height, width = conditioning.shape
         pipeline_kwargs: dict[str, Any] = {
@@ -400,6 +461,18 @@ class DiffusersSketchGenerator(Generator):
 
     def _generate_candidates(self, n_candidates: int, base_seed: int,
                              pipeline_kwargs: dict[str, Any]) -> tuple[list[Candidate], dict[str, bytes]]:
+        """
+        Generate candidates with consecutive seeds and collect their PNG files.
+
+        Args:
+            n_candidates (int): Number of candidate images to generate.
+            base_seed (int): Seed for the first candidate.
+            pipeline_kwargs (dict[str, Any]): Arguments passed to image inference.
+
+        Returns:
+            tuple[list[Candidate], dict[str, bytes]]: Candidate records and their encoded PNG payloads keyed by
+                relative path.
+        """
         # Generate candidates one at a time to keep peak memory low on CPU.
         candidates = []
         payloads = {}
@@ -421,6 +494,12 @@ class DiffusersSketchGenerator(Generator):
         return candidates, payloads
 
     def _identify_backend(self) -> BackendIdentity:
+        """
+        Identify the backend and revisions of its local models.
+
+        Returns:
+            BackendIdentity: Adapter identity with local model revisions.
+        """
         # Name each model with the revision its local folder was downloaded at.
         sources = self._list_model_sources()
         model_id = " + ".join(f"{source.repo_id}@{local_revision(self._model_dir / source.folder)}" for source in sources)
@@ -429,6 +508,9 @@ class DiffusersSketchGenerator(Generator):
 
     def _collect_effective_settings(self, request: GenerationRequest, controls: dict[str, ControlValue],
                             candidates: list[Candidate], resolution: str) -> EffectiveSettings:
+        """
+        Record the controls, runtime settings, and seeds actually used.
+        """
         # Combine the controls with the mode, device, scheduler, and seeds actually used. session.json records library versions.
         settings: dict[str, ControlValue] = {
             "mode": self.mode.value,

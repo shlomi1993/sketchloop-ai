@@ -58,12 +58,29 @@ class ClipEvaluator(Evaluator):
     """
 
     def __init__(self, model: ModelSource, models_dir: Path = Path("models"), *, embedder: Embedder | None = None) -> None:
+        """
+        Configure a local CLIP model and optional injected embedder.
+
+        Args:
+            model (ModelSource): Pinned CLIP model source.
+            models_dir (Path): Directory containing downloaded model folders.
+            embedder (Embedder | None): Injected embedding callable or None to load the model.
+
+        Returns:
+            None: No return value.
+        """
         self.model = model
         self.model_folder = models_dir / model.folder
         self._embedder = embedder
         self._load_lock = threading.Lock()
 
     def _load_embedder(self) -> Embedder:
+        """
+        Load a local CLIP model and create its image and text embedding callable.
+
+        Returns:
+            Embedder: Callable returning image and text embeddings.
+        """
         # Report a missing download before the slow library imports.
         if not self.model_folder.is_dir():
             message = f"Model folder {self.model_folder.as_posix()} is missing. Run python scripts/download_models.py from the folder with your settings file and retry."  # noqa: E501
@@ -85,6 +102,16 @@ class ClipEvaluator(Evaluator):
             raise EvaluationError(message) from error
 
         def embed(image_payloads: Sequence[bytes], prompt: str) -> tuple[np.ndarray, np.ndarray]:
+            """
+            Embed candidate images and the truncated prompt in one CLIP pass.
+
+            Args:
+                image_payloads (Sequence[bytes]): Encoded candidate image bytes.
+                prompt (str): Prompt text as supplied by the caller.
+
+            Returns:
+                tuple[np.ndarray, np.ndarray]: Image embeddings and the single prompt embedding.
+            """
             # Embed every candidate and the prompt in one pass, cutting the prompt to CLIP's 77-token limit.
             images = [Image.open(io.BytesIO(payload)).convert("RGB") for payload in image_payloads]
             inputs: Any = processor(text=[prompt], images=images, return_tensors="pt", padding=True, truncation=True).to(device)

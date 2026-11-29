@@ -102,6 +102,9 @@ class Alignment:
     aligned_on: AlignmentRegion | Unavailable = Unavailable(ALIGNED_ON_NOT_RECORDED)  # Baseline pixels ECC aligned on
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the alignment fields.
+        """
         # A converged alignment has a finite correlation and a finite 3x3 warp, and a failed one has neither.
         require(isinstance(self.converged, bool), f"Alignment converged must be true or false, got {self.converged!r}.")
         if self.converged:
@@ -129,6 +132,16 @@ class Alignment:
 
 
 def freeze_tolerance_scores(scores: Mapping[int, float | Unavailable], label: str) -> Mapping[int, float | Unavailable]:
+    """
+    Validate per-tolerance shares and copy them into an immutable mapping.
+
+    Args:
+        scores (Mapping[int, float | Unavailable]): Scores keyed by pixel tolerance.
+        label (str): Field or image label used in errors.
+
+    Returns:
+        Mapping[int, float | Unavailable]: Immutable validated tolerance-to-score mapping.
+    """
     require(isinstance(scores, Mapping) and bool(scores), f"{label} needs a score for at least one tolerance.")
     for tolerance, value in scores.items():
         require(is_count(tolerance, 1), f"{label} tolerance must be an int >= 1, got {tolerance!r}.")
@@ -139,11 +152,17 @@ def freeze_tolerance_scores(scores: Mapping[int, float | Unavailable], label: st
 
 
 def is_distance(value: object) -> bool:
+    """
+    Recognize a nonnegative distance or an unavailable measurement.
+    """
     return isinstance(value, Unavailable) or (is_finite_number(value) and value >= 0)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PartScores:
+    """
+    Per-part overlap, occlusion, and distance measurements for a capture.
+    """
     part: int  # Part index
     occluded_share: float  # Share of the part's mask pixels under an occluder or a filled area
     new_pixels_near: int  # New-stroke pixels inside the part's box grown by PART_REACH_PIXELS
@@ -153,6 +172,9 @@ class PartScores:
     chamfer_new_to_part: float | Unavailable  # Mean distance from the new strokes near the part to it, capped
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the part scores fields.
+        """
         # The part, its occluded share, and the nearby new pixels are plain counts and shares.
         require(is_count(self.part, 0), f"Scored part must be an int >= 0, got {self.part!r}.")
         check_unit_share(self.occluded_share, f"Part {self.part} occluded_share")
@@ -182,6 +204,9 @@ class CaptureScores:
     parts: tuple[PartScores, ...] | None  # One per part in index order, empty when alignment failed, None in older records
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the capture scores fields.
+        """
         # The suggestion and time place the capture in a window, and new strokes are counted only after an alignment.
         require(is_count(self.suggestion, 1), f"Scored suggestion must be an int >= 1, got {self.suggestion!r}.")
         require_duration(self.seconds_since_shown, "Capture seconds_since_shown")
@@ -210,6 +235,9 @@ class FollowMethod:
     params: Mapping[str, ControlValue]  # Every threshold the detector uses, by snake_case name
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the follow method fields.
+        """
         # Name and version identify the method, and the parameters are plain values.
         require(isinstance(self.name, str) and bool(self.name.strip()), "Follow method needs a non-empty name.")
         require(isinstance(self.version, str) and bool(self.version.strip()), "Follow method needs a non-empty version.")
@@ -240,10 +268,16 @@ class FollowDetector(ABC):
     def score(self, baseline_canvas: bytes, capture_canvas: bytes, part_masks: Sequence[bytes], *,
               baseline_filled: bytes | None = None,
               capture_filled: bytes | None = None) -> tuple[Alignment, int | None, tuple[PartScores, ...]]:
+        """
+        Align a captured canvas and measure new strokes against the suggested parts.
+        """
         ...
 
     def align(self, baseline_canvas: bytes, capture_canvas: bytes, *, baseline_filled: bytes | None = None,
               capture_filled: bytes | None = None) -> tuple[Alignment, int | None]:
+        """
+        Measure alignment and new strokes without scoring individual parts.
+        """
         # Aligning is scoring without parts.
         alignment, new_stroke_pixels, _ = self.score(baseline_canvas, capture_canvas, (), baseline_filled=baseline_filled,
                                                      capture_filled=capture_filled)
@@ -415,6 +449,17 @@ def find_new_strokes(baseline_darkness: np.ndarray, aligned_darkness: np.ndarray
 
 
 def decode_mask(payload: bytes | None, shape: tuple[int, ...], label: str) -> np.ndarray:
+    """
+    Decode a same-sized mask, treating an absent mask as all false.
+
+    Args:
+        payload (bytes | None): Encoded image bytes.
+        shape (tuple[int, ...]): Expected mask dimensions.
+        label (str): Field or image label used in errors.
+
+    Returns:
+        np.ndarray: Boolean mask with the expected shape.
+    """
     # Read a PNG mask as true where it is nonzero, refusing one of another size, and treat no mask as all false.
     if payload is None:
         return np.zeros(shape, dtype=bool)
@@ -427,6 +472,18 @@ def decode_mask(payload: bytes | None, shape: tuple[int, ...], label: str) -> np
 
 
 def find_implausible_warp(correlation: float, baseline_to_capture: np.ndarray, width: int, height: int) -> Unavailable | None:
+    """
+    Reject weak correlations or implausible mapped canvas corners.
+
+    Args:
+        correlation (float): Alignment correlation score.
+        baseline_to_capture (np.ndarray): Projective transform from baseline to captured pixels.
+        width (int): Image width in pixels.
+        height (int): Image height in pixels.
+
+    Returns:
+        Unavailable | None: Rejection reason, or None when the warp is plausible.
+    """
     # Map the canvas corners, which must stay in front of the camera and move no farther than a camera shift.
     corners = np.array([[0, 0, 1], [width - 1, 0, 1], [width - 1, height - 1, 1], [0, height - 1, 1]], dtype=np.float64)
     mapped = corners @ baseline_to_capture.astype(np.float64).T
@@ -441,11 +498,24 @@ def find_implausible_warp(correlation: float, baseline_to_capture: np.ndarray, w
 
 
 def measure_distance_to(mask: np.ndarray) -> np.ndarray:
+    """
+    Measure each pixel's Euclidean distance to the nearest true mask pixel.
+    """
     # Euclidean distance from every pixel to the nearest true pixel of the mask, very large when the mask is empty.
     return cv2.distanceTransform(np.where(mask, 0, 255).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
 
 
 def grow_box(mask: np.ndarray, reach_pixels: int) -> np.ndarray:
+    """
+    Expand a mask's bounding box and clip it to the canvas.
+
+    Args:
+        mask (np.ndarray): Binary image mask.
+        reach_pixels (int): Pixels by which to expand the bounding box.
+
+    Returns:
+        np.ndarray: Boolean mask of the expanded bounding rectangle.
+    """
     # Mark the mask's bounding box grown by the reach on every side, clipped to the canvas.
     left, top, width, height = cv2.boundingRect(mask.astype(np.uint8))
     box = np.zeros_like(mask)
@@ -454,16 +524,34 @@ def grow_box(mask: np.ndarray, reach_pixels: int) -> np.ndarray:
 
 
 def measure_shares(distances: np.ndarray) -> dict[int, float]:
+    """
+    Measure the share of distances within each configured pixel tolerance.
+    """
     # Share of the distances within each tolerance.
     return {tolerance: round(float((distances <= tolerance).mean()), SCORE_DECIMALS) for tolerance in TOLERANCES_PIXELS}
 
 
 def measure_chamfer(distances: np.ndarray) -> float:
+    """
+    Average distances after capping their contribution and round the result.
+    """
     # Mean of the distances, each capped so one far pixel cannot dominate.
     return round(float(np.minimum(distances, CHAMFER_CAP_PIXELS).mean()), SCORE_DECIMALS)
 
 
 def score_part(index: int, part: np.ndarray, new_strokes: np.ndarray, hidden: np.ndarray) -> PartScores:
+    """
+    Measure part coverage, nearby-stroke precision, occlusion, and chamfer distances.
+
+    Args:
+        index (int): Zero-based candidate or part index.
+        part (np.ndarray): Binary suggested-part mask.
+        new_strokes (np.ndarray): Mask of strokes drawn since the baseline.
+        hidden (np.ndarray): Mask of occluded or filled pixels.
+
+    Returns:
+        PartScores: Per-part occlusion, coverage, precision, and distance scores.
+    """
     # Measure how much of the part is hidden, and which new strokes lie near it.
     occluded_share = round(float((part & hidden).sum() / max(1, part.sum())), SCORE_DECIMALS)
     near = new_strokes & grow_box(part, PART_REACH_PIXELS)
@@ -540,6 +628,20 @@ class AlignedStrokeFollowDetector(FollowDetector):
     def score(self, baseline_canvas: bytes, capture_canvas: bytes, part_masks: Sequence[bytes], *,
               baseline_filled: bytes | None = None,
               capture_filled: bytes | None = None) -> tuple[Alignment, int | None, tuple[PartScores, ...]]:
+        """
+        Align a captured canvas and measure new strokes against the suggested parts.
+
+        Args:
+            baseline_canvas (bytes): Encoded baseline paper canvas.
+            capture_canvas (bytes): Encoded current paper canvas.
+            part_masks (Sequence[bytes]): Encoded suggested-part masks.
+            baseline_filled (bytes | None): Encoded filled-area mask for the baseline or None.
+            capture_filled (bytes | None): Encoded filled-area mask for the capture or None.
+
+        Returns:
+            tuple[Alignment, int | None, tuple[PartScores, ...]]: Alignment result, new-stroke count, and ordered
+                part scores.
+        """
         baseline, capture = decode_grayscale(baseline_canvas), decode_grayscale(capture_canvas)
         if baseline.shape != capture.shape:
             raise ValueError(f"Capture canvas is {capture.shape[1]}x{capture.shape[0]}, not the baseline's {baseline.shape[1]}x{baseline.shape[0]}.")  # noqa: E501
@@ -609,6 +711,9 @@ class FollowRule:
     min_new_stroke_pixels: int = 60  # Fewer new-stroke pixels on the whole canvas than this means nothing new was drawn
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the follow rule fields.
+        """
         # Tolerances are pixel counts, the shares are from 0 to 1, and the pixel minimum is a count.
         for name in ("coverage_tolerance_pixels", "precision_tolerance_pixels"):
             require(is_count(getattr(self, name), 1), f"Follow rule {name} must be an int >= 1, got {getattr(self, name)!r}.")
@@ -618,6 +723,12 @@ class FollowRule:
         require(is_count(pixels, 0), f"Follow rule min_new_stroke_pixels must be an int >= 0, got {pixels!r}.")
 
     def describe(self) -> str:
+        """
+        Describe the active method and its effective runtime settings.
+
+        Returns:
+            str: Human-readable method or runtime description.
+        """
         coverage, precision = self.coverage_tolerance_pixels, self.precision_tolerance_pixels
         followed = f"coverage_{coverage} >= {self.min_coverage} and precision_{precision} >= {self.min_precision}"
         return (f"{followed}, undetermined below correlation {self.min_correlation}, over {self.max_part_occluded_share} of a "
@@ -638,6 +749,9 @@ class PartDecision:
     reason: str | None  # Why it is undetermined, such as "nothing new drawn", None when it was decided
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the part decision fields.
+        """
         # A decided part names its capture, and only an undetermined one has a reason.
         require(is_count(self.part, 0), f"Decided part must be an int >= 0, got {self.part!r}.")
         require(self.result in list(FollowResult), f"Part {self.part} result must be one of {', '.join(FollowResult)}.")
@@ -674,6 +788,9 @@ class FollowDecision:
     reason: str | None = None  # Why a suggestion without parts is undetermined, None otherwise
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the follow decision fields.
+        """
         # The method is named, the rule is a rule, and the parts are in index order.
         require(isinstance(self.method, str) and bool(self.method.strip()), "Follow decision needs a method name.")
         require(isinstance(self.method_version, str) and bool(self.method_version.strip()), "Follow decision needs a version.")

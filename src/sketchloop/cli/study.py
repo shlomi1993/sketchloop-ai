@@ -40,15 +40,31 @@ STATE_WORDS: Final[dict[DrawingEnd | None, str]] = {
 
 
 def find_existing_folder(path: Path) -> Path:
+    """
+    Find the nearest existing directory at or above the path.
+    """
     # The export folder may not exist yet, so Git runs in its nearest existing parent.
     return next(folder for folder in (path, *path.parents) if folder.is_dir())
 
 
 def run_git(folder: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """
+    Run Git in the given folder and capture its output.
+    """
     return subprocess.run(["git", "-C", str(folder), *arguments], capture_output=True, text=True, check=False)
 
 
 def check_ignored_by_git(output: Path, console: Console) -> None:
+    """
+    Require an ignored export destination before writing study artifacts.
+
+    Args:
+        output (Path): Destination export folder.
+        console (Console): Console used for user-facing output.
+
+    Returns:
+        None: No return value.
+    """
     resolved = output.resolve()
     folder = find_existing_folder(resolved)
 
@@ -74,6 +90,17 @@ def check_ignored_by_git(output: Path, console: Console) -> None:
 
 
 def print_search_notes(skipped: tuple[str, ...], passed_over: int, console: Console) -> None:
+    """
+    Report skipped sessions and the count of entries without study drawings.
+
+    Args:
+        skipped (tuple[str, ...]): Load failures to report.
+        passed_over (int): Count of entries without study drawings.
+        console (Console): Console used for user-facing output.
+
+    Returns:
+        None: No return value.
+    """
     # Name each session that failed to load, and count the entries that hold no study drawing.
     for line in skipped:
         console.print(f"Skipped {line}", style="yellow", markup=False, soft_wrap=True)
@@ -83,6 +110,16 @@ def print_search_notes(skipped: tuple[str, ...], passed_over: int, console: Cons
 
 
 def print_export(export: StudyExport, console: Console) -> None:
+    """
+    Print export counts, output location, and missing drawings.
+
+    Args:
+        export (StudyExport): Completed study export.
+        console (Console): Console used for user-facing output.
+
+    Returns:
+        None: No return value.
+    """
     # Give the counts and where the drawings are, then each missing drawing with its reason.
     exported = [entry for entry in export.entries if entry.status == ExportStatus.EXPORTED]
     missing = [entry for entry in export.entries if entry.status == ExportStatus.MISSING]
@@ -100,6 +137,16 @@ def print_export(export: StudyExport, console: Console) -> None:
 
 
 def export_study(args: argparse.Namespace, console: Console) -> None:
+    """
+    Validate the export destination and export matching study drawings.
+
+    Args:
+        args (argparse.Namespace): Parsed action arguments and effective settings.
+        console (Console): Console used for user-facing output.
+
+    Returns:
+        None: No return value.
+    """
     # Default to a new time-named folder under the configured export folder, and check Git before writing anything.
     settings = args.settings
     output = args.output or settings.storage.export_dir / f"export-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}"
@@ -108,6 +155,15 @@ def export_study(args: argparse.Namespace, console: Console) -> None:
 
 
 def count_results(record: DrawingRecord) -> tuple[Counter[FollowResult], bool]:
+    """
+    Count recorded or computed suggestion decisions for a drawing.
+
+    Args:
+        record (DrawingRecord): Record to validate, save, or summarize.
+
+    Returns:
+        tuple[Counter[FollowResult], bool]: Counts by follow result and whether any decision was computed.
+    """
     # Count recorded decisions, and decide an open window from its scores as show does, saying it was computed.
     rule = record.rule if record.rule is not None else PROVISIONAL_RULE if record.follow_detector else None
     results, computed = Counter(), False
@@ -125,12 +181,30 @@ def count_results(record: DrawingRecord) -> tuple[Counter[FollowResult], bool]:
 
 
 def describe_results(record: DrawingRecord) -> str:
+    """
+    Format follow-result counts and mark computed decisions.
+
+    Args:
+        record (DrawingRecord): Record to validate, save, or summarize.
+
+    Returns:
+        str: Follow-result counts with a marker when computed.
+    """
     results, computed = count_results(record)
     counts = "/".join(str(results[result]) for result in FollowResult)
     return f"{counts}{COMPUTED_MARK}" if computed else counts
 
 
 def describe_prompt_suggestions(record: DrawingRecord) -> str:
+    """
+    Summarize shown and failed prompt suggestions.
+
+    Args:
+        record (DrawingRecord): Record to validate, save, or summarize.
+
+    Returns:
+        str: Shown and failed prompt counts or a not-recorded label.
+    """
     # Count shown prompt suggestions, adding failed ones when there were any.
     if record.prompt_suggestions is None:
         return "not recorded"
@@ -142,6 +216,15 @@ def describe_prompt_suggestions(record: DrawingRecord) -> str:
 
 
 def describe_prompt_origins(record: DrawingRecord) -> str:
+    """
+    Summarize typed, suggested, edited, and unknown prompt origins.
+
+    Args:
+        record (DrawingRecord): Record to validate, save, or summarize.
+
+    Returns:
+        str: Origin counts and the count of unavailable origins.
+    """
     # Count how the prompts sent with stroke suggestions came about, adding those whose origin is unknown.
     origins = [suggestion.prompt_origin for suggestion in record.suggestions]
     kinds = Counter(origin.kind for origin in origins if isinstance(origin, PromptOrigin))
@@ -151,6 +234,15 @@ def describe_prompt_origins(record: DrawingRecord) -> str:
 
 
 def describe_final_prompt_origin(record: DrawingRecord) -> str:
+    """
+    Describe the final prompt origin or its absence.
+
+    Args:
+        record (DrawingRecord): Record to validate, save, or summarize.
+
+    Returns:
+        str: Origin label, unavailable reason, or a dash when absent.
+    """
     origin = record.final_prompt_origin
     if origin is None:
         return "-"
@@ -159,6 +251,17 @@ def describe_final_prompt_origin(record: DrawingRecord) -> str:
 
 
 def build_summary_row(saved: SavedSession, record: DrawingRecord, has_final_drawing: bool) -> list[str]:
+    """
+    Build one study-summary table row for a drawing.
+
+    Args:
+        saved (SavedSession): Loaded session and its artifact location.
+        record (DrawingRecord): Record to validate, save, or summarize.
+        has_final_drawing (bool): Whether a usable final drawing is available.
+
+    Returns:
+        list[str]: Formatted values for one drawing in the study summary.
+    """
     # Give the length of an ended drawing only, since an open one stopped at an unknown time.
     length = format_duration((record.ended_at - record.started_at).total_seconds()) if record.ended_at else "-"
     statuses = Counter(suggestion.status for suggestion in record.suggestions)
@@ -169,6 +272,16 @@ def build_summary_row(saved: SavedSession, record: DrawingRecord, has_final_draw
 
 
 def print_summary(found: FoundStudyDrawings, console: Console) -> None:
+    """
+    Print a table of study drawings and their export readiness.
+
+    Args:
+        found (FoundStudyDrawings): Matching study drawings and skipped-session notes.
+        console (Console): Console used for user-facing output.
+
+    Returns:
+        None: No return value.
+    """
     # Tabulate one row per study drawing, deciding each final drawing as the export would.
     rows, missing = [], []
     for saved, record in found.drawings:
@@ -191,6 +304,16 @@ def print_summary(found: FoundStudyDrawings, console: Console) -> None:
 
 
 def summarize_study(args: argparse.Namespace, console: Console) -> None:
+    """
+    Find matching study drawings and print their summary.
+
+    Args:
+        args (argparse.Namespace): Parsed action arguments and effective settings.
+        console (Console): Console used for user-facing output.
+
+    Returns:
+        None: No return value.
+    """
     # Read the runs folder only, and say so when no study drawing matches.
     runs_dir = args.settings.storage.runs_dir
     found = find_study_drawings(runs_dir, args.match)
@@ -202,5 +325,8 @@ def summarize_study(args: argparse.Namespace, console: Console) -> None:
 
 
 def run_study(args: argparse.Namespace, console: Console) -> None:
+    """
+    Dispatch the requested study data action.
+    """
     actions = {StudyAction.EXPORT: export_study, StudyAction.SUMMARY: summarize_study}
     actions[args.study_action](args, console)

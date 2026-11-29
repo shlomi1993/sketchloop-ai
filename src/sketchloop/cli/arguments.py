@@ -39,6 +39,9 @@ class Command(StrEnum):
 
 
 class StudyAction(StrEnum):
+    """
+    Supported study data actions.
+    """
     EXPORT = "export"
     SUMMARY = "summary"
 
@@ -92,6 +95,15 @@ def make_int_parser(minimum: int) -> Callable[[str], int]:
         Callable[[str], int]: Function that parses the option text.
     """
     def parse_int(text: str) -> int:
+        """
+        Parse an integer and enforce the configured lower bound.
+
+        Args:
+            text (str): Text to parse or classify.
+
+        Returns:
+            int: Integer meeting the configured minimum.
+        """
         # Name the limit in the error, which argparse prints with the option name.
         value = int(text)
         if value < minimum:

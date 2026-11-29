@@ -80,15 +80,24 @@ class SuggestionStage(StrEnum):
 
 
 class StudyCondition(StrEnum):
+    """
+    Whether a study drawing offers AI help.
+    """
     AI = "ai"  # Next-stroke and prompt suggestions are offered
     NO_AI = "no_ai"  # The same page and capture without any AI help
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DrawingStudy:
+    """
+    The study condition assigned to one drawing.
+    """
     condition: StudyCondition  # Condition the experimenter chose when starting the drawing
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the drawing study fields.
+        """
         # Hold a known condition as the enum, so one loaded from JSON text matches a recorded one.
         conditions = ", ".join(StudyCondition)
         require(self.condition in list(StudyCondition), f"Study condition must be one of {conditions}, got {self.condition!r}.")
@@ -122,6 +131,9 @@ class StageFailure:
     message: str  # First line of the error message, with paths redacted
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the stage failure fields.
+        """
         # Hold a known stage as the enum, so a stage loaded from JSON text matches a recorded one.
         stages = ", ".join(SuggestionStage)
         require(self.stage in list(SuggestionStage), f"Failure stage must be one of {stages}, got {self.stage!r}.")
@@ -156,6 +168,9 @@ class CaptureRecord:
     filled: ImageRef | None = None  # Mask of canvas pixels filled in rather than seen, None without a canvas or in older drawings
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the capture record fields.
+        """
         # Number, time, and trigger place the capture in the drawing.
         require(is_count(self.number, 1), f"Capture number must be an int >= 1, got {self.number!r}.")
         trigger = self.trigger
@@ -198,6 +213,9 @@ class SuggestionWindow:
     last_capture: int | None  # Last capture taken in the window, which a next suggestion's press ends, None when it held none
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the suggestion window fields.
+        """
         # The end is a known reason, at a known time, after a capture of the drawing when there was one.
         require(is_aware(self.ended_at), "Suggestion window ended_at must be timezone-aware.")
         require(self.end in list(WindowEnd), f"Suggestion window end must be one of {', '.join(WindowEnd)}, got {self.end!r}.")
@@ -228,6 +246,9 @@ class SuggestionRecord:
     prompt_origin: PromptOrigin | Unavailable = Unavailable(ORIGIN_NOT_RECORDED)  # How the prompt sent with the press came about
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the suggestion record fields.
+        """
         # Number, ID, times, and the baseline capture identify the press.
         require(is_count(self.number, 1), f"Suggestion number must be an int >= 1, got {self.number!r}.")
         require(isinstance(self.id, str) and bool(self.id.strip()), f"Suggestion {self.number} needs a non-empty ID.")
@@ -261,6 +282,12 @@ class SuggestionRecord:
         self._check_decision()
 
     def _check_decision(self) -> None:
+        """
+        Validate a suggestion's decision against its window, parts, and status.
+
+        Returns:
+            None: No return value.
+        """
         # Only a shown suggestion has a window, a decision exists exactly when its window ended, and it decides every part.
         number = self.number
         require(self.window is None or self.status == SuggestionStatus.SHOWN, f"Failed suggestion {number} has no window.")
@@ -320,6 +347,9 @@ class DrawingRecord:
     guidance_prompt: str = ""  # Latest saved guidance text during drawing
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the drawing record fields.
+        """
         # Identity, times, and the end are consistent.
         require(is_count(self.number, 1), f"Drawing number must be an int >= 1, got {self.number!r}.")
         require(isinstance(self.drawing_id, str) and bool(self.drawing_id.strip()), "Drawing ID must be non-empty.")
@@ -359,6 +389,12 @@ class DrawingRecord:
         self._check_prompts()
 
     def _check_study(self) -> None:
+        """
+        Check that the study condition agrees with the enabled AI help.
+
+        Returns:
+            None: No return value.
+        """
         # A study drawing's condition agrees with its suggestions, which cover both next-stroke and prompt suggestions.
         if self.study is None:
             return
@@ -369,6 +405,12 @@ class DrawingRecord:
         require((condition == StudyCondition.AI) == self.suggestions_enabled, f"A study drawing in condition {condition} has suggestions {state}.")  # noqa: E501
 
     def _check_prompts(self) -> None:
+        """
+        Validate prompt suggestions and origins against their recorded texts and times.
+
+        Returns:
+            None: No return value.
+        """
         # Prompt suggestions are AI help too, numbered in order, each after a capture of this drawing.
         if self.prompt_suggestions is not None:
             object.__setattr__(self, "prompt_suggestions", tuple(self.prompt_suggestions))
@@ -397,6 +439,12 @@ class DrawingRecord:
             check_prompt_origin(origin, final_prompt, self.ended_at, prompt_suggestions, "Final prompt origin")
 
     def _check_captures(self) -> None:
+        """
+        Validate capture numbering, times, and the final capture reference.
+
+        Returns:
+            None: No return value.
+        """
         # Captures are numbered without gaps, and every canvas has the drawing's canvas size.
         numbers = [capture.number for capture in self.captures]
         require(numbers == list(range(1, len(numbers) + 1)), f"Capture numbers must run from 1 without gaps, got {numbers}.")
@@ -414,6 +462,12 @@ class DrawingRecord:
             require(trigger == CaptureTrigger.FINISH, f"Final capture {final} must have trigger finish, got {trigger}.")
 
     def _check_suggestions(self) -> None:
+        """
+        Validate suggestion numbering, times, and referenced baseline captures.
+
+        Returns:
+            None: No return value.
+        """
         # Suggestions are numbered without gaps, and each names a capture of this drawing.
         numbers = [suggestion.number for suggestion in self.suggestions]
         require(numbers == list(range(1, len(numbers) + 1)), f"Suggestion numbers must run from 1 without gaps, got {numbers}.")
@@ -433,6 +487,12 @@ class DrawingRecord:
                         f"Suggestion {number} baseline must be a suggestion capture with a canvas, taken before it was shown.")
 
     def _check_follow(self) -> None:
+        """
+        Validate capture follow scores against their suggestion and part indexes.
+
+        Returns:
+            None: No return value.
+        """
         # Scores need the method that made them, and each names the latest suggestion shown before its capture.
         shown = [suggestion for suggestion in self.suggestions if suggestion.status == SuggestionStatus.SHOWN]
         part_counts = {suggestion.number: len(suggestion.result.parts) for suggestion in shown}
@@ -452,6 +512,12 @@ class DrawingRecord:
 
 
     def _check_windows(self) -> None:
+        """
+        Validate suggestion windows and their related capture scores.
+
+        Returns:
+            None: No return value.
+        """
         # Drawings saved before decisions have no rule and no windows, and a rule needs the method whose scores it decides.
         shown = [suggestion for suggestion in self.suggestions if suggestion.status == SuggestionStatus.SHOWN]
         if self.rule is None:
@@ -471,6 +537,16 @@ class DrawingRecord:
                 self._check_window(suggestion, next_baseline)
 
     def _check_window(self, suggestion: SuggestionRecord, next_baseline: int | None) -> None:
+        """
+        Validate one suggestion window and the capture references it contains.
+
+        Args:
+            suggestion (SuggestionRecord): Suggestion whose origin, window, or outcome is being checked.
+            next_baseline (int | None): Baseline capture number of the next suggestion or None.
+
+        Returns:
+            None: No return value.
+        """
         # The window holds the captures after the suggestion's press, up to the next shown suggestion's press when there is one.
         number, window = suggestion.number, suggestion.window
         last = window.last_capture
@@ -566,11 +642,17 @@ def alignment_to_dict(alignment: Alignment) -> dict[str, object]:
 
 
 def encode_tolerance_scores(scores: Mapping[int, float | Unavailable]) -> dict[str, object]:
+    """
+    Encode tolerance keys as strings and preserve unavailable score values.
+    """
     # JSON keys are text, so each tolerance becomes its digits.
     return {str(tolerance): encode_value(value) for tolerance, value in scores.items()}
 
 
 def decode_tolerance_scores(data: Mapping[str, object]) -> dict[int, object]:
+    """
+    Decode tolerance keys to integers and restore unavailable score values.
+    """
     # Turn the tolerance digits back into ints, leaving anything else for the record to refuse.
     return {int(tolerance) if tolerance.isdigit() else tolerance: decode_value(value) for tolerance, value in data.items()}
 
@@ -887,11 +969,23 @@ def suggestion_from_dict(data: Mapping[str, object]) -> SuggestionRecord:
 
 
 def study_from_dict(data: Mapping[str, object] | None) -> DrawingStudy | None:
+    """
+    Restore an optional drawing study condition from JSON data.
+    """
     # Drawings outside study mode write null, and drawings saved before study mode have no key.
     return None if data is None else DrawingStudy(condition=data["condition"])
 
 
 def final_prompt_origin_from_dict(data: Mapping[str, object]) -> PromptOrigin | Unavailable | None:
+    """
+    Restore the final prompt origin while distinguishing null from an older missing field.
+
+    Args:
+        data (Mapping[str, object]): Serialized data to decode or encode.
+
+    Returns:
+        PromptOrigin | Unavailable | None: Final origin, null when absent, or unavailable for older records.
+    """
     # An open drawing writes null, while a drawing saved before final prompts has no key, which is not recorded.
     if "final_prompt_origin" in data and data["final_prompt_origin"] is None:
         return None

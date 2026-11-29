@@ -21,26 +21,41 @@ SHOWN_LATER_REASON: Final = "the page named a prompt suggestion shown after this
 
 
 class PromptOriginKind(StrEnum):
+    """
+    How the participant's prompt relates to a suggested prompt.
+    """
     TYPED = "typed"  # No suggestion was in the box, or the prompt was blank
     SUGGESTED = "suggested"  # The prompt equals the suggestion written into the box
     EDITED = "edited"  # A suggestion was written into the box and the prompt differs from it
 
 
 class PromptSuggestionStatus(StrEnum):
+    """
+    Whether a prompt suggestion was shown or failed.
+    """
     SHOWN = "shown"
     FAILED = "failed"
 
 
 def is_aware_time(moment: object) -> bool:
+    """
+    Recognize timezone-aware datetime values.
+    """
     return isinstance(moment, datetime) and moment.utcoffset() is not None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PromptOrigin:
+    """
+    A prompt's origin and its optional source suggestion identifier.
+    """
     kind: PromptOriginKind  # typed, suggested, or edited
     prompt_suggestion: str | None  # ID of the suggestion the page wrote into its prompt box, None when typed
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the prompt origin fields.
+        """
         # Hold a known kind as the enum, and name a suggestion exactly when the prompt came from one.
         kinds = ", ".join(PromptOriginKind)
         require(self.kind in list(PromptOriginKind), f"Prompt origin kind must be one of {kinds}, got {self.kind!r}.")
@@ -52,12 +67,18 @@ class PromptOrigin:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PromptSuggestionFailure:
+    """
+    A redacted failure recorded for a prompt suggestion.
+    """
     error: str  # Error class name
     message: str  # First line of the error message, with paths redacted
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PromptSuggestionRecord:
+    """
+    One prompt suggestion request, its timing, identity, text, and outcome.
+    """
     number: int  # Position in the drawing's or round's list, from 1
     id: str  # Unique ID the page sends back with the prompt this suggestion was written into
     status: PromptSuggestionStatus  # shown, or failed with a failure record
@@ -72,6 +93,9 @@ class PromptSuggestionRecord:
     failure: PromptSuggestionFailure | None  # Why it failed, None when shown
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the prompt suggestion record fields.
+        """
         # Number, ID, status, press time, and suggester identify the press.
         number = self.number
         require(is_count(number, 1), f"Prompt suggestion number must be an int >= 1, got {number!r}.")
@@ -92,6 +116,12 @@ class PromptSuggestionRecord:
         self._check_outcome()
 
     def _check_outcome(self) -> None:
+        """
+        Validate the fields required by a shown or failed prompt suggestion.
+
+        Returns:
+            None: No return value.
+        """
         # A shown suggestion has its time shown, text, and list position, and a failed one has only its failure.
         number = self.number
         shown = self.status == PromptSuggestionStatus.SHOWN
@@ -107,6 +137,16 @@ class PromptSuggestionRecord:
 
 
 def classify_prompt_origin(prompt: str, suggestion: PromptSuggestionRecord | None) -> PromptOrigin:
+    """
+    Classify prompt text as typed, suggested, or edited.
+
+    Args:
+        prompt (str): Prompt text as supplied by the caller.
+        suggestion (PromptSuggestionRecord | None): Suggestion whose origin, window, or outcome is being checked.
+
+    Returns:
+        PromptOrigin: Typed, suggested, or edited origin with its source identifier.
+    """
     # A blank prompt, or one with no suggestion in the box, was typed, and otherwise the texts are compared without spaces.
     if suggestion is None or not prompt.strip():
         return PromptOrigin(kind=PromptOriginKind.TYPED, prompt_suggestion=None)
@@ -117,12 +157,28 @@ def classify_prompt_origin(prompt: str, suggestion: PromptSuggestionRecord | Non
 
 
 def find_shown_suggestion(suggestions: Iterable[PromptSuggestionRecord], suggestion_id: str) -> PromptSuggestionRecord | None:
+    """
+    Find a shown prompt suggestion by its identifier.
+    """
     # Only a shown suggestion could have been written into the prompt box.
     return next((item for item in suggestions if item.id == suggestion_id and item.status == PromptSuggestionStatus.SHOWN), None)
 
 
 def resolve_prompt_origin(prompt: str, suggestion_id: str | None, suggestions: Iterable[PromptSuggestionRecord],
                           used_at: datetime, missing_reason: str) -> PromptOrigin | Unavailable:
+    """
+    Resolve the prompt origin or record why the referenced suggestion is unavailable.
+
+    Args:
+        prompt (str): Prompt text as supplied by the caller.
+        suggestion_id (str | None): Identifier of the referenced prompt suggestion.
+        suggestions (Iterable[PromptSuggestionRecord]): Suggestions to validate or merge.
+        used_at (datetime): Timezone-aware prompt-use time.
+        missing_reason (str): Reason to record for an unknown suggestion.
+
+    Returns:
+        PromptOrigin | Unavailable: Resolved origin or a reason its source cannot be verified.
+    """
     # No ID means nothing was written into the box, so the prompt was typed.
     if suggestion_id is None:
         return classify_prompt_origin(prompt, None)
@@ -140,6 +196,16 @@ def resolve_prompt_origin(prompt: str, suggestion_id: str | None, suggestions: I
 
 
 def check_prompt_suggestions(suggestions: tuple[PromptSuggestionRecord, ...], owner: str) -> None:
+    """
+    Validate prompt suggestion numbering, unique identifiers, and request order.
+
+    Args:
+        suggestions (tuple[PromptSuggestionRecord, ...]): Suggestions to validate or merge.
+        owner (str): Record label used in validation errors.
+
+    Returns:
+        None: No return value.
+    """
     # Suggestions are numbered from 1 without gaps, with unique IDs, in the order they were pressed.
     numbers = [suggestion.number for suggestion in suggestions]
     require(numbers == list(range(1, len(numbers) + 1)), f"{owner} prompt suggestion numbers must run from 1 without gaps, got {numbers}.")  # noqa: E501
@@ -151,6 +217,19 @@ def check_prompt_suggestions(suggestions: tuple[PromptSuggestionRecord, ...], ow
 
 def check_prompt_origin(origin: PromptOrigin | Unavailable, prompt: str | None, used_at: datetime,
                         suggestions: Iterable[PromptSuggestionRecord], label: str) -> None:
+    """
+    Validate a prompt origin against its text and referenced suggestion.
+
+    Args:
+        origin (PromptOrigin | Unavailable): Recorded prompt origin.
+        prompt (str | None): Prompt text as supplied by the caller.
+        used_at (datetime): Timezone-aware prompt-use time.
+        suggestions (Iterable[PromptSuggestionRecord]): Suggestions to validate or merge.
+        label (str): Field or image label used in errors.
+
+    Returns:
+        None: No return value.
+    """
     # An origin naming a suggestion names a shown one from before the use, whose comparison with the prompt gives its kind.
     if isinstance(origin, Unavailable) or origin.prompt_suggestion is None:
         return

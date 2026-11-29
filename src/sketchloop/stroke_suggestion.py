@@ -55,6 +55,9 @@ class StrokeSuggestionRequest:
     max_parts: int = MAX_PARTS  # Most parts to return, from 1 to MAX_PARTS
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the stroke suggestion request fields.
+        """
         # The suggester draws on a grayscale canvas whose sides fit the model's latent grid.
         width, height = self.canvas.width, self.canvas.height
         require(self.canvas.mode == ColorMode.L, f"Suggestion canvas must be mode L, got {self.canvas.mode}.")
@@ -82,6 +85,9 @@ class SuggestedPart:
     label: str | None = None  # Part name from a labeler, always None in T09
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the suggested part fields.
+        """
         require(is_count(self.index, 0), f"Part index must be an int >= 0, got {self.index!r}.")
         require(self.mask.mode == ColorMode.L, f"Part {self.index} mask must be mode L, got {self.mask.mode}.")
 
@@ -117,6 +123,9 @@ class StrokeSuggestion:
     timings_seconds: Mapping[str, float]  # generation and extraction, without any model load
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the stroke suggestion fields.
+        """
         # Parts are numbered in display order without gaps, and no suggestion has more than the overlay has colors.
         object.__setattr__(self, "parts", tuple(self.parts))
         indexes = [part.index for part in self.parts]
@@ -156,6 +165,9 @@ class StrokeSuggestionOutput:
     load_seconds: float | None = None  # Seconds this call spent loading models, None when it loaded none
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the stroke suggestion output fields.
+        """
         # A reported load time is finite seconds of at least 0.
         if self.load_seconds is not None:
             require_duration(self.load_seconds, "load_seconds")

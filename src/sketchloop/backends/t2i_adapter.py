@@ -33,10 +33,23 @@ class T2IAdapterSketchGenerator(DiffusersSketchGenerator):
     MODEL_LABEL: ClassVar[str] = "Stable Diffusion 1.5 and T2I-Adapter sketch"
 
     def _list_model_sources(self) -> tuple[ModelSource, ...]:
+        """
+        List the model sources required for the selected mode.
+        """
         sources = (BASE_MODEL, T2I_ADAPTER_MODEL)
         return (*sources, LCM_LORA_MODEL) if self.mode == GenerationMode.FAST else sources
 
     def _build_pipeline(self, diffusers: Any, dtype: Any) -> Any:
+        """
+        Build the image pipeline from local model weights.
+
+        Args:
+            diffusers (Any): Diffusers module containing the pipeline and model classes.
+            dtype (Any): Torch numeric dtype for loading weights.
+
+        Returns:
+            Any: Loaded backend-specific diffusion pipeline.
+        """
         # Load only the converted safetensors weights, never the pickled .bin, and skip the safety checker as the base does.
         adapter_folder = str(self._model_dir / T2I_ADAPTER_MODEL.folder)
         adapter = diffusers.T2IAdapter.from_pretrained(adapter_folder, dtype=dtype, use_safetensors=True)
@@ -50,6 +63,16 @@ class T2IAdapterSketchGenerator(DiffusersSketchGenerator):
         )
 
     def _fuse_lcm_lora(self, diffusers: Any, pipeline: Any) -> None:
+        """
+        Fuse local LCM-LoRA weights into the image pipeline.
+
+        Args:
+            diffusers (Any): Diffusers module containing the pipeline and model classes.
+            pipeline (Any): Loaded image inference pipeline.
+
+        Returns:
+            None: No return value.
+        """
         # The adapter pipeline has no load_lora_weights, so load the LoRA into its UNet through the loader's class methods.
         loader = diffusers.loaders.StableDiffusionLoraLoaderMixin
         state_dict, network_alphas = loader.lora_state_dict(str(self._model_dir / LCM_LORA_MODEL.folder),
@@ -58,5 +81,8 @@ class T2IAdapterSketchGenerator(DiffusersSketchGenerator):
         pipeline.unet.fuse_lora()
 
     def _build_conditioning_kwargs(self, conditioning: np.ndarray, conditioning_scale: ControlValue) -> dict[str, Any]:
+        """
+        Build the backend-specific sketch conditioning arguments.
+        """
         # The adapter takes one grayscale channel as a PIL or tensor image, and a 2-D uint8 array becomes a mode L image.
         return {"image": Image.fromarray(conditioning), "adapter_conditioning_scale": conditioning_scale}

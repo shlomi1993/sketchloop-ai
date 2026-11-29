@@ -126,6 +126,15 @@ def effective_from_dict(data: Mapping[str, object]) -> EffectiveSettings:
 
 
 def prompt_origin_to_dict(origin: PromptOrigin | Unavailable) -> dict[str, object]:
+    """
+    Serialize a prompt origin or an unavailable reason.
+
+    Args:
+        origin (PromptOrigin | Unavailable): Recorded prompt origin.
+
+    Returns:
+        dict[str, object]: JSON-ready prompt origin or unavailable marker.
+    """
     # An origin that could not be resolved keeps its reason.
     if isinstance(origin, Unavailable):
         return {"unavailable": origin.reason}
@@ -134,6 +143,15 @@ def prompt_origin_to_dict(origin: PromptOrigin | Unavailable) -> dict[str, objec
 
 
 def prompt_origin_from_dict(data: Mapping[str, object] | None) -> PromptOrigin | Unavailable:
+    """
+    Restore a prompt origin or an unavailable reason.
+
+    Args:
+        data (Mapping[str, object] | None): Serialized data to decode or encode.
+
+    Returns:
+        PromptOrigin | Unavailable: Validated origin or an unavailable reason.
+    """
     # Records saved before prompt origins have none, and the unavailable key goes first, since decode_value reads any object.
     if data is None:
         return Unavailable(ORIGIN_NOT_RECORDED)
@@ -145,6 +163,9 @@ def prompt_origin_from_dict(data: Mapping[str, object] | None) -> PromptOrigin |
 
 
 def prompt_suggestion_to_dict(record: PromptSuggestionRecord) -> dict[str, object]:
+    """
+    Serialize a recorded prompt suggestion and its outcome.
+    """
     return {
         "number": record.number,
         "id": record.id,
@@ -162,6 +183,15 @@ def prompt_suggestion_to_dict(record: PromptSuggestionRecord) -> dict[str, objec
 
 
 def prompt_suggestion_from_dict(data: Mapping[str, object]) -> PromptSuggestionRecord:
+    """
+    Restore a recorded prompt suggestion through its validating constructor.
+
+    Args:
+        data (Mapping[str, object]): Serialized data to decode or encode.
+
+    Returns:
+        PromptSuggestionRecord: Validated prompt suggestion record.
+    """
     failure = PromptSuggestionFailure(**data["failure"]) if data["failure"] is not None else None
     shown_at = parse_time(data["shown_at"]) if data["shown_at"] is not None else None
     return PromptSuggestionRecord(number=data["number"], id=data["id"], status=data["status"],
@@ -173,6 +203,9 @@ def prompt_suggestion_from_dict(data: Mapping[str, object]) -> PromptSuggestionR
 
 
 def prompt_suggestions_or_none(data: list[Mapping[str, object]] | None) -> tuple[PromptSuggestionRecord, ...] | None:
+    """
+    Restore prompt suggestions while preserving the absence of older records.
+    """
     # Records saved before prompt suggestions were recorded have no list.
     return None if data is None else tuple(prompt_suggestion_from_dict(item) for item in data)
 

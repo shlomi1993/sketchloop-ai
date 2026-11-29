@@ -1,3 +1,7 @@
+"""
+Local ControlNet inference for extracting suggested additions to a physical sketch.
+"""
+
 import cv2
 import hashlib
 import numpy as np
@@ -43,11 +47,23 @@ TokenCounter = Callable[[str], int]
 
 
 class PromptTemplate(StrEnum):
+    """
+    Whether the stroke prompt uses participant text or neutral guidance.
+    """
     WITH_PROMPT = "with_prompt"
     NEUTRAL = "neutral"
 
 
 def build_line_drawing_prompt(prompt: str) -> tuple[str, PromptTemplate]:
+    """
+    Build a participant-guided line-drawing prompt or use the neutral template.
+
+    Args:
+        prompt (str): Prompt text as supplied by the caller.
+
+    Returns:
+        tuple[str, PromptTemplate]: Effective prompt text and the selected template.
+    """
     # The participant's own prompt is the only statement of what they draw, so a blank one gives a neutral drawing.
     subject = prompt.strip()
     if not subject:
@@ -57,16 +73,25 @@ def build_line_drawing_prompt(prompt: str) -> tuple[str, PromptTemplate]:
 
 
 def count_executed_steps(steps: int, strength: float) -> int:
+    """
+    Count scheduled steps retained by image-to-image strength.
+    """
     # Image-to-image skips the first steps by strength, as diffusers' get_timesteps does.
     return min(int(steps * strength), steps)
 
 
 def make_image_batch(gray: np.ndarray) -> np.ndarray:
+    """
+    Convert grayscale pixels into a normalized single-image RGB batch.
+    """
     # Diffusers reads a NumPy image as a batch of RGB values in [0, 1], shaped (1, height, width, 3).
     return np.repeat(gray[None, :, :, None], 3, axis=3).astype(np.float32) / 255
 
 
 class ControlNetStrokeSuggester(StrokeSuggester):
+    """
+    Suggest new stroke parts using local ControlNet image-to-image inference.
+    """
 
     # Saved with every suggestion, so never rename it.
     ADAPTER_NAME: Final = "sketchloop.controlnet-strokes"
@@ -75,6 +100,19 @@ class ControlNetStrokeSuggester(StrokeSuggester):
     def __init__(self, models_dir: Path = Path("models"), *, device: TorchDevice | None = None,
                  precision: TorchPrecision | None = None, runner: PipelineRunner | None = None,
                  count_tokens: TokenCounter | None = None) -> None:
+        """
+        Configure stroke inference, extraction controls, and injectable model callables.
+
+        Args:
+            models_dir (Path): Directory containing downloaded model folders.
+            device (TorchDevice | None): Torch execution device.
+            precision (TorchPrecision | None): Numeric precision or None for the device default.
+            runner (PipelineRunner | None): Injected inference callable or None to load the pipeline.
+            count_tokens (TokenCounter | None): Injected tokenizer counter or None to use the pipeline tokenizer.
+
+        Returns:
+            None: No return value.
+        """
         self._models_dir = models_dir
         self.device = TorchDevice(device) if device else select_device()
         self.precision = TorchPrecision(precision) if precision else pick_default_precision(self.device)
@@ -99,13 +137,25 @@ class ControlNetStrokeSuggester(StrokeSuggester):
 
     @property
     def controls(self) -> tuple[ControlSpec, ...]:
+        """
+        Return the supported stroke-suggestion controls and their defaults.
+        """
         return self._controls
 
     def describe(self) -> str:
+        """
+        Describe the active method and its effective runtime settings.
+        """
         steps = next(spec.default for spec in self._controls if spec.name == "steps")
         return f"Suggesting next strokes with {MODEL_LABEL} image-to-image on {self.device.upper()} in {self.precision}, running {steps} scheduled steps."  # noqa: E501
 
     def _load_pipeline(self) -> tuple[PipelineRunner, TokenCounter]:
+        """
+        Load the local stroke pipeline and its prompt-token counter.
+
+        Returns:
+            tuple[PipelineRunner, TokenCounter]: Inference runner and prompt-token counter.
+        """
         # Report a missing download before the slow library imports.
         try:
             require_model_folders(self._models_dir, MODEL_SOURCES)
@@ -148,6 +198,12 @@ class ControlNetStrokeSuggester(StrokeSuggester):
         return DiffusersRunner(pipeline, torch), lambda text: len(tokenizer(text).input_ids)
 
     def _ensure_loaded(self) -> float | None:
+        """
+        Load the pipeline once across concurrent callers and return its load time.
+
+        Returns:
+            float | None: Elapsed load seconds, or None when already loaded.
+        """
         # Wait for a load or warm-up in another thread, and load here only when nothing has.
         with self._load_lock:
             if self._runner is not None:
@@ -158,6 +214,16 @@ class ControlNetStrokeSuggester(StrokeSuggester):
             return time.perf_counter() - started
 
     def load(self, width: int, height: int) -> None:
+        """
+        Load and warm up the stroke pipeline at the requested canvas dimensions.
+
+        Args:
+            width (int): Image width in pixels.
+            height (int): Image height in pixels.
+
+        Returns:
+            None: No return value.
+        """
         self._ensure_loaded()
 
         # Run once on a blank canvas, since the first call at a new size on MPS took 2 to 12 s longer.
@@ -170,9 +236,21 @@ class ControlNetStrokeSuggester(StrokeSuggester):
             self._warmed_sizes.add((width, height))
 
     def _fill_defaults(self, requested: Mapping[str, ControlValue]) -> dict[str, ControlValue]:
+        """
+        Combine control defaults with the requested overrides.
+        """
         return {spec.name: spec.default for spec in self._controls} | dict(requested)
 
     def _check_controls(self, request: StrokeSuggestionRequest) -> dict[str, ControlValue]:
+        """
+        Validate suggestion controls and require at least one executed denoising step.
+
+        Args:
+            request (StrokeSuggestionRequest): Validated generation or suggestion request.
+
+        Returns:
+            dict[str, ControlValue]: Validated control values including applied defaults.
+        """
         # Refuse unknown or out-of-range controls, then steps and strength so low that no step would run.
         issues = list(control_issues(request.controls, self._controls, "controls"))
         controls = self._fill_defaults(request.controls)
@@ -186,6 +264,17 @@ class ControlNetStrokeSuggester(StrokeSuggester):
         return controls
 
     def _build_pipeline_kwargs(self, canvas: np.ndarray, prompt: str, controls: Mapping[str, ControlValue]) -> dict[str, Any]:
+        """
+        Build inference arguments from the sketch, prompt, and effective controls.
+
+        Args:
+            canvas (np.ndarray): Rectified paper canvas or its grayscale pixels.
+            prompt (str): Prompt text as supplied by the caller.
+            controls (Mapping[str, ControlValue]): Effective control values.
+
+        Returns:
+            dict[str, Any]: Inference keyword arguments with effective controls and sketch conditioning.
+        """
         # Start from the canvas, black on white, and condition on its inverse, as the scribble model expects.
         height, width = canvas.shape
         pipeline_kwargs: dict[str, Any] = {
@@ -207,6 +296,16 @@ class ControlNetStrokeSuggester(StrokeSuggester):
         return pipeline_kwargs
 
     def _run_pipeline(self, seed: int, pipeline_kwargs: Mapping[str, Any]) -> np.ndarray:
+        """
+        Run seeded inference and translate pipeline failures into suggestion errors.
+
+        Args:
+            seed (int): Seed for reproducible inference.
+            pipeline_kwargs (Mapping[str, Any]): Arguments passed to image inference.
+
+        Returns:
+            np.ndarray: Generated RGB pixels.
+        """
         try:
             return self._runner(seed, **pipeline_kwargs)
         except Exception as error:
@@ -214,6 +313,16 @@ class ControlNetStrokeSuggester(StrokeSuggester):
             raise StrokeSuggestionError(message) from error
 
     def _describe_prompt(self, prompt: str, template: PromptTemplate) -> dict[str, ControlValue | Unavailable]:
+        """
+        Record the selected prompt template, token count, and truncation state.
+
+        Args:
+            prompt (str): Prompt text as supplied by the caller.
+            template (PromptTemplate): Prompt template used for this suggestion.
+
+        Returns:
+            dict[str, ControlValue | Unavailable]: Template, token-count, and truncation metadata.
+        """
         # Count tokens with the pipeline's tokenizer, and record the count as unavailable when none was loaded.
         if self._count_tokens is None:
             missing = Unavailable("no tokenizer was loaded with the injected pipeline")
@@ -224,6 +333,17 @@ class ControlNetStrokeSuggester(StrokeSuggester):
 
     def _extract_parts(self, line_drawing: np.ndarray, canvas: np.ndarray,
                        max_parts: int) -> tuple[list[SuggestedPart], dict[str, bytes]]:
+        """
+        Extract new strokes and encode the largest suggested parts as masks.
+
+        Args:
+            line_drawing (np.ndarray): Generated RGB line drawing.
+            canvas (np.ndarray): Rectified paper canvas or its grayscale pixels.
+            max_parts (int): Maximum number of suggested parts to retain.
+
+        Returns:
+            tuple[list[SuggestedPart], dict[str, bytes]]: Suggested part records and encoded mask files.
+        """
         # Keep the drawing's new lines away from the existing strokes and group them into parts, largest first.
         gray = cv2.cvtColor((np.clip(line_drawing, 0, 1) * 255).round().astype(np.uint8), cv2.COLOR_RGB2GRAY)
         existing = np.where(canvas < STROKE_LEVEL, 255, 0).astype(np.uint8)
@@ -242,12 +362,25 @@ class ControlNetStrokeSuggester(StrokeSuggester):
         return parts, payloads
 
     def _identify_suggester(self) -> BackendIdentity:
+        """
+        Identify the stroke adapter and locally downloaded model revisions.
+        """
         # Name each model with the revision its local folder was downloaded at.
         model_id = " + ".join(f"{source.repo_id}@{local_revision(self._models_dir / source.folder)}" for source in MODEL_SOURCES)
         return BackendIdentity(adapter=self.ADAPTER_NAME, adapter_version=self.ADAPTER_VERSION,
                                execution=ExecutionKind.IN_PROCESS, model_id=model_id)
 
     def suggest(self, request: StrokeSuggestionRequest, canvas_payload: bytes) -> StrokeSuggestionOutput:
+        """
+        Generate and extract suggested stroke parts with recorded settings and timings.
+
+        Args:
+            request (StrokeSuggestionRequest): Validated generation or suggestion request.
+            canvas_payload (bytes): Encoded grayscale canvas bytes.
+
+        Returns:
+            StrokeSuggestionOutput: Suggestion records, part files, effective settings, and optional load time.
+        """
         # Validate before the slow model load, and refuse bytes that are not the requested canvas.
         controls = self._check_controls(request)
         if hashlib.sha256(canvas_payload).hexdigest() != request.canvas.sha256:

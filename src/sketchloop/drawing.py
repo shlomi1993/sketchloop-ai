@@ -269,12 +269,24 @@ class GuidedDrawing:
         return time.monotonic() - self._started - captures[-1].seconds_since_start
 
     def _save(self, files: Mapping[str, bytes]) -> None:
+        """
+        Save pending artifacts and the drawing record, retaining files for a failed-save retry.
+
+        Args:
+            files (Mapping[str, bytes]): Artifact paths mapped to their encoded bytes.
+
+        Returns:
+            None: No return value.
+        """
         # Write the new files with any left from a failed save, then drawing.json, and forget them only once both are saved.
         self._pending_files |= files
         self.store.save_drawing(self.session_id, self._record, self._pending_files)
         self._pending_files = {}
 
     def _require_open(self) -> None:
+        """
+        Refuse changes after the drawing has ended.
+        """
         # A finished drawing is a closed record, so refuse anything that would change it.
         if not self.is_open:
             raise SketchLoopError(f"Drawing {self._record.number} is finished. Start a new drawing.")
@@ -304,10 +316,22 @@ class GuidedDrawing:
                 raise
 
     def _resolve_prompt_origin(self, prompt: str, suggestion_id: str | None, used_at: datetime) -> PromptOrigin | Unavailable:
+        """
+        Resolve a prompt origin against this drawing's own suggestions.
+        """
         # Look the ID up in this drawing only, so an ID from another drawing or a stale tab is recorded as unavailable.
         return resolve_prompt_origin(prompt, suggestion_id, self._record.prompt_suggestions, used_at, OUTSIDE_DRAWING_REASON)
 
     def record_prompt_suggestion(self, record: PromptSuggestionRecord) -> PromptSuggestionRecord:
+        """
+        Number and save a prompt suggestion in the open drawing.
+
+        Args:
+            record (PromptSuggestionRecord): Record to validate, save, or summarize.
+
+        Returns:
+            PromptSuggestionRecord: Numbered suggestion stored with its owning drawing or pending round.
+        """
         with self._lock:
             self._require_open()
             if not self._record.suggestions_enabled:
@@ -329,10 +353,24 @@ class GuidedDrawing:
             return numbered
 
     def find_prompt_suggestion(self, suggestion_id: str) -> PromptSuggestionRecord | None:
+        """
+        Find a recorded prompt suggestion by its identifier.
+        """
         # Return the drawing's prompt suggestion with this ID, shown or failed, or None.
         return next((item for item in self._record.prompt_suggestions if item.id == suggestion_id), None)
 
     def _score_capture(self, canvas: PaperCanvas, seconds_since_start: float, timings: dict[str, float]) -> CaptureScores | None:
+        """
+        Score the current canvas against the open suggestion and time the detector.
+
+        Args:
+            canvas (PaperCanvas): Rectified paper canvas or its grayscale pixels.
+            seconds_since_start (float): Seconds since the drawing started.
+            timings (dict[str, float]): Stage durations in seconds, updated in place.
+
+        Returns:
+            CaptureScores | None: Capture scores or None when no suggestion baseline exists.
+        """
         # Score the canvas against the open suggestion's baseline and parts, with both canvases' filled areas hidden.
         # The detector records a failed alignment rather than raising.
         if self._open_suggestion is None or self._baseline is None:
@@ -349,6 +387,20 @@ class GuidedDrawing:
 
     def _take_capture(self, captured: CapturedSketch, source: SketchSource, rotation: int, frame_age_seconds: float | None,
                       trigger: CaptureTrigger) -> tuple[CaptureRecord, PaperCanvas | None, Exception | None]:
+        """
+        Record a frame and its paper canvas, retaining canvas-processing failures.
+
+        Args:
+            captured (CapturedSketch): Captured sketch and its encoded bytes.
+            source (SketchSource): Sketch input source.
+            rotation (int): Clockwise rotation in degrees.
+            frame_age_seconds (float | None): Age of the captured frame in seconds or None.
+            trigger (CaptureTrigger): Reason for taking the drawing capture.
+
+        Returns:
+            tuple[CaptureRecord, PaperCanvas | None, Exception | None]: Capture record, optional paper canvas, and
+                optional canvas-processing error.
+        """
         # Fix the time and number, and refuse values the record could not hold before doing any work.
         at, seconds_since_start = datetime.now(timezone.utc), time.monotonic() - self._started
         frame_age = resolve_frame_age(source, frame_age_seconds)
@@ -381,15 +433,27 @@ class GuidedDrawing:
         return capture, canvas, error
 
     def _merge_suggestions(self, *suggestions: SuggestionRecord) -> tuple[SuggestionRecord, ...]:
+        """
+        Merge suggestion revisions in drawing number order.
+        """
         # Return the record's suggestions in number order, with these replacing earlier versions with the same numbers.
         merged = {entry.number: entry for entry in self._record.suggestions} | {entry.number: entry for entry in suggestions}
         return tuple(merged[number] for number in sorted(merged))
 
     def _replace_suggestions(self, *suggestions: SuggestionRecord) -> None:
+        """
+        Replace suggestion revisions in one validated record update.
+        """
         # Put the suggestions in the record in one change, so its invariants hold before and after.
         self._record = replace(self._record, suggestions=self._merge_suggestions(*suggestions))
 
     def _find_open_record(self) -> SuggestionRecord | None:
+        """
+        Find the recorded entry of the currently open suggestion.
+
+        Returns:
+            SuggestionRecord | None: The open suggestion record or None.
+        """
         # Return the record's entry of the open suggestion, whose window is still open, or None.
         if self._open_suggestion is None:
             return None
@@ -397,6 +461,17 @@ class GuidedDrawing:
         return self._record.suggestions[self._open_suggestion.number - 1]
 
     def _end_window(self, suggestion: SuggestionRecord, end: WindowEnd, ended_at: datetime) -> SuggestionRecord:
+        """
+        Close a suggestion window and decide it from the recorded capture scores.
+
+        Args:
+            suggestion (SuggestionRecord): Suggestion whose origin, window, or outcome is being checked.
+            end (WindowEnd): Reason the suggestion window ended.
+            ended_at (datetime): Timezone-aware window end time.
+
+        Returns:
+            SuggestionRecord: Suggestion with its closed window and computed follow decision.
+        """
         # Close the window after the latest capture, which was scored against it, and decide it from its recorded scores.
         captures = self._record.captures
         last_capture = captures[-1].number if captures and captures[-1].number > suggestion.baseline_capture else None
@@ -405,6 +480,18 @@ class GuidedDrawing:
 
     def _record_failed_suggestion(self, failed: SuggestionRecord, error: Exception, unsaved_files: Mapping[str, bytes],
                                   restored: Sequence[SuggestionRecord] = ()) -> None:
+        """
+        Record a failed suggestion while preserving the previous open window.
+
+        Args:
+            failed (SuggestionRecord): Failed suggestion record or record factory.
+            error (Exception): Failure to describe or record.
+            unsaved_files (Mapping[str, bytes]): Suggestion-only files to discard after failure.
+            restored (Sequence[SuggestionRecord]): Earlier suggestion revisions to restore.
+
+        Returns:
+            None: No return value.
+        """
         # Drop files only the failed suggestion would have named, keeping the capture's, then save the failure.
         for path in unsaved_files:
             self._pending_files.pop(path, None)
@@ -417,6 +504,15 @@ class GuidedDrawing:
             error.add_note(f"The failed suggestion was not saved either: {store_error}")
 
     def _load_suggester(self, timings: dict[str, float]) -> None:
+        """
+        Load and warm up the drawing's suggester once, recording elapsed seconds.
+
+        Args:
+            timings (dict[str, float]): Stage durations in seconds, updated in place.
+
+        Returns:
+            None: No return value.
+        """
         # Load and warm up each suggester once per drawing, timing it only when the suggester has a model to load.
         if self._loaded_suggester is self.suggester:
             return
@@ -429,6 +525,17 @@ class GuidedDrawing:
 
     def _run_suggester(self, request: StrokeSuggestionRequest, strokes_payload: bytes,
                        timings: dict[str, float]) -> StrokeSuggestionOutput:
+        """
+        Run the stroke suggester and collect validated output and stage timings.
+
+        Args:
+            request (StrokeSuggestionRequest): Validated generation or suggestion request.
+            strokes_payload (bytes): Encoded stroke-canvas bytes.
+            timings (dict[str, float]): Stage durations in seconds, updated in place.
+
+        Returns:
+            StrokeSuggestionOutput: Validated suggestion output with artifacts and model timing.
+        """
         # Run the suggester, check what its output cannot check alone, and record its load and its own stage times.
         output = self.suggester.suggest(request, strokes_payload)
         check_suggestion_output(output, request)
@@ -443,6 +550,21 @@ class GuidedDrawing:
     def _show_suggestion(self, draft: Callable[..., SuggestionRecord], failed: Callable[..., SuggestionRecord],
                          request: StrokeSuggestionRequest, strokes: PreprocessedSketch, folder: str,
                          timings: dict[str, float]) -> tuple[SuggestionRecord, np.ndarray, tuple[bytes, ...]]:
+        """
+        Generate, overlay, and save a suggestion while tracking the failing stage.
+
+        Args:
+            draft (Callable[..., SuggestionRecord]): Factory for building a suggestion record.
+            failed (Callable[..., SuggestionRecord]): Failed suggestion record or record factory.
+            request (StrokeSuggestionRequest): Validated generation or suggestion request.
+            strokes (PreprocessedSketch): Extracted strokes and preprocessing metadata.
+            folder (str): Directory used for this operation.
+            timings (dict[str, float]): Stage durations in seconds, updated in place.
+
+        Returns:
+            tuple[SuggestionRecord, np.ndarray, tuple[bytes, ...]]: Saved suggestion, overlay pixels, and encoded
+                part masks.
+        """
         # Run each stage, tracking the active one so a failure record names it.
         previous = self._find_open_record()
         stage = SuggestionStage.MODEL_LOAD

@@ -52,6 +52,9 @@ def make_diffusers_generator(settings: Settings, generator_class: type[Diffusers
 
 
 def make_controlnet_stroke_suggester(settings: Settings) -> StrokeSuggester:
+    """
+    Create a ControlNet stroke suggester with the configured local models and precision.
+    """
     precision = settings.stroke_suggester.controlnet.precision
     return ControlNetStrokeSuggester(settings.models.dir, precision=TorchPrecision(precision) if precision else None)
 

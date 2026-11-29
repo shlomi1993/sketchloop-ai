@@ -153,6 +153,9 @@ class FolderStore(ExperimentStore):
     """
 
     def __init__(self, runs_dir: Path) -> None:
+        """
+        Keep the root folder used for session records and artifacts.
+        """
         self.runs_dir = runs_dir
 
     @property
@@ -182,6 +185,15 @@ class FolderStore(ExperimentStore):
 
     @contextmanager
     def _report_failure(self, target: Path) -> Iterator[None]:
+        """
+        Wrap a storage failure in a recoverable error without exposing absolute paths.
+
+        Args:
+            target (Path): Record or artifact path being written.
+
+        Returns:
+            Iterator[None]: Context yielding no value and translating storage failures.
+        """
         # Name the file relative to the runs folder, which keeps user names out of the message.
         try:
             yield
@@ -285,6 +297,12 @@ class MemoryStore(ExperimentStore):
     """
 
     def __init__(self) -> None:
+        """
+        Create empty in-memory record and artifact collections.
+
+        Returns:
+            None: No return value.
+        """
         self.sessions: dict[str, SessionRecord] = {}
         self.rounds: dict[tuple[str, int], RoundRecord] = {}
         self.files: dict[tuple[str, int, str], bytes] = {}
@@ -327,6 +345,16 @@ class MemoryStore(ExperimentStore):
         self.claimed.add(session_id)
 
     def _check_encodable(self, label: str, encode: Callable[[], Mapping[str, object]]) -> None:
+        """
+        Verify record data can be encoded before changing stored artifacts.
+
+        Args:
+            label (str): Field or image label used in errors.
+            encode (Callable[[], Mapping[str, object]]): Callable producing JSON-ready record data.
+
+        Returns:
+            None: No return value.
+        """
         # Encode as the folder store would, discarding the text, so a record it could not write fails here too.
         try:
             json.dumps(encode(), allow_nan=False)

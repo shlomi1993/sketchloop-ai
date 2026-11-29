@@ -66,6 +66,9 @@ class PreprocessingStep:
     params: Mapping[str, ControlValue]
 
     def __post_init__(self) -> None:
+        """
+        Validate and normalize the preprocessing step fields.
+        """
         # Copy into a read-only view so the recorded parameters cannot change after the fact.
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
 
@@ -82,6 +85,9 @@ class PreprocessedSketch:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PaperCanvas:
+    """
+    A rectified grayscale paper image with its filled-area mask and preprocessing steps.
+    """
     image: ImageRef  # Grayscale paper frame at the canvas size, path "canvas.png" until the caller places it
     payload: bytes  # PNG bytes of the image
     steps: tuple[PreprocessingStep, ...]  # grayscale, rotate, isolate_paper, crop_to_paper when used, resize_to_canvas
@@ -475,6 +481,17 @@ def resize_long_side(image: np.ndarray) -> tuple[np.ndarray, dict[str, ControlVa
 
 
 def encode_grayscale_png(image: np.ndarray, path: str, failure_message: str) -> tuple[ImageRef, bytes]:
+    """
+    Encode a grayscale image and build its image reference.
+
+    Args:
+        image (np.ndarray): Grayscale pixels to encode or resize.
+        path (str): File or folder path.
+        failure_message (str): Error message to report if encoding fails.
+
+    Returns:
+        tuple[ImageRef, bytes]: Image reference and encoded grayscale PNG bytes.
+    """
     encoded, buffer = cv2.imencode(".png", image)
     if not encoded:
         raise InvalidSketchError(failure_message)
@@ -571,6 +588,15 @@ def preprocess_minimally(payload: bytes, rotation: int = Rotation.DEG_000) -> Pr
 
 
 def find_skeleton(mask: np.ndarray) -> np.ndarray:
+    """
+    Compute a morphological skeleton by repeatedly eroding the stroke mask.
+
+    Args:
+        mask (np.ndarray): Binary image mask.
+
+    Returns:
+        np.ndarray: Binary morphological skeleton of the input mask.
+    """
     # Peel the mask with repeated erosions, keeping what each opening removes, which is OpenCV's morphological skeleton.
     kernel = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
     remaining = mask.copy()
@@ -584,6 +610,17 @@ def find_skeleton(mask: np.ndarray) -> np.ndarray:
 
 
 def fill_outside_paper(paper_only: np.ndarray, paper_mask: np.ndarray, blur_size: int) -> np.ndarray:
+    """
+    Fill pixels outside the detected paper with nearby paper intensity.
+
+    Args:
+        paper_only (np.ndarray): Image with nonpaper regions masked.
+        paper_mask (np.ndarray): Mask identifying the physical paper.
+        blur_size (int): Blur window size in pixels.
+
+    Returns:
+        np.ndarray: Image with outside pixels replaced by estimated paper intensity.
+    """
     outside = paper_mask == 0
     if not outside.any() or outside.all():
         return paper_only
@@ -597,12 +634,33 @@ def fill_outside_paper(paper_only: np.ndarray, paper_mask: np.ndarray, blur_size
 
 
 def crop_to_paper(paper_only: np.ndarray, paper_mask: np.ndarray) -> tuple[np.ndarray, dict[str, ControlValue]]:
+    """
+    Crop to the paper mask's bounding rectangle and record the crop.
+
+    Args:
+        paper_only (np.ndarray): Image with nonpaper regions masked.
+        paper_mask (np.ndarray): Mask identifying the physical paper.
+
+    Returns:
+        tuple[np.ndarray, dict[str, ControlValue]]: Cropped pixels and recorded crop rectangle.
+    """
     left, top, width, height = cv2.boundingRect(paper_mask)
     params: dict[str, ControlValue] = {"x": left, "y": top, "width": width, "height": height}
     return paper_only[top:top + height, left:left + width], params
 
 
 def resize_to_canvas(image: np.ndarray, width: int, height: int) -> tuple[np.ndarray, dict[str, ControlValue]]:
+    """
+    Resize the grayscale image and record the source and target dimensions.
+
+    Args:
+        image (np.ndarray): Grayscale pixels to encode or resize.
+        width (int): Image width in pixels.
+        height (int): Image height in pixels.
+
+    Returns:
+        tuple[np.ndarray, dict[str, ControlValue]]: Resized pixels and recorded source and target dimensions.
+    """
     source_height, source_width = image.shape
     resized = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
     params: dict[str, ControlValue] = {
@@ -616,6 +674,18 @@ def resize_to_canvas(image: np.ndarray, width: int, height: int) -> tuple[np.nda
 
 
 def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int) -> PaperCanvas:
+    """
+    Straighten and resize the physical sheet into a fixed grayscale canvas.
+
+    Args:
+        payload (bytes): Encoded image bytes.
+        rotation (int): Clockwise rotation in degrees.
+        width (int): Image width in pixels.
+        height (int): Image height in pixels.
+
+    Returns:
+        PaperCanvas: Rectified canvas, filled-area mask, and preprocessing metadata.
+    """
     if rotation not in ROTATE_CODES:
         raise ValueError(f"Rotation {rotation} is not supported. Use 0, 90, 180, or 270 degrees clockwise.")
 
@@ -664,6 +734,15 @@ def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int) ->
 
 
 def extract_canvas_strokes(canvas_payload: bytes) -> PreprocessedSketch:
+    """
+    Extract clean strokes from an already rectified grayscale paper canvas.
+
+    Args:
+        canvas_payload (bytes): Encoded grayscale canvas bytes.
+
+    Returns:
+        PreprocessedSketch: Encoded stroke image and extraction metadata.
+    """
     gray = decode_grayscale(canvas_payload)
     pixel_scale = max(gray.shape) / REFERENCE_LONG_SIDE_PIXELS
 

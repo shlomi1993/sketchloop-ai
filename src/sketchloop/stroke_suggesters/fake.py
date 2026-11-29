@@ -75,9 +75,15 @@ def plan_shapes(gray: np.ndarray) -> tuple[ShapeDrawer, ShapeDrawer]:
     line_end = (line_start[0] + 2 * radius, line_start[1])
 
     def draw_ring(image: np.ndarray, level: int, thickness: int) -> None:
+        """
+        Draw the synthetic ring at the chosen intensity and thickness.
+        """
         cv2.circle(image, ring_centre, radius, level, thickness)
 
     def draw_line(image: np.ndarray, level: int, thickness: int) -> None:
+        """
+        Draw the synthetic line at the chosen intensity and thickness.
+        """
         cv2.line(image, line_start, line_end, level, thickness)
 
     return draw_ring, draw_line

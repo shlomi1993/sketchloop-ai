@@ -65,6 +65,23 @@ class SketchSession:
                  benchmark: BenchmarkPlan | None = None,
                  generator_setup_seconds: float | Unavailable = Unavailable(SETUP_NOT_MEASURED_REASON),
                  name: str | None = None) -> None:
+        """
+        Initialize an iterative workflow with shared components and optional replay metadata.
+
+        Args:
+            generator (Generator): Image generator reused by the session.
+            store (ExperimentStore): Record and artifact storage.
+            evaluator (Evaluator | None): Candidate evaluator or None for the default.
+            preprocessor (Preprocessor | None): Sketch preprocessor or None for the default.
+            rerun_of (RerunLink | None): Source round link or None.
+            benchmark (BenchmarkPlan | None): Benchmark plan or None.
+            generator_setup_seconds (float | Unavailable): Generator construction time in seconds or an unavailable
+                reason.
+            name (str | None): Experiment or component name.
+
+        Returns:
+            None: No return value.
+        """
         # Refuse a bad setup time now, since every round would otherwise fail to save the session record.
         if not isinstance(generator_setup_seconds, Unavailable):
             require_duration(generator_setup_seconds, "Generator setup time")
@@ -93,6 +110,12 @@ class SketchSession:
         self._evaluator_loaded = False
 
     def ensure_session_record(self) -> None:
+        """
+        Save session metadata once before writing its rounds or drawings.
+
+        Returns:
+            None: No return value.
+        """
         # Save the session record once, before the first round's or drawing's files.
         if self.session_record is not None:
             return
@@ -107,6 +130,21 @@ class SketchSession:
 
     def _prepare_sketch(self, raw_sketch: ImageRef, raw_payload: bytes, rotation: int, use_raw: bool,
                         reuse: PreprocessedSketch | None, timings: dict[str, float]) -> tuple[ImageRef, bytes, tuple[PreprocessingStep, ...]]:  # noqa: E501
+        """
+        Reuse, preserve, or preprocess a sketch and record preprocessing time.
+
+        Args:
+            raw_sketch (ImageRef): Reference to the original sketch.
+            raw_payload (bytes): Encoded original sketch bytes.
+            rotation (int): Clockwise rotation in degrees.
+            use_raw (bool): Whether to keep the sketch without preprocessing.
+            reuse (PreprocessedSketch | None): Previously processed sketch to reuse or None.
+            timings (dict[str, float]): Stage durations in seconds, updated in place.
+
+        Returns:
+            tuple[ImageRef, bytes, tuple[PreprocessingStep, ...]]: Chosen sketch reference, encoded bytes, and
+                preprocessing steps.
+        """
         # Reuse a stored processed sketch for a rerun, or use the raw sketch when preprocessing is skipped.
         if reuse is not None:
             return reuse.image, reuse.payload, reuse.steps
@@ -121,6 +159,17 @@ class SketchSession:
         return processed.image, processed.payload, processed.steps
 
     def _generate(self, request: GenerationRequest, sketch_payload: bytes, timings: dict[str, float]) -> GenerationOutput:
+        """
+        Generate candidates and separate reported model-load time from generation time.
+
+        Args:
+            request (GenerationRequest): Validated generation or suggestion request.
+            sketch_payload (bytes): Encoded sketch image bytes.
+            timings (dict[str, float]): Stage durations in seconds, updated in place.
+
+        Returns:
+            GenerationOutput: Generated candidates and encoded payloads with backend settings.
+        """
         # Time the call, and refuse a reported model load longer than the call that contains it.
         started = time.perf_counter()
         output = self.generator.generate(request, sketch_payload)
@@ -137,6 +186,15 @@ class SketchSession:
         return output
 
     def _load_evaluator(self, timings: dict[str, float]) -> None:
+        """
+        Load the evaluator once and record its model-load time.
+
+        Args:
+            timings (dict[str, float]): Stage durations in seconds, updated in place.
+
+        Returns:
+            None: No return value.
+        """
         # Load the evaluator's model once, before its first scoring, so evaluation is only the time spent scoring.
         if self._evaluator_loaded:
             return
@@ -151,6 +209,15 @@ class SketchSession:
             timings[RoundStage.MODEL_LOAD] = timings.get(RoundStage.MODEL_LOAD, 0.0) + load_seconds
 
     def _list_prompt_suggestions(self, current: tuple[PromptSuggestionRecord, ...]) -> list[PromptSuggestionRecord]:
+        """
+        List current and earlier prompt suggestions from the session's rounds and drawings.
+
+        Args:
+            current (tuple[PromptSuggestionRecord, ...]): Prompt suggestions recorded for the current round.
+
+        Returns:
+            list[PromptSuggestionRecord]: Current, earlier-round, and drawing prompt suggestions.
+        """
         # Every prompt suggestion of the session: the round's own, then earlier rounds' and every drawing's.
         rounds = [item for record in self.records for item in record.prompt_suggestions or ()]
         drawings = [item for drawing in self.drawings for item in drawing.record.prompt_suggestions or ()]
@@ -318,6 +385,15 @@ class SketchSession:
         return drawing
 
     def record_prompt_suggestion(self, record: PromptSuggestionRecord) -> PromptSuggestionRecord:
+        """
+        Number and store a prompt suggestion with its owning drawing or next round.
+
+        Args:
+            record (PromptSuggestionRecord): Record to validate, save, or summarize.
+
+        Returns:
+            PromptSuggestionRecord: Numbered suggestion stored with its owning drawing or pending round.
+        """
         # The open drawing numbers and saves it, and otherwise it waits in memory for the next round.
         if self.drawings and self.drawings[-1].is_open:
             return self.drawings[-1].record_prompt_suggestion(record)

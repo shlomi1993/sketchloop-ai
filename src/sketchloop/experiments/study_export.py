@@ -43,16 +43,25 @@ CHANGED_CANVAS_REASON: Final = "final canvas is missing or changed"
 
 
 class ExportError(SketchLoopError, RuntimeError):
+    """
+    An export failure with a recovery action for the caller.
+    """
     pass
 
 
 class ExportStatus(StrEnum):
+    """
+    Whether a study drawing was exported or is missing.
+    """
     EXPORTED = "exported"
     MISSING = "missing"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ExportEntry:
+    """
+    The private mapping and integrity data for one blinded drawing.
+    """
     code: str | None  # Random code naming the exported file, None when missing
     experiment: str  # Experiment name, which is the session folder's name
     drawing: int  # Drawing number in the session
@@ -67,6 +76,9 @@ class ExportEntry:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FoundStudyDrawings:
+    """
+    Matching study drawings and notes about skipped sessions.
+    """
     drawings: tuple[tuple[SavedSession, DrawingRecord], ...]  # Study drawings of matching experiments, by experiment and drawing
     skipped: tuple[str, ...]  # One line per matching runs-folder entry that could not be loaded
     passed_over: int  # Matching runs-folder entries with no study drawing, such as time-named sessions or older drawings
@@ -74,6 +86,9 @@ class FoundStudyDrawings:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StudyExport:
+    """
+    The completed export folder and its drawing entries.
+    """
     folder: Path  # The export folder that was created
     entries: tuple[ExportEntry, ...]  # One per study drawing found, sorted by experiment and drawing
     skipped: tuple[str, ...]  # One line per runs-folder entry that could not be loaded
@@ -81,16 +96,31 @@ class StudyExport:
 
 
 def make_export_code() -> str:
+    """
+    Draw a random code for a blinded drawing filename.
+    """
     # Draw each character from the operating system's random source, never from a name, time, or order.
     return "".join(secrets.choice(EXPORT_CODE_ALPHABET) for _ in range(EXPORT_CODE_LENGTH))
 
 
 def matches_experiment(name: str, match: str) -> bool:
+    """
+    Match an experiment name against a glob without case sensitivity.
+    """
     # Compare ignoring case, as experiment names are claimed ignoring case.
     return fnmatch.fnmatchcase(name.lower(), match.lower())
 
 
 def describe_load_error(error: Exception) -> str:
+    """
+    Describe a load failure without exposing local paths.
+
+    Args:
+        error (Exception): Failure to describe or record.
+
+    Returns:
+        str: Load failure reason without an absolute path.
+    """
     # An OSError's text names the absolute path, so only its reason is kept.
     if isinstance(error, OSError):
         return error.strerror or type(error).__name__
@@ -99,6 +129,16 @@ def describe_load_error(error: Exception) -> str:
 
 
 def find_study_drawings(runs_dir: Path, match: str = "*") -> FoundStudyDrawings:
+    """
+    Find matching study drawings and report unreadable or unrelated sessions.
+
+    Args:
+        runs_dir (Path): Directory containing recorded sessions.
+        match (str): Case-insensitive experiment-name glob.
+
+    Returns:
+        FoundStudyDrawings: Matching drawings, skipped-session notes, and unrelated-entry count.
+    """
     # A missing runs folder is a mistyped path, not an empty study.
     if not runs_dir.is_dir():
         raise ExportError(f"Runs folder {runs_dir.as_posix()} does not exist. Give the folder the study saved into with --runs-dir.")  # noqa: E501
@@ -134,6 +174,15 @@ def find_study_drawings(runs_dir: Path, match: str = "*") -> FoundStudyDrawings:
 
 
 def find_missing_reason(record: DrawingRecord) -> str | None:
+    """
+    Explain why a drawing has no exportable final canvas.
+
+    Args:
+        record (DrawingRecord): Record to validate, save, or summarize.
+
+    Returns:
+        str | None: Reason the final drawing is missing, or None when usable.
+    """
     # Say why a drawing has no final canvas from its record alone, or None when the record names one.
     if record.end is None:
         return NOT_FINISHED_REASON
@@ -149,6 +198,16 @@ def find_missing_reason(record: DrawingRecord) -> str | None:
 
 
 def plan_export_entry(saved: SavedSession, record: DrawingRecord) -> tuple[ExportEntry, bytes | None]:
+    """
+    Plan a drawing's export entry and read its usable final canvas.
+
+    Args:
+        saved (SavedSession): Loaded session and its artifact location.
+        record (DrawingRecord): Record to validate, save, or summarize.
+
+    Returns:
+        tuple[ExportEntry, bytes | None]: Planned entry and final canvas bytes, or None when missing.
+    """
     experiment, condition = saved.session.name, record.study.condition
     reason = find_missing_reason(record)
     final = record.captures[record.final_capture - 1] if record.final_capture else None
@@ -172,6 +231,16 @@ def plan_export_entry(saved: SavedSession, record: DrawingRecord) -> tuple[Expor
 
 
 def check_output_folder(runs_dir: Path, output: Path) -> None:
+    """
+    Reject a nonempty output folder or a destination inside the runs folder.
+
+    Args:
+        runs_dir (Path): Directory containing recorded sessions.
+        output (Path): Destination export folder.
+
+    Returns:
+        None: No return value.
+    """
     # An export never replaces or mixes with another one.
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ExportError(f"Export folder {output.as_posix()} is not empty. Choose a new folder, since an export never replaces another.")  # noqa: E501
@@ -182,6 +251,16 @@ def check_output_folder(runs_dir: Path, output: Path) -> None:
 
 
 def draw_unique_code(make_code: Callable[[], str], used: set[str]) -> str:
+    """
+    Draw a valid export code not yet used in this export.
+
+    Args:
+        make_code (Callable[[], str]): Factory for blinded random codes.
+        used (set[str]): Codes already assigned, updated in place.
+
+    Returns:
+        str: New valid code also added to the used-code set.
+    """
     # Draw again on a collision within this export, and refuse a code that could not name a file safely.
     for _ in range(MAX_CODE_ATTEMPTS):
         code = make_code()
@@ -197,6 +276,15 @@ def draw_unique_code(make_code: Callable[[], str], used: set[str]) -> str:
 
 
 def reencode_png(payload: bytes) -> bytes:
+    """
+    Re-encode image pixels as PNG without copying source metadata.
+
+    Args:
+        payload (bytes): Encoded image bytes.
+
+    Returns:
+        bytes: Re-encoded PNG bytes without source metadata.
+    """
     # Decode the pixels and encode them again, so no chunk of the recorded file, such as text or a time, is carried over.
     image = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
     if image is None:
@@ -210,6 +298,9 @@ def reencode_png(payload: bytes) -> bytes:
 
 
 def entry_to_row(entry: ExportEntry) -> list[str]:
+    """
+    Format an export key entry as CSV cells.
+    """
     # Write every value as text and a missing value as an empty cell.
     values = (entry.code, entry.experiment, entry.drawing, entry.condition, entry.status, entry.reason, entry.final_capture,
               entry.source, entry.source_sha256, entry.exported_sha256)
@@ -217,6 +308,16 @@ def entry_to_row(entry: ExportEntry) -> list[str]:
 
 
 def write_key_file(path: Path, entries: tuple[ExportEntry, ...]) -> None:
+    """
+    Write the private mapping from blinded codes to study drawings.
+
+    Args:
+        path (Path): File or folder path.
+        entries (tuple[ExportEntry, ...]): Planned or completed drawing export entries.
+
+    Returns:
+        None: No return value.
+    """
     with path.open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(KEY_COLUMNS)
@@ -224,6 +325,9 @@ def write_key_file(path: Path, entries: tuple[ExportEntry, ...]) -> None:
 
 
 def build_export_record(entries: tuple[ExportEntry, ...], found: FoundStudyDrawings, match: str) -> dict[str, object]:
+    """
+    Build export provenance and outcome counts.
+    """
     exported = sum(entry.status == ExportStatus.EXPORTED for entry in entries)
     return {
         "schema_version": EXPORT_SCHEMA_VERSION,
@@ -239,6 +343,18 @@ def build_export_record(entries: tuple[ExportEntry, ...], found: FoundStudyDrawi
 
 
 def write_export(folder: Path, entries: tuple[ExportEntry, ...], payloads: dict[str, bytes], record: dict[str, object]) -> None:
+    """
+    Write blinded drawing files, the private key, and export provenance.
+
+    Args:
+        folder (Path): Directory used for this operation.
+        entries (tuple[ExportEntry, ...]): Planned or completed drawing export entries.
+        payloads (dict[str, bytes]): Blinded codes mapped to encoded PNG bytes.
+        record (dict[str, object]): Record to validate, save, or summarize.
+
+    Returns:
+        None: No return value.
+    """
     # Write the drawings in code order, so the file order carries nothing of the experiments, then the key and the record.
     (folder / DRAWINGS_FOLDER).mkdir()
     for code in sorted(payloads):
@@ -249,6 +365,9 @@ def write_export(folder: Path, entries: tuple[ExportEntry, ...], payloads: dict[
 
 
 def describe_write_error(step: str, error: Exception) -> str:
+    """
+    Describe an export write failure with a recovery action and no local paths.
+    """
     # An OSError's text names the absolute path, so only its reason is kept.
     reason = describe_load_error(error)
     return f"Cannot write the export while {step}: {reason}. Check free disk space and write access to the export folder, then retry."  # noqa: E501
@@ -256,6 +375,16 @@ def describe_write_error(step: str, error: Exception) -> str:
 
 def code_and_encode(planned: list[tuple[ExportEntry, bytes | None]],
                     make_code: Callable[[], str]) -> tuple[tuple[ExportEntry, ...], dict[str, bytes]]:
+    """
+    Assign blinded codes and re-encode the exportable canvases.
+
+    Args:
+        planned (list[tuple[ExportEntry, bytes | None]]): Export entries paired with usable canvases or None.
+        make_code (Callable[[], str]): Factory for blinded random codes.
+
+    Returns:
+        tuple[tuple[ExportEntry, ...], dict[str, bytes]]: Export entries and blinded codes mapped to PNG bytes.
+    """
     # Give each exportable drawing a fresh code and its re-encoded PNG, keeping missing ones as planned.
     entries, payloads, used = [], {}, set()
     for entry, canvas in planned:
@@ -272,6 +401,18 @@ def code_and_encode(planned: list[tuple[ExportEntry, bytes | None]],
 
 def export_study_drawings(runs_dir: Path, output: Path, *, match: str = "*",
                           make_code: Callable[[], str] = make_export_code) -> StudyExport:
+    """
+    Export final study canvases under blinded codes through a temporary folder.
+
+    Args:
+        runs_dir (Path): Directory containing recorded sessions.
+        output (Path): Destination export folder.
+        match (str): Case-insensitive experiment-name glob.
+        make_code (Callable[[], str]): Factory for blinded random codes.
+
+    Returns:
+        StudyExport: Completed export folder and entries.
+    """
     # Refuse an unusable output folder and an export with nothing to hand over, before anything is written.
     found = find_study_drawings(runs_dir, match)
     check_output_folder(runs_dir, output)
