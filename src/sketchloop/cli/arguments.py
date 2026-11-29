@@ -217,8 +217,32 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     # Options that a settings file can also set are absent unless given, so the file and the defaults can apply.
     formatter = argparse.HelpFormatter
     unset = argparse.SUPPRESS
-    parser = argparse.ArgumentParser(prog="sketchloop", description="Start the browser page, manage study data, or use development tools. No command means start.")  # noqa: E501
+    parser = argparse.ArgumentParser(prog="sketchloop", description="A GenAI-assisted workspace for design ideation through physical sketching.")  # noqa: E501
     commands = parser.add_subparsers(dest="command", required=True)
+
+    # Serve the local browser interface.
+    ui_parser = commands.add_parser(Command.START, help="open the local browser interface", description="Run sessions from a local browser page.", formatter_class=formatter)  # noqa: E501
+    ui_parser.add_argument("--candidates", type=make_int_parser(1), default=unset, help="default number of candidates per round. Defaults to 1")  # noqa: E501
+    ui_parser.add_argument("--seed", type=make_int_parser(0), default=unset, help="default base seed for reproducible candidates. Defaults to random")  # noqa: E501
+    ui_parser.add_argument("--runs-dir", type=Path, default=unset, help="folder for run outputs. Defaults to runs")  # noqa: E501
+    ui_parser.add_argument("--capture-interval", type=parse_positive_seconds, default=unset, help="seconds between webcam frames the page keeps, so Generate uses a fresh one. Defaults to 0.5")  # noqa: E501
+    ui_parser.add_argument("--backend", choices=list(GENERATORS), default=unset, help="generation backend to use. Defaults to fake")  # noqa: E501
+    ui_parser.add_argument("--mode", type=GenerationMode, choices=list(GenerationMode), default=unset, help="mode of a real backend. Defaults to fast on CPU and quality on a GPU")  # noqa: E501
+    ui_parser.add_argument("--precision", type=TorchPrecision, choices=list(TorchPrecision), default=unset, help="precision of a real backend. Defaults to float16 on a GPU and float32 on CPU")  # noqa: E501
+    ui_parser.add_argument("--stroke-suggester", choices=list(STROKE_SUGGESTERS), default=unset, help="next-stroke suggester behind Suggest next strokes. Defaults to fake")  # noqa: E501
+    ui_parser.add_argument("--prompt-suggester", choices=list(PROMPT_SUGGESTERS), default=unset, help="prompt suggester behind Suggest a prompt. Defaults to templates")  # noqa: E501
+    ui_parser.add_argument("--config", type=Path, help=CONFIG_HELP)
+
+    # Export the study's final drawings under random codes, or summarize its drawings.
+    study_parser = commands.add_parser(Command.STUDY, help="export or summarize the study drawings", description="Export the final study drawings for blinded rating, or summarize them.")  # noqa: E501
+    study_actions = study_parser.add_subparsers(dest="study_action", required=True)
+    export_parser = study_actions.add_parser(StudyAction.EXPORT, help="write each final drawing under a random code", description="Write each study drawing's final canvas under a random code, with a key that stays on this machine.")  # noqa: E501
+    summary_parser = study_actions.add_parser(StudyAction.SUMMARY, help="print one row per study drawing", description="Print one row per study drawing without writing anything.")  # noqa: E501
+    for action_parser in (export_parser, summary_parser):
+        action_parser.add_argument("--runs-dir", type=Path, default=unset, help="folder the study saved into. Defaults to runs")  # noqa: E501
+        action_parser.add_argument("--match", default="*", help='glob on experiment names, ignoring case, such as "p3_*". Defaults to every experiment')  # noqa: E501
+        action_parser.add_argument("--config", type=Path, help=CONFIG_HELP)
+    export_parser.add_argument("--output", type=Path, help="new or empty folder for the export. Defaults to export-<UTC time> in the configured export folder")  # noqa: E501
 
     # Group research tools separately while retaining their leaf command for dispatch and settings.
     dev_parser = commands.add_parser("dev", help="development and research tools")
@@ -264,30 +288,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     benchmark_parser.add_argument("--precision", type=TorchPrecision, choices=list(TorchPrecision), default=unset, help="precision of a real backend. Defaults to float16 on a GPU and float32 on CPU")  # noqa: E501
     benchmark_parser.add_argument("--runs-dir", type=Path, default=unset, help="folder for run outputs. Defaults to runs")  # noqa: E501
     benchmark_parser.add_argument("--config", type=Path, help=CONFIG_HELP)
-
-    # Serve the local browser interface.
-    ui_parser = commands.add_parser(Command.START, help="open the local browser interface", description="Run sessions from a local browser page.", formatter_class=formatter)  # noqa: E501
-    ui_parser.add_argument("--candidates", type=make_int_parser(1), default=unset, help="default number of candidates per round. Defaults to 1")  # noqa: E501
-    ui_parser.add_argument("--seed", type=make_int_parser(0), default=unset, help="default base seed for reproducible candidates. Defaults to random")  # noqa: E501
-    ui_parser.add_argument("--runs-dir", type=Path, default=unset, help="folder for run outputs. Defaults to runs")  # noqa: E501
-    ui_parser.add_argument("--capture-interval", type=parse_positive_seconds, default=unset, help="seconds between webcam frames the page keeps, so Generate uses a fresh one. Defaults to 0.5")  # noqa: E501
-    ui_parser.add_argument("--backend", choices=list(GENERATORS), default=unset, help="generation backend to use. Defaults to fake")  # noqa: E501
-    ui_parser.add_argument("--mode", type=GenerationMode, choices=list(GenerationMode), default=unset, help="mode of a real backend. Defaults to fast on CPU and quality on a GPU")  # noqa: E501
-    ui_parser.add_argument("--precision", type=TorchPrecision, choices=list(TorchPrecision), default=unset, help="precision of a real backend. Defaults to float16 on a GPU and float32 on CPU")  # noqa: E501
-    ui_parser.add_argument("--stroke-suggester", choices=list(STROKE_SUGGESTERS), default=unset, help="next-stroke suggester behind Suggest next strokes. Defaults to fake")  # noqa: E501
-    ui_parser.add_argument("--prompt-suggester", choices=list(PROMPT_SUGGESTERS), default=unset, help="prompt suggester behind Suggest a prompt. Defaults to templates")  # noqa: E501
-    ui_parser.add_argument("--config", type=Path, help=CONFIG_HELP)
-
-    # Export the study's final drawings under random codes, or summarize its drawings.
-    study_parser = commands.add_parser(Command.STUDY, help="export or summarize the study drawings", description="Export the final study drawings for blinded rating, or summarize them.")  # noqa: E501
-    study_actions = study_parser.add_subparsers(dest="study_action", required=True)
-    export_parser = study_actions.add_parser(StudyAction.EXPORT, help="write each final drawing under a random code", description="Write each study drawing's final canvas under a random code, with a key that stays on this machine.")  # noqa: E501
-    summary_parser = study_actions.add_parser(StudyAction.SUMMARY, help="print one row per study drawing", description="Print one row per study drawing without writing anything.")  # noqa: E501
-    for action_parser in (export_parser, summary_parser):
-        action_parser.add_argument("--runs-dir", type=Path, default=unset, help="folder the study saved into. Defaults to runs")  # noqa: E501
-        action_parser.add_argument("--match", default="*", help='glob on experiment names, ignoring case, such as "p3_*". Defaults to every experiment')  # noqa: E501
-        action_parser.add_argument("--config", type=Path, help=CONFIG_HELP)
-    export_parser.add_argument("--output", type=Path, help="new or empty folder for the export. Defaults to export-<UTC time> in the configured export folder")  # noqa: E501
 
     # A bare sketchloop opens the browser page with the settings file's choices.
     if not (sys.argv[1:] if argv is None else argv):
