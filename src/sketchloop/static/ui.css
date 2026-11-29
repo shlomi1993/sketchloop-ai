@@ -107,7 +107,8 @@
 }
 
 /* The rotation dropdown only needs room for three digits. */
-#rotation { flex: 0 0 auto !important; width: 9rem !important; min-width: 0 !important; }
+#rotation { flex: 0 0 auto !important; width: 9rem !important; min-width: 0 !important;
+            align-self: flex-start !important; margin-left: 0 !important; margin-right: auto !important; }
 
 /* The saved starting prompt stays readable while visually distinct from editable guidance. */
 #experimenter .locked-prompt textarea { color: var(--body-text-color-subdued); background: var(--background-fill-secondary); }

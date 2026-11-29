@@ -16,7 +16,7 @@ from typing import Final, TypeAlias
 
 from sketchloop.app import NO_FRAME_MESSAGE, AppController, DrawingView, SuggestionView
 from sketchloop.backends.diffusers import GenerationMode, TorchDevice, TorchPrecision
-from sketchloop.components import GENERATORS, STROKE_SUGGESTERS
+from sketchloop.components import STROKE_SUGGESTERS
 from sketchloop.domain import Rotation, SketchLoopError, SketchSource
 from sketchloop.experiments import StudyCondition
 from sketchloop.generation import ControlSpec
@@ -863,11 +863,8 @@ class SketchPage:
         Render read-only component settings and stand-in warnings for the experimenter.
         """
         controller = self.controller
-        generator = controller.generator
         strokes = controller.stroke_suggester
         groups = [
-            ("Image generation", build_setting_row("Backend", tuple(GENERATORS), identify_component(generator))
-             + build_runtime_rows(generator, generator.capabilities.controls)),
             ("Next strokes", build_setting_row("Suggester", tuple(STROKE_SUGGESTERS), identify_component(strokes))
              + build_runtime_rows(strokes, strokes.controls)),
         ]
@@ -916,14 +913,13 @@ class SketchPage:
                 initial_prompt = gr.Textbox(label="Initial prompt", placeholder=STUDY_PROMPT_PLACEHOLDER, lines=3)
                 guidance_prompt = gr.Textbox(label="Guidance prompt", placeholder="Optional. Guide what to add or change",
                                              lines=3, visible=False, interactive=False)
-                with gr.Row():
-                    start = gr.Button(START_LABEL, interactive=False)
-                    finish = gr.Button(FINISH_LABEL, variant="stop", interactive=False, visible=False)
+                start = gr.Button(START_LABEL, interactive=False)
                 with gr.Column(elem_id="ai-help"):
                     suggest_strokes = gr.Button("Suggest next strokes", variant="primary", visible=False,
                                                 elem_id="suggest-strokes")
                 status = gr.Markdown(WAITING_STATUS, visible=False)
                 experimenter_status = gr.Markdown(NO_EXPERIMENT_STATUS, elem_id="experimenter-status")
+                finish = gr.Button(FINISH_LABEL, variant="stop", interactive=False, visible=False, elem_id="finish-drawing")
                 capture_notice = gr.Markdown(visible=False, elem_id="capture-notice")
                 gr.HTML(self.describe_system(), elem_id="system")
 
