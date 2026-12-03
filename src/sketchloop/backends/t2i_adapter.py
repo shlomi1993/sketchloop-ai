@@ -12,8 +12,6 @@ from sketchloop.backends.diffusers import (BASE_MODEL, LCM_LORA_MODEL, LCM_LORA_
 from sketchloop.domain import ControlValue
 
 
-# The repository has only a pickled .bin, which scripts/download_models.py converts once to safetensors (ADR 0009).
-ADAPTER_WEIGHTS: Final = "diffusion_pytorch_model.safetensors"
 T2I_ADAPTER_MODEL: Final = ModelSource(
     folder="t2iadapter_sketch_sd15v2",
     repo_id="TencentARC/t2iadapter_sketch_sd15v2",

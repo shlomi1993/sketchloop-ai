@@ -1,18 +1,25 @@
 """
-Shared pytest fixtures and test doubles for evaluators, generators, clocks, and guided drawing frames.
+Shared pytest fixtures and test doubles for evaluators, generators, clocks, guided drawing frames, and legacy drawings.
 """
 
 import cv2
+import hashlib
+import json
 import numpy as np
 import pytest
+import threading
 import time
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Final
 
 from sketchloop.backends.fake import FakeGenerator
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_pool import JobKind, PooledCandidate
+from sketchloop.candidates import CandidateRequest, GeneratedCandidate
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import Candidate, GenerationRequest, SketchSource
 from sketchloop.drawing import GuidedDrawing
@@ -20,9 +27,15 @@ from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SESSION_FILE, DrawingEnd, DrawingStudy, FolderStore, PromptSuggestionRecord,
                                     PromptSuggestionStatus, StudyCondition)
 from sketchloop.generation import GenerationOutput
+from sketchloop.preprocessing import extract_canvas_strokes, make_paper_canvas
+from sketchloop.reveal import decode_candidate
 from sketchloop.session import SketchSession
-from sketchloop.stroke_suggesters.fake import FakeStrokeSuggester
 from sketchloop.suggestion import TemplateSuggester
+
+
+# A finished AI study drawing saved by the removed stroke suggester: Initial and Guidance prompts, a prompt suggestion, a
+# shown suggestion whose first part was drawn, and a final prompt edited from the prompt suggestion.
+LEGACY_DRAWING: Final = Path(__file__).parent / "fixtures" / "legacy-drawing.json"
 
 
 class ConstantEvaluator(Evaluator):
@@ -61,6 +74,55 @@ class FirstLoadGenerator(FakeGenerator):
         load_seconds = None if self.loaded else 5.0
         self.loaded = True
         return replace(output, load_seconds=load_seconds)
+
+
+class GatedCandidateGenerator(FakeCandidateGenerator):
+    """
+    Test-only fake candidate generator that waits inside generate until released, as a real model takes seconds.
+    """
+
+    def __init__(self) -> None:
+        """
+        Set up the start and release events and the closed flag.
+        """
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.closed = False
+
+    def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
+        """
+        Signal that generation started, wait for the release, then generate as the fake does.
+        """
+        self.started.set()
+        self.release.wait(10)
+        return super().generate(request, strokes_payload)
+
+    def close(self) -> None:
+        """
+        Note that the generator was closed.
+        """
+        self.closed = True
+
+
+def read_refusal(call: Callable[[], object], error_type: type[Exception]) -> str:
+    """
+    Call and return the text of the error_type error it raised, or "accepted" when it raised none.
+    """
+    try:
+        call()
+    except error_type as error:
+        return str(error)
+
+    return "accepted"
+
+
+@pytest.fixture(name="read_refusal")
+def provide_refusal_reader() -> Callable[[Callable[[], object], type[Exception]], str]:
+    """
+    Provide a function that names the refusal a call raised, so one test can check many refused cases with clear messages.
+    """
+    return read_refusal
 
 
 def draw_sheet_frame() -> np.ndarray:
@@ -112,6 +174,14 @@ def counting_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     Replace time.perf_counter with a clock that advances 7 s per read, longer than FirstLoadGenerator's 5 s load.
     """
     monkeypatch.setattr(time, "perf_counter", CountingClock(step_seconds=7.0))
+
+
+@pytest.fixture
+def gated_candidate_generator() -> GatedCandidateGenerator:
+    """
+    Provide a fake candidate generator that waits in generate until the test sets its release event.
+    """
+    return GatedCandidateGenerator()
 
 
 @pytest.fixture
@@ -183,6 +253,101 @@ def provide_part_drawer() -> Callable[[np.ndarray, bytes], np.ndarray]:
     return draw_part_on_sheet
 
 
+def build_fake_pool(captured: CapturedSketch, seeds: Sequence[int]) -> list[PooledCandidate]:
+    """
+    Generate a fake candidate from the capture's strokes for each seed, oldest first, as the runner pools them.
+    """
+    strokes = extract_canvas_strokes(make_paper_canvas(captured.payload, 0, 512, 360).payload)
+    results = [FakeCandidateGenerator().generate(CandidateRequest(strokes=strokes.image, prompt="a car", seed=seed),
+                                                 strokes.payload) for seed in seeds]
+    return [PooledCandidate(id=f"seed-{result.seed}", job=JobKind.BATCH, prompt_version=1, prompt="a car", seed=result.seed,
+                            source_seconds=0.0, after_capture=None, generated_seconds=0.1, result=result,
+                            candidate_gray=decode_candidate(result), fit=None) for result in results]
+
+
+@pytest.fixture(name="make_pool")
+def provide_pool_maker() -> Callable[[CapturedSketch, Sequence[int]], list[PooledCandidate]]:
+    """
+    Provide a function that pools one fake candidate per seed from a capture's strokes on the 512x360 canvas.
+    """
+    return build_fake_pool
+
+
+def encode_placeholder(image: Mapping[str, object]) -> bytes:
+    """
+    Encode a white image of the recorded size, mode, and format.
+    """
+    # A white image of the recorded size, mode, and format, since loading checks only that the bytes match the checksum.
+    channels = {"L": (), "RGB": (3,), "RGBA": (4,)}[image["mode"]]
+    pixels = np.full((image["height"], image["width"], *channels), 255, dtype=np.uint8)
+    return cv2.imencode(".jpg" if image["media_type"] == "image/jpeg" else ".png", pixels)[1].tobytes()
+
+
+def write_placeholder_images(data: object, folder: Path) -> None:
+    """
+    Write a placeholder for every image reference in the record and point its checksum at those bytes.
+    """
+    # Write a placeholder for every image reference in the record, and point its checksum at those bytes.
+    if isinstance(data, list):
+        for item in data:
+            write_placeholder_images(item, folder)
+    elif isinstance(data, dict):
+        if "sha256" in data and "media_type" in data:
+            payload = encode_placeholder(data)
+            (folder / data["path"]).parent.mkdir(parents=True, exist_ok=True)
+            (folder / data["path"]).write_bytes(payload)
+            data["sha256"] = hashlib.sha256(payload).hexdigest()
+        for value in data.values():
+            write_placeholder_images(value, folder)
+
+
+def reopen_legacy_drawing(data: dict[str, object]) -> None:
+    """
+    Undo the legacy drawing's finish, dropping its final capture and reopening the windows the finish ended.
+    """
+    # Undo the finish: drop the final capture, the end, and the final prompt, and reopen the windows the finish ended.
+    data["captures"] = [capture for capture in data["captures"] if capture["number"] != data["final_capture"]]
+    data.update(ended_at=None, end=None, final_capture=None, final_prompt=None, final_prompt_origin=None)
+    for suggestion in data["suggestions"]:
+        if suggestion["window"] is not None and suggestion["window"]["end"] == "finished":
+            suggestion.update(window=None, decision=None)
+
+
+def write_legacy_drawing(session_folder: Path, number: int = 1, *, finished: bool = True) -> dict[str, object]:
+    """
+    Write the legacy drawing, finished or open, into a saved session's folder with placeholder images, and return its JSON.
+    """
+    data = json.loads(LEGACY_DRAWING.read_text(encoding="utf-8"))
+    data["drawing"] = number
+    if not finished:
+        reopen_legacy_drawing(data)
+
+    # Write the images first, so drawing.json holds their checksums.
+    folder = session_folder / f"drawing-{number}"
+    write_placeholder_images(data, folder)
+    (folder / "drawing.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return data
+
+
+@pytest.fixture(name="write_legacy_drawing")
+def provide_legacy_drawing_writer() -> Callable[..., dict[str, object]]:
+    """
+    Provide a function that writes the legacy drawing with stroke suggestions into a saved session's folder.
+    """
+    return write_legacy_drawing
+
+
+def save_legacy_session(runs_dir: Path, name: str, *, finished: bool = True) -> Path:
+    """
+    Save a named session whose only drawing is the legacy one, finished or open, and return its folder.
+    """
+    # A named session whose only drawing is the legacy one, finished or still open.
+    session = SketchSession(FakeGenerator(), FolderStore(runs_dir), name=name)
+    session.ensure_session_record()
+    write_legacy_drawing(session.folder, finished=finished)
+    return session.folder
+
+
 def build_prompt_suggestion(text: str, suggestion_id: str = "prompt-1", *, number: int = 1) -> PromptSuggestionRecord:
     # A shown template suggestion, pressed two seconds ago and shown one second ago, so a press made now comes after it.
     now = datetime.now(timezone.utc)
@@ -197,30 +362,35 @@ def provide_prompt_suggestion_maker() -> Callable[..., PromptSuggestionRecord]:
     return build_prompt_suggestion
 
 
-def refuse_canvas(*_: object) -> None:
+def refuse_canvas(*_: object, **__: object) -> None:
+    """
+    Stand in for a canvas maker that finds no sheet in the frame.
+    """
     # Stand in for a final frame whose sheet cannot be found.
     raise ValueError("no sheet found")
 
 
 def start_study_drawing(runs_dir: Path, name: str | None,
                         condition: StudyCondition | None) -> tuple[SketchSession, GuidedDrawing]:
-    # A named or time-named session holding one open drawing, with the fake suggester only in the AI condition.
+    """
+    Start a named or time-named session holding one open drawing, with fake candidates except without AI.
+    """
+    # A named or time-named session holding one open drawing, with fake candidates only in the AI condition.
     session = SketchSession(FakeGenerator(), FolderStore(runs_dir), name=name)
     study = DrawingStudy(condition=condition) if condition is not None else None
-    suggester = FakeStrokeSuggester() if condition != StudyCondition.NO_AI else None
-    drawing = session.start_drawing(suggester, canvas_width=512, canvas_height=360, save_interval_seconds=2.0, study=study)
+    generator = FakeCandidateGenerator() if condition != StudyCondition.NO_AI else None
+    drawing = session.start_drawing(generator, canvas_width=512, canvas_height=360, save_interval_seconds=2.0, study=study)
     return session, drawing
 
 
 def build_study_runs(runs_dir: Path, capture: CapturedSketch) -> Path:
-    # Two exportable drawings, with and without AI, whose AI one used a prompt suggestion, then one per missing reason.
-    _, with_ai = start_study_drawing(runs_dir, "p1_car", StudyCondition.AI)
-    shown = with_ai.record_prompt_suggestion(build_prompt_suggestion("a car, studio render", "p-1"))
-    with_ai.suggest(capture, source=SketchSource.UPLOAD, rotation=0, prompt="a car, studio render", prompt_suggestion_id=shown.id)
-    with_ai.finish(capture, source=SketchSource.UPLOAD, prompt="a red car", prompt_suggestion_id=shown.id)
+    """
+    Build a runs folder with exportable study drawings and one session or folder per reason a drawing is skipped.
+    """
+    # Two exportable drawings, the legacy one with AI and one without, then one per missing reason, p3 legacy and open.
+    save_legacy_session(runs_dir, "p1_car")
     start_study_drawing(runs_dir, "p2_car", StudyCondition.NO_AI)[1].finish(capture, source=SketchSource.UPLOAD, prompt="")
-    start_study_drawing(runs_dir, "p3_car", StudyCondition.AI)[1].suggest(capture, source=SketchSource.UPLOAD, rotation=0,
-                                                                          prompt="a car")
+    save_legacy_session(runs_dir, "p3_car", finished=False)
     start_study_drawing(runs_dir, "p4_car", StudyCondition.NO_AI)[1].finish(None, prompt="a car")
     start_study_drawing(runs_dir, "p5_old", None)[1].finish(capture, source=SketchSource.UPLOAD, prompt="a car")
     start_study_drawing(runs_dir, "p6_car", StudyCondition.NO_AI)[1].finish(None, end=DrawingEnd.NEW_SESSION)

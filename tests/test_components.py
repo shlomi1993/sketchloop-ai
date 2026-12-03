@@ -9,16 +9,17 @@ from pathlib import Path
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
+from sketchloop.candidate_generators.controlnet import ControlNetCandidateGenerator
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_pool import PoolPolicy
 from sketchloop.components import (EVALUATOR_MODELS, PROMPT_SUGGESTERS, RERUNNABLE_BACKENDS, check_component_names,
-                                   find_recorded_evaluator, make_evaluator, make_generator, make_preprocessor,
-                                   make_prompt_suggester, make_stroke_suggester)
+                                   find_recorded_evaluator, make_candidate_generator, make_evaluator, make_generator,
+                                   make_pool_policy, make_preprocessor, make_prompt_suggester, make_reveal_params)
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvaluator
 from sketchloop.preprocessing import MinimalPreprocessor
-from sketchloop.settings import (ControlNetSuggesterSettings, DiffusersSettings, EvaluatorSettings, GeneratorSettings,
-                                 ModelsSettings, PreprocessingSettings, PromptSuggesterSettings, Settings, SettingsError,
-                                 StrokeSuggesterSettings)
-from sketchloop.stroke_suggesters.controlnet import ControlNetStrokeSuggester
-from sketchloop.stroke_suggestion import StrokeSuggestionError
+from sketchloop.reveal import RevealParams
+from sketchloop.settings import (CandidateSettings, DiffusersSettings, EvaluatorSettings, GeneratorSettings, ModelsSettings,
+                                 PreprocessingSettings, PromptSuggesterSettings, Settings, SettingsError)
 from sketchloop.suggestion import FLORENCE_MODEL, FlorenceSuggester, SuggestionError, TemplateSuggester
 
 
@@ -53,6 +54,19 @@ def test_registries_build_components_without_loading(tmp_path: Path) -> None:
     assert adapter_name != DiffusersSketchGenerator.ADAPTER_NAME, "The two real backends need distinct adapter names"
     assert RERUNNABLE_BACKENDS[adapter_name] == "t2i-adapter", "Rerun must map the adapter name to t2i-adapter"
 
+    # The default [candidates] table builds the fake generator, the pool policy's defaults, and the reveal's cost limit.
+    candidates = CandidateSettings(pool_size=8, max_alignment_cost_pixels=3.5)
+    assert isinstance(make_candidate_generator(Settings()), FakeCandidateGenerator), "The default generator is the fake"
+    assert make_pool_policy(CandidateSettings()) == PoolPolicy(), "Default settings must give the default pool policy"
+    assert make_reveal_params(CandidateSettings()) == RevealParams(), "Default settings must give the default reveal"
+    built = (make_pool_policy(candidates).pool_size, make_reveal_params(candidates).max_alignment_cost_pixels)
+    assert built == (8, 3.5), f"Expected the file's pool size and cost limit, got {built}"
+
+    # The controlnet name builds the in-process generator from the models folder, warmed up in both canvas orientations.
+    controlnet = make_candidate_generator(Settings(models=models, candidates=CandidateSettings(generator="controlnet")))
+    built = (type(controlnet), controlnet._models_dir, controlnet._warm_up_sizes)
+    assert built == (ControlNetCandidateGenerator, tmp_path, ((512, 360), (360, 512))), f"Unexpected controlnet generator {built}"
+
 
 @pytest.mark.parametrize(("evaluator", "score_details", "expected"), [
     ("ClipEvaluator", {"model": CLIP_B32_MODEL.repo_id, "revision": "older"}, "clip-b32"),
@@ -68,12 +82,13 @@ def test_find_recorded_evaluator(evaluator: str | None, score_details: dict[str,
 
 @pytest.mark.parametrize(("settings", "message"), [
     (Settings(evaluator=EvaluatorSettings(name="clip")), 'evaluator.name must be one of none, clip-b32, or clip-l14, got "clip"'),
-    (Settings(stroke_suggester=StrokeSuggesterSettings(controlnet=ControlNetSuggesterSettings(precision="fp16"))),
-     'stroke_suggester.controlnet.precision must be one of float16 or float32, got "fp16"'),
-], ids=["unknown-evaluator", "unknown-precision"])
+    (Settings(generator=GeneratorSettings(diffusers=DiffusersSettings(precision="fp16"))),
+     'generator.diffusers.precision must be one of float16 or float32, got "fp16"'),
+    (Settings(candidates=CandidateSettings(generator="sdxl")), 'candidates.generator must be one of fake'),
+], ids=["unknown-evaluator", "unknown-precision", "unknown-candidate-generator"])
 def test_unknown_component_settings_refused(settings: Settings, message: str) -> None:
     """
-    An unknown component name or suggester precision is refused with the key and every choice.
+    An unknown component name or precision is refused with the key and every choice.
     """
     with pytest.raises(SettingsError, match=re.escape(message)):
         check_component_names(settings, "sketchloop.toml")
@@ -81,23 +96,17 @@ def test_unknown_component_settings_refused(settings: Settings, message: str) ->
 
 def test_suggester_registries_read_the_models_folder(tmp_path: Path) -> None:
     """
-    The ControlNet and Florence-2 suggesters are built in the configured precision and look for weights in the models folder.
+    The templates are the default prompt suggester, and Florence-2 looks for its weights in the models folder.
     """
     models = ModelsSettings(dir=tmp_path)
-    options = StrokeSuggesterSettings(name="controlnet", controlnet=ControlNetSuggesterSettings(precision="float32"))
-    stroke_suggester = make_stroke_suggester(Settings(models=models, stroke_suggester=options))
     default = make_prompt_suggester(Settings())
     florence = make_prompt_suggester(Settings(models=models, prompt_suggester=PromptSuggesterSettings(name="florence")))
 
-    # The stroke suggester runs in the configured precision, the templates are the default, and florence is registered.
-    assert isinstance(stroke_suggester, ControlNetStrokeSuggester), f"Got {type(stroke_suggester).__name__}"
-    assert stroke_suggester.precision == "float32", f"Expected float32, got {stroke_suggester.precision}"
+    # The templates are the default, and florence is registered.
     assert isinstance(default, TemplateSuggester), f"Expected the templates by default, got {type(default).__name__}"
     assert isinstance(florence, FlorenceSuggester), f"Expected Florence-2, got {type(florence).__name__}"
     assert set(PROMPT_SUGGESTERS) == {"templates", "florence"}, f"Unexpected prompt suggesters {sorted(PROMPT_SUGGESTERS)}"
 
-    # Both look for their weights in the configured models folder, which is empty here.
-    with pytest.raises(StrokeSuggestionError, match=re.escape(f"{tmp_path.as_posix()}/stable-diffusion-v1-5 is missing")):
-        stroke_suggester.load(512, 360)
+    # Florence-2 looks for its weights in the configured models folder, which is empty here.
     with pytest.raises(SuggestionError, match=re.escape(f"{(tmp_path / FLORENCE_MODEL.folder).as_posix()} is missing")):
         florence.warm_up()

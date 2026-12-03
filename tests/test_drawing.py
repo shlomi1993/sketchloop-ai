@@ -1,29 +1,28 @@
 """
-Tests of guided drawings: captures, suggestions with their overlay, failures, finishing, and the composed preview.
+Tests of guided drawings: captures, Prompt versions, reveals with their overlay, failures, finishing, and legacy records.
 """
 
 import cv2
 import json
 import numpy as np
 import pytest
-import threading
+import time
 
-from collections.abc import Callable, Mapping
-from dataclasses import replace
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Final
 
-from sketchloop.capture import CapturedSketch, InvalidSketchError, encode_frame
-from sketchloop.domain import ColorMode, InvalidRecordError, SketchLoopError, SketchSource, Unavailable
-from sketchloop.drawing import INTERVAL_JPEG_QUALITY, NO_STROKES_MESSAGE, GuidedDrawing
-from sketchloop.experiments import (FINAL_PROMPT_NOT_RECORDED, ORIGIN_NOT_RECORDED, OUTSIDE_DRAWING_REASON, CaptureTrigger,
-                                    DrawingEnd, DrawingRecord, DrawingStudy, MemoryStore, PromptOrigin, PromptOriginKind,
-                                    PromptSuggestionRecord, StoreError, StudyCondition, SuggestionStage, SuggestionStatus,
-                                    WindowEnd, decide_suggestion, drawing_from_dict, drawing_to_dict)
-from sketchloop.follow import NO_USABLE_CAPTURE_REASON, PROVISIONAL_RULE, FollowResult, FollowRule
-from sketchloop.preprocessing import make_paper_canvas
-from sketchloop.stroke_suggesters.fake import FakeStrokeSuggester, encode_png
-from sketchloop.stroke_suggestion import (LINE_DRAWING_FILE, PART_COLORS, StrokeSuggester, StrokeSuggestionError,
-                                          StrokeSuggestionOutput, StrokeSuggestionRequest)
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_pool import PooledCandidate
+from sketchloop.capture import CapturedSketch, encode_frame
+from sketchloop.domain import InvalidRecordError, SketchLoopError, SketchSource, Unavailable
+from sketchloop.drawing import GuidedDrawing
+from sketchloop.experiments import (FINAL_PROMPT_NOT_RECORDED, ORIGIN_NOT_RECORDED, CaptureTrigger, DrawingEnd, DrawingRecord,
+                                    DrawingStudy, LassoStatus, MemoryStore, PromptOrigin, PromptOriginKind,
+                                    PromptSuggestionRecord, RevealRecord, RevealRequest, StoreError, StudyCondition, WindowEnd,
+                                    decide_suggestion, drawing_from_dict, drawing_to_dict)
+from sketchloop.follow import PROVISIONAL_RULE, FollowResult, FollowRule
+from sketchloop.preprocessing import decode_grayscale, make_paper_canvas
 
 
 SESSION_ID: Final = "session"
@@ -31,64 +30,11 @@ CANVAS_SIZE: Final = (512, 360)
 PartDrawer = Callable[[np.ndarray, bytes], np.ndarray]  # Draws a part's mask on a sheet frame
 SUGGESTED_PROMPT: Final = "the sketched object, product design render, studio lighting, white background"
 PromptMaker = Callable[..., PromptSuggestionRecord]  # Builds a shown prompt suggestion from its text and ID
-
-
-class MissingWeightsSuggester(FakeStrokeSuggester):
-    """
-    Test-only fake suggester whose model cannot load, as when the weights were never downloaded.
-    """
-
-    def load(self, width: int, height: int) -> None:
-        """
-        Raise the error a real suggester raises for a missing model folder.
-        """
-        raise StrokeSuggestionError("Model folder models/x is missing. Run python scripts/download_models.py and retry.")
-
-
-class EmptySuggester(FakeStrokeSuggester):
-    """
-    Test-only fake suggester that finds nothing new to suggest, as for a nearly finished drawing.
-    """
-
-    def suggest(self, request: StrokeSuggestionRequest, canvas_payload: bytes) -> StrokeSuggestionOutput:
-        """
-        Return the fake's suggestion with its parts removed, keeping only the line drawing.
-        """
-        output = super().suggest(request, canvas_payload)
-        suggestion = replace(output.suggestion, parts=())
-        return StrokeSuggestionOutput(suggestion=suggestion, payloads={LINE_DRAWING_FILE: output.payloads[LINE_DRAWING_FILE]})
-
-
-class SmallMaskSuggester(FakeStrokeSuggester):
-    """
-    Test-only fake suggester that draws its parts on a 64x64 canvas instead of the requested one.
-    """
-
-    def suggest(self, request: StrokeSuggestionRequest, canvas_payload: bytes) -> StrokeSuggestionOutput:
-        """
-        Suggest for a blank 64x64 canvas, ignoring the requested canvas.
-        """
-        small_ref, small_payload = encode_png(np.full((64, 64), 255, dtype=np.uint8), "strokes.png")
-        return super().suggest(replace(request, canvas=small_ref), small_payload)
-
-
-class BlockingSuggester(FakeStrokeSuggester):
-    """
-    Test-only fake suggester that waits inside suggest until released, as a model run takes several seconds.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.started = threading.Event()
-        self.release = threading.Event()
-
-    def suggest(self, request: StrokeSuggestionRequest, canvas_payload: bytes) -> StrokeSuggestionOutput:
-        """
-        Signal that the suggestion started, wait for the release, then suggest as the fake does.
-        """
-        self.started.set()
-        self.release.wait(10)
-        return super().suggest(request, canvas_payload)
+LegacyWriter = Callable[..., dict[str, object]]  # Writes the legacy drawing with stroke suggestions into a session folder
+PoolMaker = Callable[[CapturedSketch, Sequence[int]], list[PooledCandidate]]  # Pools one fake candidate per seed
+LOWER_LASSO: Final = ((170, 225), (330, 225), (330, 340), (170, 340))  # Below the sheet's rectangle, where the fake adds a ring
+RIGHT_LASSO: Final = ((330, 120), (460, 120), (460, 210), (330, 210))  # Right of the rectangle, where the fake adds a line
+EMPTY_LASSO: Final = ((10, 10), (120, 10), (120, 80), (10, 80))  # A corner where no fake candidate draws anything
 
 
 class FlakyDrawingStore(MemoryStore):
@@ -111,14 +57,6 @@ class FlakyDrawingStore(MemoryStore):
         super().save_drawing(session_id, record, files)
 
 
-def start_drawing(store: MemoryStore, suggester: StrokeSuggester | None) -> GuidedDrawing:
-    """
-    Start drawing 1 of a test session at the default canvas size.
-    """
-    return GuidedDrawing(store, SESSION_ID, 1, suggester, canvas_width=CANVAS_SIZE[0], canvas_height=CANVAS_SIZE[1],
-                         save_interval_seconds=2.0)
-
-
 def encode_capture(frame: np.ndarray) -> CapturedSketch:
     """
     Encode a frame as the PNG raw sketch the browser controller would capture, with a fixed 0.01 s capture time.
@@ -127,194 +65,21 @@ def encode_capture(frame: np.ndarray) -> CapturedSketch:
     return CapturedSketch(image=image, payload=payload, capture_seconds=0.01)
 
 
-def suggest(drawing: GuidedDrawing, captured: CapturedSketch, prompt: str = "a car") -> None:
+def start_study_drawing(store: MemoryStore, condition: StudyCondition) -> GuidedDrawing:
     """
-    Press suggest with a webcam frame of age 0.2 s at no rotation.
+    Start a study drawing with fake candidates in the AI condition and none without AI.
     """
-    drawing.suggest(captured, source=SketchSource.WEBCAM, rotation=0, prompt=prompt, frame_age_seconds=0.2)
-
-
-def test_guided_drawing_from_start_to_finish(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
-                                             draw_part_on_sheet: PartDrawer) -> None:
-    """
-    A drawing with an interval capture, two suggestions, a drawn part, and a finish records, decides, saves, and reloads.
-    """
-    store = MemoryStore()
-    drawing = start_drawing(store, FakeStrokeSuggester())
-    before = drawing.record_capture(sheet_capture, source=SketchSource.WEBCAM, rotation=0, frame_age_seconds=0.3)
-    first = drawing.suggest(sheet_capture, source=SketchSource.WEBCAM, rotation=0, prompt="", frame_age_seconds=0.2)
-    part_mask = store.drawing_files[(SESSION_ID, 1, first.result.parts[0].mask.path)]
-    with_part = encode_capture(draw_part_on_sheet(sheet_frame, part_mask))
-    after = drawing.record_capture(with_part, source=SketchSource.UPLOAD, rotation=0)
-    suggest(drawing, with_part, prompt="  a red sports car ")
-    second_open = drawing.record.suggestions[1].window is None
-    record = drawing.finish(with_part, source=SketchSource.UPLOAD)
-    text = json.dumps(drawing_to_dict(record), allow_nan=False)
-
-    # Interval frames are JPEG and press and finish frames lossless PNG, numbered in order, with the quality recorded.
-    media = [(capture.trigger, capture.raw.media_type) for capture in record.captures]
-    expected_media = [(CaptureTrigger.INTERVAL, "image/jpeg"), (CaptureTrigger.SUGGESTION, "image/png"),
-                      (CaptureTrigger.INTERVAL, "image/jpeg"), (CaptureTrigger.SUGGESTION, "image/png"),
-                      (CaptureTrigger.FINISH, "image/png")]
-    assert media == expected_media, f"Unexpected capture triggers and formats {media}"
-    jpeg = store.drawing_files[(SESSION_ID, 1, "captures/capture-0001-raw.jpg")]
-    assert jpeg.startswith(b"\xff\xd8\xff"), "The interval frame must be saved as JPEG bytes"
-    assert record.interval_jpeg_quality == INTERVAL_JPEG_QUALITY == 90, f"Unexpected quality {record.interval_jpeg_quality}"
-
-    # Each suggestion's baseline is its press, the final capture was taken at finish, and prompts are kept exactly as typed.
-    baselines = [suggestion.baseline_capture for suggestion in record.suggestions]
-    assert baselines == [2, 4] and record.final_capture == 5, f"Expected baselines 2, 4 and final 5, got {baselines}"
-    assert record.end == DrawingEnd.FINISHED and record.ended_at is not None, f"Expected a finished drawing, got {record.end}"
-    prompts = [suggestion.request.prompt for suggestion in record.suggestions]
-    assert prompts == ["", "  a red sports car "], f"Prompts must be kept exactly as typed, got {prompts}"
-
-    # The overlay has the canvas size in RGBA with one color per part.
-    overlay = first.overlay
-    assert (overlay.width, overlay.height, overlay.mode) == (*CANVAS_SIZE, ColorMode.RGBA), f"Bad overlay {overlay}"
-    assert first.part_colors == PART_COLORS[:2] and first.status == SuggestionStatus.SHOWN, f"Bad suggestion {first}"
-
-    # Every file the record names was saved in the place the design gives, filled masks included.
-    paths = {path for (session, number, path) in store.drawing_files if (session, number) == (SESSION_ID, 1)}
-    expected = {"captures/capture-0002-raw.png", "captures/capture-0002.png", "suggestions/suggestion-1/strokes.png",
-                "suggestions/suggestion-1/line-drawing.png", "suggestions/suggestion-1/part-1.png",
-                "suggestions/suggestion-1/overlay.png", "captures/capture-0005-raw.png", "captures/capture-0001-filled.png"}
-    assert expected <= paths, f"Missing drawing files {sorted(expected - paths)}"
-    assert all((SESSION_ID, 1, capture.filled.path) in store.drawing_files for capture in record.captures), "Bad filled masks"
-
-    # Only captures after a press are aligned to it, and every suggested part is scored at the four tolerances.
-    assert before.follow is None and record.captures[1].follow is None, "Captures up to a suggestion's press have no alignment"
-    follow = after.follow
-    assert follow.suggestion == 1 and follow.alignment.converged, f"Expected an alignment to suggestion 1, got {follow}"
-    assert [part.part for part in follow.parts] == [0, 1], f"Expected both parts scored, got {follow.parts}"
-    assert set(follow.parts[0].coverage) == {4, 8, 16, 24}, f"Unexpected tolerances {follow.parts[0].coverage}"
-    assert {"capture", "canvas", "scoring", "saving"} <= set(after.timings_seconds), f"Bad timings {after.timings_seconds}"
-
-    # Suggestion 2's press ended window 1, where the drawn part was followed and the other not.
-    ended = record.suggestions[0]
-    assert (ended.window.end, ended.window.last_capture) == (WindowEnd.NEXT_SUGGESTION, 4), f"Unexpected window {ended.window}"
-    parts = [(part.result, part.deciding_capture) for part in ended.decision.parts]
-    assert parts == [(FollowResult.FOLLOWED, 4), (FollowResult.NOT_FOLLOWED, 4)], f"Unexpected part decisions {parts}"
-    assert ended.decision.result == FollowResult.FOLLOWED and ended.decision.rule == PROVISIONAL_RULE, f"Got {ended.decision}"
-
-    # Suggestion 2 stayed open until finish, which ended it where nothing new was drawn.
-    last = record.suggestions[1]
-    assert second_open and (last.window.end, last.window.last_capture) == (WindowEnd.FINISHED, 5), f"Bad window {last.window}"
-    assert last.decision.result == FollowResult.UNDETERMINED, f"Nothing new was drawn, got {last.decision}"
-
-    # The finished record was saved and round-trips through JSON with plain numbers, naming its method and rule once.
-    loaded = drawing_from_dict(json.loads(text))
-    assert store.drawings[(SESSION_ID, 1)] == record and loaded == record, "drawing.json must hold and reload the record"
-    assert (record.follow_detector.name, record.rule) == ("aligned-strokes", PROVISIONAL_RULE), f"Bad method {record}"
-    paper_share = drawing_to_dict(record)["captures"][0]["preprocessing"][2]["params"]["paper_share"]
-    assert type(paper_share) is float, f"Canvas steps must hold plain floats, got {type(paper_share)}"
-
-    # The stored scores recompute the recorded decision, and a rule needing far more new strokes leaves it undetermined.
-    suggestion = loaded.suggestions[0]
-    assert decide_suggestion(loaded, suggestion, loaded.rule) == suggestion.decision, "The recorded decision must recompute"
-    stricter = decide_suggestion(loaded, suggestion, FollowRule(min_new_stroke_pixels=100_000))
-    assert stricter.result == FollowResult.UNDETERMINED, f"A stricter rule must change the result, got {stricter}"
-
-    # A finished drawing refuses further presses.
-    with pytest.raises(SketchLoopError, match="is finished"):
-        suggest(drawing, sheet_capture)
-
-
-def test_drawing_refuses_blank_canvas_but_keeps_capture(blank_capture: CapturedSketch) -> None:
-    """
-    A canvas with no strokes is refused before the model runs, keeping its capture but recording no suggestion.
-    """
-    store = MemoryStore()
-    drawing = start_drawing(store, FakeStrokeSuggester())
-    with pytest.raises(InvalidSketchError, match=NO_STROKES_MESSAGE):
-        suggest(drawing, blank_capture)
-
-    # The capture is saved and no suggestion exists.
-    saved = store.drawings[(SESSION_ID, 1)]
-    assert len(saved.captures) == 1 and saved.suggestions == (), f"Expected one capture and no suggestion, got {saved}"
-    assert (SESSION_ID, 1, "captures/capture-0001-raw.png") in store.drawing_files, "The refused press's frame must be saved"
-
-
-@pytest.mark.parametrize(("suggester", "stage", "message"), [
-    (MissingWeightsSuggester(), SuggestionStage.MODEL_LOAD, "Run python scripts/download_models.py"),
-    (SmallMaskSuggester(), SuggestionStage.GENERATION, "not the 512x360 canvas"),
-], ids=["model-load", "wrong-mask-size"])
-def test_failed_suggestion_keeps_the_previous_one_open(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
-                                                       suggester: StrokeSuggester, stage: SuggestionStage, message: str) -> None:
-    """
-    A failing second press records its stage, re-raises, and leaves the first suggestion's overlay and window open.
-    """
-    store = MemoryStore()
-    drawing = start_drawing(store, FakeStrokeSuggester())
-    suggest(drawing, sheet_capture)
-    drawing.suggester = suggester
-    with pytest.raises(StrokeSuggestionError, match=message):
-        suggest(drawing, sheet_capture)
-    saved = store.drawings[(SESSION_ID, 1)]
-    failed = saved.suggestions[1]
-
-    # The failure is saved with its stage, request, and baseline capture, and without a result, and its input is saved.
-    assert failed.status == SuggestionStatus.FAILED and failed.failure.stage == stage, f"Unexpected failure {failed.failure}"
-    assert (SESSION_ID, 1, failed.request.canvas.path) in store.drawing_files, "The failed press's strokes must be saved"
-    assert failed.result is None and failed.baseline_capture == 2 and failed.shown_at is None, f"Unexpected {failed}"
-
-    # The first suggestion stays open and undecided, and the preview still shows its overlay.
-    _, payload = cv2.imencode(".png", sheet_frame)
-    canvas = make_paper_canvas(payload.tobytes(), 0, *CANVAS_SIZE)
-    plain = cv2.imdecode(np.frombuffer(canvas.payload, np.uint8), cv2.IMREAD_COLOR)
-    preview = cv2.imdecode(np.frombuffer(drawing.compose_preview(canvas), np.uint8), cv2.IMREAD_COLOR)
-    assert drawing.open_suggestion.number == 1, f"Suggestion 1 must stay open, got {drawing.open_suggestion}"
-    assert saved.suggestions[0].window is None and saved.suggestions[0].decision is None, "A failed press must not end it"
-    assert not np.array_equal(preview, plain), "The preview must still show suggestion 1's overlay"
-
-    # Ending the drawing for a new session ends suggestion 1, whose window holds the failed press's capture.
-    record = drawing.finish(None, end=DrawingEnd.NEW_SESSION)
-    window = record.suggestions[0].window
-    assert (window.end, window.last_capture) == (WindowEnd.NEW_SESSION, 2), f"Unexpected window {window}"
-    assert record.suggestions[1].window is None, "A failed suggestion has no window"
-
-
-def test_drawing_shows_zero_part_suggestion(sheet_capture: CapturedSketch) -> None:
-    """
-    A suggestion with no parts is shown and recorded with an empty overlay and no colors.
-    """
-    drawing = start_drawing(MemoryStore(), EmptySuggester())
-    suggest(drawing, sheet_capture)
-    suggestion = drawing.record.suggestions[0]
-
-    # The attempt is a shown suggestion with no parts and a transparent overlay.
-    assert suggestion.status == SuggestionStatus.SHOWN and suggestion.result.parts == (), f"Expected no parts, got {suggestion}"
-    assert suggestion.part_colors == () and suggestion.overlay is not None, f"Expected an overlay and no colors, got {suggestion}"
-
-
-def test_drawing_ended_before_any_later_capture(sheet_frame: np.ndarray, sheet_capture: CapturedSketch) -> None:
-    """
-    A preview before any suggestion is the canvas alone, and a window ended before any later capture is undetermined.
-    """
-    drawing = start_drawing(MemoryStore(), FakeStrokeSuggester())
-    _, payload = cv2.imencode(".png", sheet_frame)
-    canvas = make_paper_canvas(payload.tobytes(), 0, *CANVAS_SIZE)
-    preview = cv2.imdecode(np.frombuffer(drawing.compose_preview(canvas), np.uint8), cv2.IMREAD_COLOR)
-    plain = cv2.imdecode(np.frombuffer(canvas.payload, np.uint8), cv2.IMREAD_COLOR)
-    suggest(drawing, sheet_capture)
-    record = drawing.finish(None, end=DrawingEnd.NEW_SESSION)
-    suggestion = record.suggestions[0]
-
-    # The preview equals the canvas, and the drawing ended for a new session without a final capture.
-    assert np.array_equal(preview, plain), "Without a suggestion the preview must be the canvas"
-    assert (record.end, record.final_capture) == (DrawingEnd.NEW_SESSION, None), f"Unexpected end {record}"
-
-    # The window has no last capture, and each part has no usable capture.
-    assert suggestion.window.last_capture is None, f"Expected an empty window, got {suggestion.window}"
-    reasons = {(part.result, part.reason) for part in suggestion.decision.parts}
-    assert reasons == {(FollowResult.UNDETERMINED, NO_USABLE_CAPTURE_REASON)}, f"Unexpected part decisions {reasons}"
+    generator = FakeCandidateGenerator() if condition == StudyCondition.AI else None
+    return GuidedDrawing(store, SESSION_ID, 1, generator, canvas_width=CANVAS_SIZE[0], canvas_height=CANVAS_SIZE[1],
+                         save_interval_seconds=2.0, study=DrawingStudy(condition=condition))
 
 
 def test_drawing_survives_failed_saves(sheet_capture: CapturedSketch, make_prompt_suggestion: PromptMaker) -> None:
     """
-    Failed saves of a capture, a suggestion, a prompt suggestion, and the finish raise, lose nothing, and can be retried.
+    Failed saves of a capture, a prompt suggestion, and the finish raise, lose nothing, and can be retried.
     """
     store = FlakyDrawingStore()
-    drawing = start_drawing(store, FakeStrokeSuggester())
+    drawing = start_study_drawing(store, StudyCondition.AI)
 
     # A failed interval capture save keeps the capture, and the next save writes its files.
     store.failures_left = 1
@@ -325,17 +90,6 @@ def test_drawing_survives_failed_saves(sheet_capture: CapturedSketch, make_promp
     assert len(store.drawings[(SESSION_ID, 1)].captures) == 2, "Both interval captures must be saved"
     assert "captures/capture-0001-raw.jpg" in files, f"The first capture's frame must be saved on the retry, got {files}"
 
-    # A failed suggestion save records the press as failed at saving, keeping its capture and input but not its output.
-    store.failures_left = 1
-    with pytest.raises(StoreError, match="No space left"):
-        suggest(drawing, sheet_capture)
-    saved = store.drawings[(SESSION_ID, 1)]
-    files = {path for (_, _, path) in store.drawing_files}
-    assert saved.suggestions[0].failure.stage == SuggestionStage.SAVING, f"Unexpected record {saved.suggestions[0]}"
-    assert "captures/capture-0003-raw.png" in files, f"The press's frame must be saved on the next save, got {files}"
-    suggestion_files = {path for path in files if path.startswith("suggestions/")}
-    assert suggestion_files == {"suggestions/suggestion-1/strokes.png"}, f"A failed suggestion keeps only its input, got {files}"
-
     # A failed prompt suggestion save leaves no entry the page never showed, in memory or in the store.
     store.failures_left = 1
     with pytest.raises(StoreError, match="No space left"):
@@ -343,54 +97,31 @@ def test_drawing_survives_failed_saves(sheet_capture: CapturedSketch, make_promp
     assert drawing.record.prompt_suggestions == (), f"The entry must be removed, got {drawing.record.prompt_suggestions}"
     assert store.drawings[(SESSION_ID, 1)].prompt_suggestions == (), "The store must not hold the unsaved entry"
 
-    # A failed guidance save keeps the last saved text, and a retry persists the edit.
-    store.failures_left = 1
-    with pytest.raises(StoreError, match="No space left"):
-        drawing.save_guidance_prompt("add wheels")
-    assert drawing.record.guidance_prompt == "", "A failed save must roll back the guidance edit"
-    drawing.save_guidance_prompt("add wheels")
-    assert store.drawings[(SESSION_ID, 1)].guidance_prompt == "add wheels", "A retry must persist guidance"
-
-    # A failed finish leaves the drawing and its last window open, so finishing again ends and decides it.
-    suggest(drawing, sheet_capture)
+    # A failed finish leaves the drawing open, so finishing again ends it.
     store.failures_left = 1
     with pytest.raises(StoreError, match="No space left"):
         drawing.finish(None)
-    assert drawing.is_open and drawing.record.suggestions[1].window is None, "A failed finish must reopen the window"
+    assert drawing.is_open, "A failed finish must leave the drawing open"
     record = drawing.finish(None)
-    assert record.suggestions[1].window.end == WindowEnd.FINISHED, f"Unexpected window {record.suggestions[1].window}"
+    assert record.end == DrawingEnd.FINISHED and store.drawings[(SESSION_ID, 1)] == record, f"Unexpected end {record.end}"
 
 
-def test_drawing_skips_interval_capture_during_suggestion(sheet_capture: CapturedSketch) -> None:
+def test_drawing_saved_by_older_versions_loads(tmp_path: Path, write_legacy_drawing: LegacyWriter) -> None:
     """
-    An interval capture that arrives while a suggestion runs is skipped at once, rather than saving a stale frame later.
+    A legacy drawing recomputes its decisions, one without newer keys loads them as unrecorded, and one without alignment loads.
     """
-    suggester = BlockingSuggester()
-    drawing = start_drawing(MemoryStore(), suggester)
-    pressing = threading.Thread(target=suggest, args=(drawing, sheet_capture))
-    pressing.start()
-    try:
-        assert suggester.started.wait(10), "The suggestion must start"
-        skipped = drawing.record_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
-    finally:
-        suggester.release.set()
-        pressing.join(10)
-
-    # The skipped call saved nothing, and the next one after the suggestion saves an aligned capture.
-    assert skipped is None and len(drawing.record.captures) == 1, f"Expected only the press capture, got {skipped}"
-    after = drawing.record_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
-    assert after.number == 2 and after.follow.suggestion == 1, f"Expected capture 2 aligned to suggestion 1, got {after}"
-
-
-def test_drawing_saved_by_older_versions_loads(sheet_capture: CapturedSketch) -> None:
-    """
-    A drawing.json without decisions, study fields, or masks loads them as unrecorded, and one without alignment loads too.
-    """
-    drawing = start_drawing(MemoryStore(), FakeStrokeSuggester())
-    suggest(drawing, sheet_capture)
-    drawing.record_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
-    data = drawing_to_dict(drawing.finish(None))
+    data = write_legacy_drawing(tmp_path)
     unaligned = json.loads(json.dumps(data))
+    legacy = drawing_from_dict(json.loads(json.dumps(data)))
+    legacy_suggestion = legacy.suggestions[0]
+
+    # The legacy drawing keeps both prompts without Prompt versions, and its stored scores recompute the recorded decision.
+    prompts = (legacy.initial_prompt, legacy.guidance_prompt, legacy.prompt_versions)
+    assert prompts == ("a car", "add wheels", None), f"The legacy prompts must load unchanged, got {prompts}"
+    recomputed = decide_suggestion(legacy, legacy_suggestion, legacy.rule)
+    assert recomputed == legacy_suggestion.decision, f"The recorded decision must recompute, got {recomputed}"
+    stricter = decide_suggestion(legacy, legacy_suggestion, FollowRule(min_new_stroke_pixels=100_000))
+    assert stricter.result == FollowResult.UNDETERMINED, f"A stricter rule must change the result, got {stricter}"
 
     # Delete what T09 slices and T10 added, standing in for a drawing saved before them.
     for key in ("rule", "interval_jpeg_quality", "study", "prompt_suggestions", "final_prompt", "final_prompt_origin",
@@ -427,46 +158,34 @@ def test_drawing_saved_by_older_versions_loads(sheet_capture: CapturedSketch) ->
 
 def break_window_record(data: dict[str, object], case: str) -> None:
     """
-    Change a saved drawing with two suggestions and a finish so its windows contradict each other in the named way.
+    Change the legacy drawing, whose first suggestion's window the finish ended, so its window contradicts itself.
     """
     first = data["suggestions"][0]
     if case == "decision-without-window":
         first["window"] = None
-    elif case == "wrong-last-capture":
-        first["window"]["last_capture"] = 4
+    elif case == "early-last-capture":
+        first["window"]["last_capture"] = 2
     elif case == "deciding-outside":
-        first["decision"]["parts"][0] |= {"deciding_capture": 4, "result": "not_followed", "reason": None}
+        first["decision"]["parts"][0] |= {"deciding_capture": 1, "result": "not_followed", "reason": None}
         first["decision"]["result"] = "not_followed"
 
 
 @pytest.mark.parametrize(("case", "message"), [
     ("decision-without-window", "decision exactly when its window ended"),
-    ("wrong-last-capture", "window ends at capture 3"),
+    ("early-last-capture", "scored captures"),
     ("deciding-outside", "decided by captures"),
 ])
-def test_drawing_with_contradicting_windows_is_refused(sheet_capture: CapturedSketch, case: str, message: str) -> None:
+def test_drawing_with_contradicting_windows_is_refused(tmp_path: Path, write_legacy_drawing: LegacyWriter, case: str,
+                                                       message: str) -> None:
     """
     A drawing.json whose windows end in the wrong place or decide from outside them is refused on load.
     """
-    drawing = start_drawing(MemoryStore(), FakeStrokeSuggester())
-    suggest(drawing, sheet_capture)
-    drawing.record_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
-    suggest(drawing, sheet_capture)
-    data = json.loads(json.dumps(drawing_to_dict(drawing.finish(sheet_capture, source=SketchSource.UPLOAD))))
+    data = write_legacy_drawing(tmp_path)
     break_window_record(data, case)
 
     # The record names the contradiction.
     with pytest.raises(InvalidRecordError, match=message):
         drawing_from_dict(data)
-
-
-def start_study_drawing(store: MemoryStore, condition: StudyCondition) -> GuidedDrawing:
-    """
-    Start a study drawing with the fake suggester in the AI condition and none without AI.
-    """
-    suggester = FakeStrokeSuggester() if condition == StudyCondition.AI else None
-    return GuidedDrawing(store, SESSION_ID, 1, suggester, canvas_width=CANVAS_SIZE[0], canvas_height=CANVAS_SIZE[1],
-                         save_interval_seconds=2.0, study=DrawingStudy(condition=condition))
 
 
 def test_no_ai_drawing_refuses_all_ai_help(sheet_capture: CapturedSketch, make_prompt_suggestion: PromptMaker) -> None:
@@ -484,48 +203,11 @@ def test_no_ai_drawing_refuses_all_ai_help(sheet_capture: CapturedSketch, make_p
 
     # Both kinds of suggestion are refused, and nothing is recorded.
     with pytest.raises(SketchLoopError, match="Suggestions are off"):
-        suggest(drawing, sheet_capture)
+        drawing.take_reveal_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
     with pytest.raises(SketchLoopError, match="Suggestions are off in this drawing."):
         drawing.record_prompt_suggestion(make_prompt_suggestion(SUGGESTED_PROMPT))
     assert store.drawings[(SESSION_ID, 1)].prompt_suggestions == (), "A refused prompt suggestion must not be recorded"
-
-
-def test_prompt_suggestions_link_to_stroke_suggestions(sheet_capture: CapturedSketch, make_prompt_suggestion: PromptMaker) -> None:  # noqa: E501
-    """
-    Each stroke suggestion records whether its prompt was suggested, edited, typed, or named an unknown prompt suggestion.
-    """
-    store = MemoryStore()
-    drawing = start_study_drawing(store, StudyCondition.AI)
-    first = drawing.record_prompt_suggestion(make_prompt_suggestion(SUGGESTED_PROMPT, "prompt-a", number=9))
-    drawing.record_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
-    second = drawing.record_prompt_suggestion(make_prompt_suggestion(SUGGESTED_PROMPT, "prompt-b"))
-    same = drawing.suggest(sheet_capture, source=SketchSource.UPLOAD, rotation=0, prompt=f" {SUGGESTED_PROMPT}",
-                           prompt_suggestion_id="prompt-a")
-    edited = drawing.suggest(sheet_capture, source=SketchSource.UPLOAD, rotation=0, prompt="a lamp, product design render",
-                             prompt_suggestion_id="prompt-b")
-    stale = drawing.suggest(sheet_capture, source=SketchSource.UPLOAD, rotation=0, prompt="a lamp",
-                            prompt_suggestion_id="from-another-drawing")
-    typed = drawing.suggest(sheet_capture, source=SketchSource.UPLOAD, rotation=0, prompt="a lamp")
-
-    # The drawing numbers each prompt suggestion and records the latest capture when it was shown.
-    assert (first.number, first.after_capture) == (1, None), f"Expected number 1 before any capture, got {first}"
-    assert (second.number, second.after_capture) == (2, 1), f"Expected number 2 after capture 1, got {second}"
-    assert drawing.find_prompt_suggestion("prompt-b") == second and drawing.find_prompt_suggestion("x") is None, "Bad lookup"
-
-    # The same text is suggested, a changed text edited, an unknown ID unavailable, and no ID typed, and every press is shown.
-    origins = [suggestion.prompt_origin for suggestion in (same, edited, stale, typed)]
-    expected = [PromptOrigin(kind=PromptOriginKind.SUGGESTED, prompt_suggestion="prompt-a"),
-                PromptOrigin(kind=PromptOriginKind.EDITED, prompt_suggestion="prompt-b"), Unavailable(OUTSIDE_DRAWING_REASON),
-                PromptOrigin(kind=PromptOriginKind.TYPED, prompt_suggestion=None)]
-    assert origins == expected, f"Unexpected prompt origins {origins}"
-    assert stale.status == SuggestionStatus.SHOWN, "An unknown prompt suggestion ID must not block the press"
-
-    # The saved record holds both prompt suggestions and loads back unchanged from JSON.
-    record = store.drawings[(SESSION_ID, 1)]
-    assert record.prompt_suggestions == (first, second), f"Expected both prompt suggestions, got {record.prompt_suggestions}"
-    data = json.loads(json.dumps(drawing_to_dict(record), allow_nan=False))
-    assert drawing_from_dict(data) == record, "drawing.json with prompt suggestions must load back unchanged"
-    assert data["suggestions"][0]["prompt_origin"] == {"kind": "suggested", "prompt_suggestion": "prompt-a"}, "Bad JSON origin"
+    assert store.drawings[(SESSION_ID, 1)].captures == (), "A refused reveal must take no capture"
 
 
 @pytest.mark.parametrize(("prompt", "suggestion_id", "end", "expected_prompt", "expected_origin"), [
@@ -552,7 +234,7 @@ def test_drawing_records_final_prompt(make_prompt_suggestion: PromptMaker, promp
 
 def break_study_record(data: dict[str, object], case: str) -> None:
     """
-    Change a saved AI drawing with two prompt suggestions, a linked stroke suggestion, and a final prompt in the named way.
+    Change the legacy AI drawing, whose first suggestion's prompt came from its prompt suggestion, in the named way.
     """
     if case == "condition-disagrees":
         data["study"] = {"condition": "no_ai"}
@@ -564,20 +246,148 @@ def break_study_record(data: dict[str, object], case: str) -> None:
     ("condition-disagrees", "condition no_ai has suggestions off"),
     ("kind-disagrees", "recorded as edited, but its prompt and suggestion give suggested"),
 ])
-def test_drawing_with_inconsistent_study_fields_is_refused(sheet_capture: CapturedSketch, make_prompt_suggestion: PromptMaker,
-                                                           case: str, message: str) -> None:
+def test_drawing_with_inconsistent_study_fields_is_refused(tmp_path: Path, write_legacy_drawing: LegacyWriter, case: str,
+                                                           message: str) -> None:
     """
     A drawing.json whose condition, prompt origins, or final prompt contradict each other is refused on load.
     """
-    drawing = start_study_drawing(MemoryStore(), StudyCondition.AI)
-    drawing.record_prompt_suggestion(make_prompt_suggestion(SUGGESTED_PROMPT, "prompt-a"))
-    drawing.suggest(sheet_capture, source=SketchSource.UPLOAD, rotation=0, prompt=SUGGESTED_PROMPT,
-                    prompt_suggestion_id="prompt-a")
-    drawing.record_prompt_suggestion(make_prompt_suggestion("a lamp, concept art", "prompt-b"))
-    record = drawing.finish(None, prompt="a lamp, concept art", prompt_suggestion_id="prompt-b")
-    data = json.loads(json.dumps(drawing_to_dict(record)))
+    data = write_legacy_drawing(tmp_path)
     break_study_record(data, case)
 
     # The record names the broken rule.
     with pytest.raises(InvalidRecordError, match=message):
         drawing_from_dict(data)
+
+
+def start_candidate_drawing(store: MemoryStore) -> GuidedDrawing:
+    """
+    Start drawing 1 of a test session with hidden fake candidates and the Initial prompt "a car".
+    """
+    return GuidedDrawing(store, SESSION_ID, 1, FakeCandidateGenerator(), canvas_width=CANVAS_SIZE[0],
+                         canvas_height=CANVAS_SIZE[1], save_interval_seconds=2.0, initial_prompt="a car")
+
+
+def reveal_in(drawing: GuidedDrawing, captured: CapturedSketch, pool: Sequence[PooledCandidate], *,
+              points: Sequence[tuple[int, int]] = (), lasso: int | None = None) -> RevealRecord | None:
+    """
+    Take a reveal capture, then reveal in a new lasso around the points, or another piece in the given lasso.
+    """
+    capture, canvas = drawing.take_reveal_capture(captured, source=SketchSource.UPLOAD, rotation=0)
+    request = RevealRequest.LASSO if lasso is None else RevealRequest.ANOTHER
+    number = lasso if lasso is not None else drawing.record_lasso(points, capture.number).number
+    return drawing.reveal(number, request=request, baseline_capture=capture.number, canvas=canvas, candidates=pool)
+
+
+def compose_preview_of(drawing: GuidedDrawing, frame: np.ndarray) -> np.ndarray:
+    """
+    Compose the drawing's preview over the frame's paper canvas and decode it.
+    """
+    canvas = make_paper_canvas(cv2.imencode(".png", frame)[1].tobytes(), 0, *CANVAS_SIZE)
+    return cv2.imdecode(np.frombuffer(drawing.compose_preview(canvas), np.uint8), cv2.IMREAD_COLOR)
+
+
+def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
+                                                            draw_part_on_sheet: PartDrawer, make_pool: PoolMaker) -> None:
+    """
+    Reveals save each candidate once, captures score only open reveals, and windows end by replacement, dismissal, or finish.
+    """
+    store = MemoryStore()
+    drawing = start_candidate_drawing(store)
+    pool = make_pool(sheet_capture, (0, 5))
+    below = reveal_in(drawing, sheet_capture, pool, points=LOWER_LASSO)
+    reveal_in(drawing, sheet_capture, pool, points=RIGHT_LASSO)
+    reveal_in(drawing, sheet_capture, pool, lasso=2)
+    mask = store.drawing_files[(SESSION_ID, 1, below.mask.path)]
+    with_piece = encode_capture(draw_part_on_sheet(sheet_frame, mask))
+    scored = drawing.record_capture(with_piece, source=SketchSource.UPLOAD, rotation=0)
+    rows, columns = np.nonzero(decode_grayscale(mask))
+    missed = drawing.dismiss(with_piece, source=SketchSource.UPLOAD, rotation=0, x=500, y=5)
+    dismissed = drawing.dismiss(with_piece, source=SketchSource.UPLOAD, rotation=0, x=int(columns[0]), y=int(rows[0]))
+    nothing = reveal_in(drawing, sheet_capture, pool, points=EMPTY_LASSO)
+    pending_preview = compose_preview_of(drawing, sheet_frame)
+    record = drawing.finish(None)
+
+    # Each lasso shows the best candidate not yet shown in it, so Another suggestion gives the runner-up, saved only once.
+    reveals = [(reveal.lasso, reveal.request, reveal.candidate, reveal.rank) for reveal in record.reveals]
+    expected = [(1, RevealRequest.LASSO, 1, 1), (2, RevealRequest.LASSO, 1, 1), (2, RevealRequest.ANOTHER, 2, 2)]
+    assert reveals == expected, f"Unexpected reveals {reveals}"
+    assert [candidate.seed for candidate in record.candidates] == [5, 0], f"Unexpected candidates {record.candidates}"
+    saved = sorted(path for (_, _, path) in store.drawing_files if path.startswith("candidates/"))
+    expected_files = [f"candidates/candidate-{number}/{name}" for number in (1, 2) for name in ("input.png", "output.png")]
+    assert saved == expected_files, f"Each revealed candidate must be saved once, got {saved}"
+
+    # A capture is scored against the reveals open when it was taken, which no longer include the replaced one.
+    assert [scores.suggestion for scores in scored.reveal_scores] == [1, 3], f"Unexpected scores {scored.reveal_scores}"
+
+    # A miss takes no capture, a hit takes one dismiss capture, and each window ends its own way.
+    triggers = [capture.trigger for capture in record.captures]
+    expected_triggers = [CaptureTrigger.REVEAL] * 3 + [CaptureTrigger.INTERVAL, CaptureTrigger.DISMISS, CaptureTrigger.REVEAL]
+    assert missed is None and dismissed.number == 1 and triggers == expected_triggers, f"Unexpected captures {triggers}"
+    windows = [(reveal.window.end, reveal.window.last_capture) for reveal in record.reveals]
+    assert windows == [(WindowEnd.DISMISSED, 5), (WindowEnd.REPLACED, 3), (WindowEnd.FINISHED, 6)], f"Bad windows {windows}"
+    assert record.reveals[0].decision.result == FollowResult.FOLLOWED, f"The drawn piece was followed, got {record.reveals[0]}"
+
+    # A lasso with nothing usable waits with a gray outline until the finish cancels it.
+    statuses = [lasso.status for lasso in record.lassos]
+    assert nothing is None and statuses == [LassoStatus.REVEALED] * 2 + [LassoStatus.CANCELLED], f"Bad lassos {statuses}"
+    assert pending_preview[10, 60].tolist() != compose_preview_of(drawing, sheet_frame)[10, 60].tolist(), "No lasso outline"
+
+    # The finished record was saved and loads back unchanged.
+    assert store.drawings[(SESSION_ID, 1)] == record, "The finish must save the record"
+    assert drawing_from_dict(json.loads(json.dumps(drawing_to_dict(record), allow_nan=False))) == record, "Bad round trip"
+
+
+def test_nothing_is_revealed_where_the_camera_cannot_see(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
+                                                        make_pool: PoolMaker) -> None:
+    """
+    An arm or shadow over the lasso hides the sketch's strokes there, so the candidate's copy of them is not revealed as new.
+    """
+    drawing = start_candidate_drawing(MemoryStore())
+    pool = make_pool(sheet_capture, (0,))
+    shadowed = sheet_frame.copy()
+    shadowed[240:420, 294:355] = 70  # A band like an arm across the rectangle's lower edge and the area below it
+    hidden = reveal_in(drawing, encode_capture(shadowed), pool, points=((200, 170), (320, 170), (320, 330), (200, 330)))
+
+    # The lasso shows nothing that only the dark band could hide, while the lower lasso in full view reveals the fake's ring.
+    assert hidden is None, f"Nothing may be revealed under an occluder, got {hidden}"
+    assert reveal_in(drawing, sheet_capture, pool, points=LOWER_LASSO) is not None, "The visible lasso must reveal the ring"
+
+
+def test_guidance_edits_coalesce_and_failed_saves_leave_no_trace(sheet_capture: CapturedSketch,
+                                                                 monkeypatch: pytest.MonkeyPatch, make_pool: PoolMaker) -> None:
+    """
+    Guidance edits within the settle time share a version, and a failed Guidance or reveal save leaves nothing behind.
+    """
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    store = FlakyDrawingStore()
+    drawing = start_candidate_drawing(store)
+    numbers = []
+    for seconds, text in ((1.0, "red wheels"), (2.0, "red sports wheels"), (4.0, "a spoiler"), (4.0, "a spoiler")):
+        now[0] = 100.0 + seconds
+        numbers.append(drawing.save_guidance_prompt(text))
+    store.failures_left = 1
+    with pytest.raises(StoreError, match="No space left"):
+        drawing.save_guidance_prompt("a roof rack")
+
+    # The Initial prompt stays, the empty Guidance at Start is version 1, edits 1.5 s apart or less coalesce, an unchanged
+    # text keeps its version, and the failed edit is gone.
+    versions = [(version.number, version.text, version.first_edit_seconds, version.last_edit_seconds)
+                for version in drawing.record.prompt_versions]
+    expected = [(1, "", 0.0, 0.0), (2, "red sports wheels", 1.0, 2.0), (3, "a spoiler", 4.0, 4.0)]
+    assert numbers == [2, 2, 3, 3] and versions == expected, f"Unexpected versions {numbers} and {versions}"
+    prompts = (drawing.record.initial_prompt, drawing.record.guidance_prompt)
+    assert prompts == ("a car", "a spoiler"), f"Expected the Initial prompt and the latest guidance, got {prompts}"
+
+    # A reveal whose save fails is in neither the record nor the overlay, and a retry reveals it as number 1.
+    capture, canvas = drawing.take_reveal_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
+    lasso = drawing.record_lasso(LOWER_LASSO, capture.number)
+    pool = make_pool(sheet_capture, (5,))
+    store.failures_left = 1
+    with pytest.raises(StoreError, match="No space left"):
+        drawing.reveal(lasso.number, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas, candidates=pool)
+    unrevealed = (drawing.record.reveals, drawing.record.candidates, drawing.visible_reveal_count)
+    assert unrevealed == ((), (), 0), f"A failed save must leave no reveal, got {unrevealed}"
+    retried = drawing.reveal(lasso.number, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
+                             candidates=pool)
+    assert (retried.number, retried.candidate, drawing.visible_reveal_count) == (1, 1, 1), f"Unexpected retry {retried}"

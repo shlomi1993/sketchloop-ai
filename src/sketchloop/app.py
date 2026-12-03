@@ -2,6 +2,7 @@
 Framework-free controller and view records that the browser page calls to run and select rounds.
 """
 
+import cv2
 import numpy as np
 import threading
 import time
@@ -10,25 +11,30 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_pool import DropReason, JobKind, PoolPolicy
+from sketchloop.candidate_runner import CandidateRunner, LiveFrame, RunnerState, describe_error
+from sketchloop.candidates import CandidateGenerator
 from sketchloop.capture import CapturedSketch, InvalidSketchError, encode_frame, encode_frame_jpeg, load_sketch_file
 from sketchloop.domain import (
     ControlValue, Guidance, ImageRef, InvalidSelectionError, Iteration, Rotation, SelectionEvent, SketchLoopError, SketchSource,
     Unavailable, first_line, record_no_selection, select_candidates)
 from sketchloop.drawing import INTERVAL_JPEG_QUALITY, GuidedDrawing
 from sketchloop.evaluation import Evaluator
-from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REASON, CaptureRecord, DrawingEnd, DrawingStudy,
-                                    ExperimentStore, PromptSuggestionFailure, PromptSuggestionRecord, PromptSuggestionStatus,
-                                    RoundRecord, RoundStage, RoundStatus, StudyCondition, SuggestionRecord, SuggestionStage,
-                                    check_experiment_name, redact_paths)
+from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REASON, CandidateEvent, CaptureRecord, DrawingEnd,
+                                    DrawingStudy, ExperimentStore, LassoStatus, PromptSuggestionFailure, PromptSuggestionRecord,
+                                    PromptSuggestionStatus, RevealRequest, RoundRecord, RoundStage, RoundStatus, StudyCondition,
+                                    SuggestionRecord, check_experiment_name, redact_paths)
 from sketchloop.follow import AlignedStrokeFollowDetector, CaptureScores, FollowDetector
-from sketchloop.generation import ControlKind, ControlSpec, Generator
-from sketchloop.preprocessing import Preprocessor, make_paper_canvas
+from sketchloop.generation import Generator
+from sketchloop.preprocessing import (Preprocessor, SheetStabilizer, decode_grayscale, encode_grayscale_png, flatten_shading,
+                                      make_paper_canvas)
+from sketchloop.reveal import RevealParams, check_lasso
 from sketchloop.session import RoundOutcome, SketchSession
-from sketchloop.stroke_suggesters.fake import FakeStrokeSuggester
-from sketchloop.stroke_suggestion import StrokeSuggester
 from sketchloop.suggestion import (PromptSuggester, SuggestionError, TemplateSuggester, compute_sketch_signature,
                                    has_sketch_changed)
 
@@ -37,13 +43,74 @@ NO_SKETCH_MESSAGE: Final = "No sketch yet. Take a webcam picture or upload a PNG
 NO_FILES_MESSAGE: Final = "The browser interface shows saved image files, so it needs a store that keeps files in a folder."
 NO_DRAWING_MESSAGE: Final = "No drawing is open. Enter an experiment name and start a drawing first."
 NO_FRAME_MESSAGE: Final = "No sketch yet. Start the webcam or upload a PNG or JPEG, then try again."
-NO_NEW_STROKES_MESSAGE: Final = "No new strokes to suggest. Keep drawing or press again for another try."
 SUGGESTIONS_OFF_MESSAGE: Final = "Suggestions are off in this drawing."
-FAKE_STROKES_WARNING: Final = "Next-stroke suggestions come from the fake stroke suggester, which draws test shapes. Use it only for dry runs."  # noqa: E501
+FAKE_CANDIDATES_WARNING: Final = "Suggestions come from the fake candidate generator, which draws test shapes. Use it only for dry runs."  # noqa: E501
 TEMPLATE_PROMPTS_WARNING: Final = 'Prompt suggestions come from the fixed style templates, which do not look at the drawing. Set [prompt_suggester] name = "florence" for a study.'  # noqa: E501
 DEFAULT_CANVAS_SIZE: Final = (512, 360)  # Paper frame width and height, A4 or Letter in landscape on the latent grid
 DEFAULT_SAVE_INTERVAL_SECONDS: Final = 2.0
 CAPTURE_DUE_SHARE: Final = 0.8  # An interval capture is due once this share of the interval passed, so timer jitter skips none
+STALE_DRAWING_MESSAGE: Final = "This drawing is no longer open. Reload the page."
+NO_INITIAL_PROMPT_MESSAGE: Final = "Enter an Initial prompt that names what you will draw, then start the drawing."
+RESTART_STEP: Final = "Finish this drawing and restart SketchLoop."  # Ends every candidate generation problem
+
+
+class GeneratorReadiness(StrEnum):
+    """
+    Whether the candidate generator is starting, ready, or failed to start.
+    """
+    STARTING = "starting"  # Not started yet, or loading its model
+    READY = "ready"  # Started and able to generate
+    FAILED = "failed"  # Could not start
+
+
+class RevealOutcome(StrEnum):
+    """
+    What a lasso or Another suggestion gave the page.
+    """
+    REVEALED = "revealed"  # A piece is shown
+    PREPARING = "preparing"  # No usable candidate yet, one is being generated for this lasso
+    NONE = "none"  # Nothing usable here after waiting, or no other candidate for Another suggestion
+    UNAVAILABLE = "unavailable"  # The generator cannot run in this drawing
+
+
+# Outcome of a lasso by its recorded status, which changes when a waiting lasso resolves.
+LASSO_OUTCOMES: Final = {
+    LassoStatus.PENDING: RevealOutcome.PREPARING,
+    LassoStatus.REVEALED: RevealOutcome.REVEALED,
+    LassoStatus.NO_CANDIDATE: RevealOutcome.NONE,
+    LassoStatus.CANCELLED: RevealOutcome.NONE,
+    LassoStatus.FAILED: RevealOutcome.UNAVAILABLE,
+}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RevealView:
+    """
+    A lasso's or Another suggestion's outcome as the page shows it.
+    """
+    drawing: int  # Drawing number
+    lasso: int  # Lasso number
+    outcome: RevealOutcome  # What the lasso or Another suggestion gave
+    reveal: int | None  # Reveal number when revealed
+    color: str | None  # Overlay color when revealed
+    is_fake: bool  # Whether the fake generator made the candidates
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CandidateStatusView:
+    """
+    The hidden candidates' state, pool, running job, latest lasso, and problem for the page's status line.
+    """
+    state: RunnerState | None  # None without AI or outside a drawing
+    job_kind: JobKind | None  # Kind of candidate being generated, None when not generating
+    pool_count: int  # Candidates ready
+    pool_size: int = 0  # Most candidates the pool keeps, 0 without a runner
+    job_seconds: float | None = None  # Seconds the running job has taken so far, None when not generating
+    typical_job_seconds: float | None = None  # Median seconds of recent candidates, None before the first
+    latest_lasso: int | None  # The lasso Another suggestion applies to
+    latest_outcome: RevealOutcome | None  # Outcome of the latest lasso, which changes when a waiting lasso resolves
+    visible_reveals: int  # Pieces on the overlay
+    problem: str | None  # One line for the experimenter's alert, None when nothing is wrong
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -83,20 +150,6 @@ class HistoryRow:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SuggestionView:
-    """
-    A shown next-stroke suggestion as the page reports it.
-    """
-    drawing: int  # Drawing number in the current session
-    number: int  # Suggestion number in the drawing
-    part_count: int  # Parts drawn in the overlay, 0 when nothing new was suggested
-    colors: tuple[str, ...]  # Overlay color of each part, by index
-    is_fake: bool  # Whether the fake suggester drew the parts
-    generation_seconds: float | None  # Seconds the suggester spent generating, None when it reported none
-    status: str  # One line such as "Suggestion 2: 3 colored parts" or the no-new-strokes message
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class CaptureView:
     """
     A saved interval capture as the page may report it.
@@ -119,11 +172,23 @@ class DrawingView:
     suggestion_count: int  # Suggestions so far, shown or failed
     suggestion_lines: tuple[str, ...]  # One line per suggestion, such as "Suggestion 1: 2 parts"
     condition: StudyCondition | None = None  # Study condition, None outside study mode
-    suggestions_enabled: bool = True  # Whether the page offers AI help, next-stroke and prompt suggestions, in this drawing
+    suggestions_enabled: bool = True  # Whether the page offers AI help, revealed and prompt suggestions, in this drawing
     started_at: datetime | None = None  # Local start time for the experimenter's status line, None only in page tests
-    initial_prompt: str | None = None  # Frozen starting prompt, None for older or library-only drawings
-    guidance_prompt: str = ""  # Latest saved guidance prompt
+    initial_prompt: str = ""  # Initial prompt fixed at Start
+    guidance_prompt: str = ""  # Latest saved Guidance prompt, empty until edited
     latest_suggestion_failed: bool = False  # Whether the latest suggestion failed, so the page can word it for the participant
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ReceivedFrame:
+    """
+    The newest frame the controller received, kept as a deferred piece's baseline.
+    """
+    sketch: Path | np.ndarray  # Webcam frame or uploaded file as the page sent it
+    source: SketchSource  # Where it came from
+    rotation: int  # Degrees to turn it clockwise
+    frame_age_seconds: float | None  # Age of a webcam frame when it arrived, None for other sources
+    arrived_seconds: float  # time.monotonic() when the controller received it
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -135,32 +200,20 @@ class PromptSuggestionView:
     text: str  # Suggested prompt to write into the box
 
 
+def add_next_step(problem: str) -> str:
+    """
+    End a candidate generation problem as a sentence and add the experimenter's next step.
+    """
+    # End the problem as a sentence, then tell the experimenter what to do.
+    sentence = problem if problem.endswith((".", "!", "?")) else f"{problem}."
+    return f"{sentence} {RESTART_STEP}"
+
+
 def count_parts(count: int) -> str:
     """
     Say a count of colored parts in words, such as "1 colored part" or "3 colored parts".
     """
     return f"{count} colored part" if count == 1 else f"{count} colored parts"
-
-
-def build_suggestion_view(drawing_number: int, suggestion: SuggestionRecord) -> SuggestionView:
-    """
-    Turn a shown suggestion into the view the page reports, with a plain message when nothing new was suggested.
-
-    Args:
-        drawing_number (int): Number of the drawing the suggestion belongs to.
-        suggestion (SuggestionRecord): The shown suggestion.
-
-    Returns:
-        SuggestionView: The suggestion as the page reports it.
-    """
-    result = suggestion.result
-    seconds = suggestion.timings_seconds.get(SuggestionStage.GENERATION)
-    parts = len(result.parts)
-
-    # Say what the person sees, and leave the timing to the records, since a participant has no use for it.
-    status = f"Suggestion {suggestion.number}: {count_parts(parts)}" if parts else NO_NEW_STROKES_MESSAGE
-    return SuggestionView(drawing=drawing_number, number=suggestion.number, part_count=parts, colors=suggestion.part_colors,
-                          is_fake=result.suggester.is_fake, generation_seconds=seconds, status=status)
 
 
 def describe_suggestion(suggestion: SuggestionRecord) -> str:
@@ -191,7 +244,7 @@ def build_drawing_view(drawing: GuidedDrawing, experiment: str | None) -> Drawin
                        suggestion_lines=tuple(describe_suggestion(suggestion) for suggestion in record.suggestions),
                        condition=record.study.condition if record.study else None,
                        suggestions_enabled=record.suggestions_enabled, started_at=record.started_at.astimezone(),
-                       initial_prompt=record.initial_prompt, guidance_prompt=record.guidance_prompt,
+                       initial_prompt=record.initial_prompt or "", guidance_prompt=record.guidance_prompt,
                        latest_suggestion_failed=bool(record.suggestions) and record.suggestions[-1].failure is not None)
 
 
@@ -290,6 +343,14 @@ def capture_browser_sketch(sketch: Path | np.ndarray, jpeg_quality: int | None =
     return CapturedSketch(image=image, payload=payload, capture_seconds=time.perf_counter() - started)
 
 
+def name_sheet_source(sketch: Path | np.ndarray) -> str:
+    """
+    Name the sheet's source: the webcam for frames, or the file path for an upload.
+    """
+    # Webcam frames share one camera view, while each uploaded file is its own photo.
+    return SketchSource.WEBCAM if isinstance(sketch, np.ndarray) else str(sketch)
+
+
 class AppController:
     """
     Framework-free service the browser UI calls: one loaded generator and the current session, shared by all tabs.
@@ -297,9 +358,10 @@ class AppController:
     def __init__(self, generator: Generator, store: ExperimentStore, evaluator: Evaluator | None = None, *,
                  preprocessor: Preprocessor | None = None, suggester: PromptSuggester | None = None,
                  generator_setup_seconds: float | Unavailable = Unavailable(SETUP_NOT_MEASURED_REASON),
-                 stroke_suggester: StrokeSuggester | None = None, canvas_size: tuple[int, int] = DEFAULT_CANVAS_SIZE,
+                 canvas_size: tuple[int, int] = DEFAULT_CANVAS_SIZE,
                  save_interval_seconds: float = DEFAULT_SAVE_INTERVAL_SECONDS,
-                 follow_detector: FollowDetector | None = None) -> None:
+                 follow_detector: FollowDetector | None = None, candidate_generator: CandidateGenerator | None = None,
+                 pool_policy: PoolPolicy = PoolPolicy(), reveal_params: RevealParams = RevealParams()) -> None:
         """
         Connect the shared generators, storage, drawing settings, and session state.
 
@@ -311,10 +373,12 @@ class AppController:
             suggester (PromptSuggester | None): Prompt suggester or None for the default.
             generator_setup_seconds (float | Unavailable): Generator construction time in seconds or an unavailable
                 reason.
-            stroke_suggester (StrokeSuggester | None): Stroke suggester or None for the default.
             canvas_size (tuple[int, int]): Canvas width and height in pixels.
             save_interval_seconds (float): Seconds between saved drawing captures.
             follow_detector (FollowDetector | None): Follow detector or None for the default.
+            candidate_generator (CandidateGenerator | None): Hidden-candidate generator or None for the fake.
+            pool_policy (PoolPolicy): Candidate pool policy of AI drawings.
+            reveal_params (RevealParams): Reveal settings of AI drawings.
 
         Returns:
             None: No return value.
@@ -328,11 +392,23 @@ class AppController:
         self.evaluator = evaluator
         self.preprocessor = preprocessor
         self.suggester = suggester or TemplateSuggester()
-        self.stroke_suggester = stroke_suggester or FakeStrokeSuggester()
         self.canvas_size = canvas_size
         self.save_interval_seconds = save_interval_seconds
         self.follow_detector = follow_detector or AlignedStrokeFollowDetector()
+        self.candidate_generator = candidate_generator or FakeCandidateGenerator()
+        self.pool_policy = pool_policy
+        self.reveal_params = reveal_params
+        self._runner: CandidateRunner | None = None  # Runner of the open AI drawing with hidden candidates
+        self._newest_frame: ReceivedFrame | None = None  # Newest frame of the open drawing, a deferred piece's baseline
+        self._latest_reveal: tuple[int, RevealOutcome] | None = None  # Latest lasso and what the page was told about it
+        self._readiness_lock = threading.Lock()
+        self._generator_starter: threading.Thread | None = None  # Thread that starts the candidate generator, once
+        self._generator_readiness = GeneratorReadiness.STARTING
+        self._generator_problem: str | None = None  # Why the candidate generator could not start
         self._capture_lock = threading.Lock()
+        self.sheet_stabilizer = SheetStabilizer()  # Holds the sheet every canvas is cut by while the setup stays still
+        self.generation_paused = False  # Whether the person paused generating suggestion images
+        self._sheet_setup: tuple[str, int, tuple[int, int]] | None = None  # Source, rotation, and canvas size of the held sheet
         self._suggestions: tuple[str, ...] = ()
         self._suggestion_index = 0
         self._suggested_signature: np.ndarray | None = None
@@ -345,15 +421,6 @@ class AppController:
         Return the most candidates the backend can make in one round.
         """
         return self.generator.capabilities.max_candidates
-
-    @property
-    def slider_controls(self) -> tuple[ControlSpec, ...]:
-        """
-        Return the backend's numeric controls that have both bounds, which the page offers as sliders.
-        """
-        numeric = (ControlKind.INT, ControlKind.FLOAT)
-        controls = self.generator.capabilities.controls
-        return tuple(spec for spec in controls if spec.kind in numeric and None not in (spec.minimum, spec.maximum))
 
     def describe_backend(self) -> str:
         """
@@ -532,9 +599,15 @@ class AppController:
     def list_stand_in_warnings(self, *, include_prompt_suggester: bool = True) -> tuple[str, ...]:
         """
         Warn about each suggester that stands in for a real one, so a study does not run with them by mistake.
+
+        Args:
+            include_prompt_suggester (bool, optional): Also warn about template prompt suggestions. Defaults to True.
+
+        Returns:
+            tuple[str, ...]: One warning per stand-in, empty when none is used.
         """
         show_templates = include_prompt_suggester and isinstance(self.suggester, TemplateSuggester)
-        warnings = (FAKE_STROKES_WARNING if isinstance(self.stroke_suggester, FakeStrokeSuggester) else None,
+        warnings = (FAKE_CANDIDATES_WARNING if self.candidate_generator.identity.is_fake else None,
                     TEMPLATE_PROMPTS_WARNING if show_templates else None)
         return tuple(warning for warning in warnings if warning is not None)
 
@@ -615,12 +688,6 @@ class AppController:
         """
         return tuple(build_history_row(record) for record in self.session.records)
 
-    def describe_stroke_suggester(self) -> str:
-        """
-        Return the stroke suggester's one-sentence description for the page header.
-        """
-        return self.stroke_suggester.describe()
-
     def _end_open_drawing(self) -> None:
         """
         End the current drawing without a final capture when replacing its session.
@@ -631,7 +698,35 @@ class AppController:
         # End an open drawing without a final capture, since the session it belongs to is being replaced.
         drawing = self._find_open_drawing()
         if drawing is not None:
-            drawing.finish(None, end=DrawingEnd.NEW_SESSION)
+            drawing.finish(None, end=DrawingEnd.NEW_SESSION, candidate_events=self._list_runner_drops())
+            self._close_runner(None)
+
+    def _list_runner_drops(self) -> tuple[CandidateEvent, ...]:
+        """
+        Return the drop events the open runner's close would give now, or none without a runner.
+        """
+        return self._runner.list_finish_drops() if self._runner is not None else ()
+
+    def _close_runner(self, drawing: GuidedDrawing | None) -> None:
+        """
+        Stop the runner and log its dropped candidates with the given drawing, when one is given.
+        """
+        # Stop the runner and keep its dropped candidates as events for the drawing's next save, when one is given.
+        runner, self._runner = self._runner, None
+        if runner is not None:
+            events = runner.close()
+            if drawing is not None:
+                drawing.log_candidate_events(events)
+
+    def _follow_sheet_setup(self, sketch: Path | np.ndarray, rotation: int, canvas_size: tuple[int, int]) -> None:
+        """
+        Forget the held sheet when the source, rotation, or canvas size changes, since the sheet then moves.
+        """
+        # Forget the held sheet when the source, rotation, or canvas size changes, since the sheet then moves in the frame.
+        setup = (name_sheet_source(sketch), rotation, canvas_size)
+        if setup != self._sheet_setup:
+            self._sheet_setup = setup
+            self.sheet_stabilizer.reset()
 
     def _check_drawing_inputs(self, sketch: Path | np.ndarray | None, source: SketchSource, rotation: int,
                               frame_age_seconds: float | None) -> GuidedDrawing:
@@ -661,31 +756,43 @@ class AppController:
         if frame_age_seconds is not None and source != SketchSource.WEBCAM:
             raise SketchLoopError(f"Only a streamed webcam frame has a frame age, got source {source}. Pass no frame age.")
 
+        self._follow_sheet_setup(sketch, rotation, (drawing.record.canvas_width, drawing.record.canvas_height))
         return drawing
 
-    def set_canvas_orientation(self, orientation: str) -> None:
+    def set_canvas_orientation(self, orientation: str, guidance_prompt: str | None = None) -> DrawingView | None:
         """
-        Reorder configured canvas sides before the next drawing starts.
+        Reorder the canvas sides, and restart an open drawing in the new orientation, since a drawing keeps one canvas size.
 
         Args:
             orientation (str): Landscape for a wide canvas or Portrait for a tall canvas.
+            guidance_prompt (str | None, optional): Not used, since the drawing keeps its saved Guidance versions.
+                Defaults to None.
 
         Returns:
-            None: The controller retains the selected canvas dimensions.
+            DrawingView | None: The new drawing when an open drawing was restarted, else None.
         """
-        # Refuse a shape change while recorded captures and suggestions depend on the current canvas.
         if orientation not in ("Landscape", "Portrait"):
             raise SketchLoopError("Choose Landscape or Portrait.")
 
-        if self._find_open_drawing() is not None:
-            raise SketchLoopError("Finish the current drawing before changing its orientation.")
-
         # Preserve the configured side lengths, including square canvases, and change only their order.
         short_side, long_side = sorted(self.canvas_size)
-        self.canvas_size = (short_side, long_side) if orientation == "Portrait" else (long_side, short_side)
+        wanted = (short_side, long_side) if orientation == "Portrait" else (long_side, short_side)
+        drawing = self._find_open_drawing()
+        if drawing is None or wanted == self.canvas_size:
+            self.canvas_size = wanted
+            return None
 
-    def start_drawing(self, name: str, condition: StudyCondition | None = None, *,
-                      initial_prompt: str | None = None) -> DrawingView:
+        # Finish the open drawing as it is, then open the next drawing of the same experiment with the same condition and
+        # Initial prompt in the new orientation.
+        record, session = drawing.record, self.session
+        drawing.finish(None, end=DrawingEnd.RESTARTED, candidate_events=self._list_runner_drops())
+        self._close_runner(None)
+        self.sheet_stabilizer.reset()
+        self.canvas_size = wanted
+        restarted = self._start_candidate_drawing(session, record.suggestions_enabled, record.study, record.initial_prompt)
+        return build_drawing_view(restarted, session.name)
+
+    def start_drawing(self, name: str, condition: StudyCondition | None = None, *, initial_prompt: str) -> DrawingView:
         """
         Start a named experiment as a new session folder and open its first drawing, as a study drawing when given a condition.
 
@@ -693,84 +800,442 @@ class AppController:
             name (str): Experiment name, such as participant1_car, which also names the session folder.
             condition (StudyCondition | None, optional): Study condition, where without AI the drawing offers no suggestions, or
                 None outside study mode. Defaults to None.
-            initial_prompt (str | None, optional): Starting text to freeze, or None for legacy callers. Defaults to None.
+            initial_prompt (str): Initial prompt naming what will be drawn, required and fixed for the drawing.
 
         Returns:
             DrawingView: The open drawing as the page shows it.
         """
-        # Check the name and condition, then claim the name in a new session, so a refusal leaves the current drawing open.
+        # Check the name, condition, and Initial prompt, then claim the name, so a refusal leaves the current drawing open.
         name = check_experiment_name(name)
         study = DrawingStudy(condition=condition) if condition is not None else None
+        if not initial_prompt.strip():
+            raise SketchLoopError(NO_INITIAL_PROMPT_MESSAGE)
+
         # A session that saved nothing has not recorded the generator's setup yet, so the named session records it instead.
         unsaved = self.session.session_record is None
         setup_seconds = self.session.generator_setup_seconds if unsaved else Unavailable(SETUP_REUSED_REASON)
         session = SketchSession(self.generator, self.store, self.evaluator, preprocessor=self.preprocessor,
                                 generator_setup_seconds=setup_seconds, name=name)
 
-        # End the open drawing, then start drawing 1 of the named session, with no stroke suggester without AI.
+        # End the open drawing, then start drawing 1 of the named session, with no AI help without AI.
         self._end_open_drawing()
         self.session = session
-        width, height = self.canvas_size
         offers_ai = study is None or study.condition == StudyCondition.AI
-        drawing = session.start_drawing(self.stroke_suggester if offers_ai else None, canvas_width=width, canvas_height=height,
-                                        save_interval_seconds=self.save_interval_seconds, follow_detector=self.follow_detector,
-                                        study=study, initial_prompt=initial_prompt)
+        drawing = self._start_candidate_drawing(session, offers_ai, study, initial_prompt)
 
         # Forget the cached prompt list, so the first prompt suggestion of the experiment runs the suggester.
         self._suggestions, self._suggestion_index, self._suggested_signature = (), 0, None
         return build_drawing_view(drawing, session.name)
 
-    def save_guidance_prompt(self, prompt: str, experiment: str | None, drawing_number: int) -> None:
-        # Refuse edits sent by an old tab after a different drawing has started.
+    def _start_candidate_drawing(self, session: SketchSession, offers_ai: bool, study: DrawingStudy | None,
+                                 initial_prompt: str) -> GuidedDrawing:
         """
-        Save guidance only for the expected open drawing.
+        Start the session's next drawing at the current canvas size, with its own candidate runner when it offers AI.
 
         Args:
-            prompt (str): Guidance text to save.
-            experiment (str | None): Expected experiment name.
-            drawing_number (int): Expected drawing number.
+            session (SketchSession): Session the drawing belongs to.
+            offers_ai (bool): Whether the drawing gets hidden candidates.
+            study (DrawingStudy | None): Study condition or None.
+            initial_prompt (str): Initial prompt fixed for the drawing.
 
         Returns:
-            None: None.
+            GuidedDrawing: The open drawing.
         """
+        # A drawing gets hidden candidates only with AI, generated by its own runner thread from Start.
+        width, height = self.canvas_size
+        generator = self.candidate_generator if offers_ai else None
+        drawing = session.start_drawing(generator, canvas_width=width, canvas_height=height,
+                                        save_interval_seconds=self.save_interval_seconds, follow_detector=self.follow_detector,
+                                        study=study, initial_prompt=initial_prompt, pool_policy=self.pool_policy,
+                                        reveal_params=self.reveal_params, sheet_stabilizer=self.sheet_stabilizer)
+        self._latest_reveal, self._newest_frame = None, None
+        if generator is not None:
+            self._runner = CandidateRunner(generator, drawing, self.pool_policy, self.reveal_params, self.follow_detector,
+                                           take_frame=self._take_newest_frame)
+            self._runner.set_paused(self.generation_paused)
+            self._runner.start_thread()
+        return drawing
+
+    def _remember_frame(self, sketch: Path | np.ndarray, source: SketchSource, rotation: int,
+                        frame_age_seconds: float | None) -> None:
+        """
+        Keep the frame as the newest one, with the time it arrived.
+        """
+        self._newest_frame = ReceivedFrame(sketch=sketch, source=source, rotation=rotation, frame_age_seconds=frame_age_seconds,
+                                           arrived_seconds=time.monotonic())
+
+    def _take_newest_frame(self) -> LiveFrame | None:
+        """
+        Encode the newest frame as PNG, as a lasso's frame is, aging a webcam frame by the time since it arrived.
+
+        Returns:
+            LiveFrame | None: The newest frame, or None before any arrived in this drawing.
+        """
+        # Encode the newest frame as PNG, as a lasso's frame is, aging a webcam frame by the time since it arrived.
+        newest = self._newest_frame
+        if newest is None:
+            return None
+
+        age = newest.frame_age_seconds
+        age = age + time.monotonic() - newest.arrived_seconds if age is not None else None
+        return LiveFrame(captured=capture_browser_sketch(newest.sketch), source=newest.source, rotation=newest.rotation,
+                         frame_age_seconds=age)
+
+    def _find_shown_drawing(self, experiment: str | None, drawing_number: int) -> GuidedDrawing:
+        """
+        Return the open drawing, refusing a tab that shows another experiment or drawing.
+
+        Args:
+            experiment (str | None): Experiment name the tab shows.
+            drawing_number (int): Drawing number the tab shows.
+
+        Returns:
+            GuidedDrawing: The open drawing the tab shows.
+        """
+        # Refuse a call from a tab that shows another experiment or drawing than the open one.
         drawing = self._find_open_drawing()
         if drawing is None or self.session.name != experiment or drawing.record.number != drawing_number:
-            raise SketchLoopError("This drawing is no longer open. Reload the page before editing guidance.")
+            raise SketchLoopError(STALE_DRAWING_MESSAGE)
 
-        drawing.save_guidance_prompt(prompt)
+        return drawing
 
-    def suggest_strokes(self, sketch: Path | np.ndarray | None, source: SketchSource, prompt: str, *, rotation: int,
-                        seed: int | None = None, frame_age_seconds: float | None = None,
-                        prompt_suggestion_id: str | None = None) -> SuggestionView:
+    def _find_runner(self, experiment: str | None, drawing_number: int) -> tuple[GuidedDrawing, CandidateRunner]:
         """
-        Suggest how to continue the open drawing from the current sketch and the prompt as typed.
+        Return the tab's open drawing and its candidate runner, refusing a drawing without hidden candidates.
+
+        Args:
+            experiment (str | None): Experiment name the tab shows.
+            drawing_number (int): Drawing number the tab shows.
+
+        Returns:
+            tuple[GuidedDrawing, CandidateRunner]: The open drawing and its runner.
+        """
+        # Reveals need the tab's open drawing and its runner, which only an AI drawing with hidden candidates has.
+        drawing = self._find_shown_drawing(experiment, drawing_number)
+        if self._runner is None:
+            raise SketchLoopError(SUGGESTIONS_OFF_MESSAGE)
+
+        return drawing, self._runner
+
+    def reset_suggestions(self, experiment: str | None, drawing_number: int) -> None:
+        """
+        Clear the shown pieces and every hidden candidate of the open AI drawing, and start generating from the beginning.
+
+        Args:
+            experiment (str | None): Experiment name the tab shows.
+            drawing_number (int): Drawing number the tab shows.
+
+        Returns:
+            None: No return value.
+        """
+        # End the visible pieces, then replace the runner with a new one, which starts with a fresh batch.
+        drawing, runner = self._find_runner(experiment, drawing_number)
+        drawing.clear_reveals()
+        drawing.log_candidate_events(runner.close(DropReason.RESET))
+        self._latest_reveal = None
+        self._runner = CandidateRunner(self.candidate_generator, drawing, self.pool_policy, self.reveal_params,
+                                       self.follow_detector, take_frame=self._take_newest_frame)
+        self._runner.set_paused(self.generation_paused)
+        self._runner.start_thread()
+
+    def set_generation_paused(self, paused: bool) -> None:
+        """
+        Pause or resume generating suggestion images, keeping the ready ones, for this drawing and the ones after it.
+        """
+        self.generation_paused = paused
+        if self._runner is not None:
+            self._runner.set_paused(paused)
+
+    def save_guidance_prompt(self, guidance_prompt: str, experiment: str | None, drawing_number: int) -> None:
+        """
+        Save the Guidance prompt as a version of the tab's drawing, which the runner uses once it has settled.
+
+        Args:
+            guidance_prompt (str): Guidance prompt text as typed.
+            experiment (str | None): Experiment name the tab shows.
+            drawing_number (int): Drawing number the tab shows.
+
+        Returns:
+            None: No return value.
+        """
+        # Save the edit as a Guidance prompt version, which the runner uses once it has settled.
+        drawing = self._find_shown_drawing(experiment, drawing_number)
+        version = drawing.save_guidance_prompt(guidance_prompt)
+        if self._runner is not None:
+            self._runner.adopt_prompt(version, guidance_prompt)
+
+    def _build_reveal_view(self, drawing: GuidedDrawing, lasso: int, outcome: RevealOutcome, reveal: int | None) -> RevealView:
+        """
+        Remember the outcome for the status line and describe it for the page.
+
+        Args:
+            drawing (GuidedDrawing): Open drawing.
+            lasso (int): Lasso number.
+            outcome (RevealOutcome): What the lasso or Another suggestion gave.
+            reveal (int | None): Reveal number when revealed, else None.
+
+        Returns:
+            RevealView: The outcome as the page shows it.
+        """
+        # Remember the outcome for the status line, which follows a waiting lasso until it resolves.
+        self._latest_reveal = (lasso, outcome)
+        color = drawing.record.reveals[reveal - 1].color if reveal is not None else None
+        return RevealView(drawing=drawing.record.number, lasso=lasso, outcome=outcome, reveal=reveal, color=color,
+                          is_fake=self.candidate_generator.identity.is_fake)
+
+    def reveal_in_lasso(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int,
+                        points: Sequence[Sequence[int]], experiment: str | None, drawing_number: int,
+                        frame_age_seconds: float | None = None) -> RevealView:
+        """
+        Capture the frame, record the lasso, and reveal a piece from the pool, or make the lasso wait for a candidate.
 
         Args:
             sketch (Path | np.ndarray | None): Webcam frame or uploaded file.
             source (SketchSource): Where the sketch came from.
-            prompt (str): The prompt box text exactly as typed, possibly empty.
             rotation (int): Degrees to turn the sketch clockwise.
-            seed (int | None, optional): Seed for the suggestion, or None for random. Defaults to None.
+            points (Sequence[Sequence[int]]): Lasso points as x and y canvas pixels.
+            experiment (str | None): Experiment name the tab shows.
+            drawing_number (int): Drawing number the tab shows.
             frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
-            prompt_suggestion_id (str | None, optional): ID of the prompt suggestion the page wrote into its prompt box, or
-                None. Defaults to None.
 
         Returns:
-            SuggestionView: The suggestion's status line, part count, and number.
+            RevealView: Revealed, preparing while the lasso waits, or unavailable when the generator stopped.
         """
-        # Check the inputs before reading any file, then suggest with the prompt box text exactly as typed, empty included.
-        drawing = self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
+        # Check the tab, the frame, and the loop before capturing anything.
+        drawing, runner = self._find_runner(experiment, drawing_number)
+        self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
+        record = drawing.record
+        checked = check_lasso(points, record.canvas_width, record.canvas_height, self.reveal_params)
+        self._remember_frame(sketch, source, rotation, frame_age_seconds)
 
-        # Preserve both raw fields and record the combined model input in the suggestion request.
-        if drawing.record.initial_prompt is not None:
-            drawing.save_guidance_prompt(prompt)
-            initial = drawing.record.initial_prompt
-            prompt = f"Initial prompt: {initial}\nGuidance prompt: {prompt}" if initial and prompt else initial or prompt
+        # Capture the frame, record the lasso, and reveal from the pool, which an unavailable generator still offers.
+        capture, canvas = drawing.take_reveal_capture(capture_browser_sketch(sketch), source=source, rotation=rotation,
+                                                      frame_age_seconds=frame_age_seconds)
+        lasso = drawing.record_lasso(checked, capture.number).number
+        reveal = drawing.reveal(lasso, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
+                                candidates=runner.snapshot())
+        if reveal is not None:
+            return self._build_reveal_view(drawing, lasso, RevealOutcome.REVEALED, reveal.number)
 
-        captured = capture_browser_sketch(sketch)
-        suggestion = drawing.suggest(captured, source=source, rotation=rotation, prompt=prompt, seed=seed,
-                                     frame_age_seconds=frame_age_seconds, prompt_suggestion_id=prompt_suggestion_id)
-        return build_suggestion_view(drawing.record.number, suggestion)
+        # With nothing usable, an unavailable generator fails the lasso, and otherwise it waits for its own candidate.
+        if runner.describe().state == RunnerState.UNAVAILABLE:
+            drawing.set_lasso_status(lasso, LassoStatus.FAILED)
+            return self._build_reveal_view(drawing, lasso, RevealOutcome.UNAVAILABLE, None)
+
+        runner.wait_for_lasso(lasso, capture.number, canvas)
+        return self._build_reveal_view(drawing, lasso, RevealOutcome.PREPARING, None)
+
+    def reveal_another(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int, lasso: int,
+                       experiment: str | None, drawing_number: int, frame_age_seconds: float | None = None) -> RevealView:
+        """
+        Replace the lasso's piece with the best candidate not yet shown in it, on a fresh capture.
+
+        Args:
+            sketch (Path | np.ndarray | None): Webcam frame or uploaded file.
+            source (SketchSource): Where the sketch came from.
+            rotation (int): Degrees to turn the sketch clockwise.
+            lasso (int): Lasso number.
+            experiment (str | None): Experiment name the tab shows.
+            drawing_number (int): Drawing number the tab shows.
+            frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
+
+        Returns:
+            RevealView: Revealed, or none when no other candidate is usable.
+        """
+        # Check the tab, the frame, and the lasso before capturing anything.
+        drawing, runner = self._find_runner(experiment, drawing_number)
+        self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
+        if not 1 <= lasso <= len(drawing.record.lassos):
+            raise SketchLoopError(f"Lasso {lasso} is not part of this drawing. Draw a new loop.")
+
+        # The fresh capture is the new piece's baseline, and only candidates not yet shown in the lasso compete.
+        capture, canvas = drawing.take_reveal_capture(capture_browser_sketch(sketch), source=source, rotation=rotation,
+                                                      frame_age_seconds=frame_age_seconds)
+        reveal = drawing.reveal(lasso, request=RevealRequest.ANOTHER, baseline_capture=capture.number, canvas=canvas,
+                                candidates=runner.snapshot())
+        if reveal is None:
+            return self._build_reveal_view(drawing, lasso, RevealOutcome.NONE, None)
+
+        return self._build_reveal_view(drawing, lasso, RevealOutcome.REVEALED, reveal.number)
+
+    def dismiss_at(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int, x: int, y: int,
+                   experiment: str | None, drawing_number: int, frame_age_seconds: float | None = None) -> int | None:
+        """
+        Hide the visible piece under a click and end its window, taking a capture only on a hit.
+
+        Args:
+            sketch (Path | np.ndarray | None): Webcam frame or uploaded file.
+            source (SketchSource): Where the sketch came from.
+            rotation (int): Degrees to turn the sketch clockwise.
+            x (int): Click column in canvas pixels.
+            y (int): Click row in canvas pixels.
+            experiment (str | None): Experiment name the tab shows.
+            drawing_number (int): Drawing number the tab shows.
+            frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
+
+        Returns:
+            int | None: Number of the dismissed reveal, or None when the click hit no piece.
+        """
+        # A click on a visible piece hides it and ends its window, with a capture taken only on a hit.
+        drawing, _ = self._find_runner(experiment, drawing_number)
+        self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
+        dismissed = drawing.dismiss(capture_browser_sketch(sketch), source=source, rotation=rotation, x=x, y=y,
+                                    frame_age_seconds=frame_age_seconds)
+        return dismissed.number if dismissed is not None else None
+
+    def show_next_at(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int, x: int, y: int,
+                     experiment: str | None, drawing_number: int, frame_age_seconds: float | None = None) -> RevealView | None:
+        """
+        Replace the visible piece under a click with the next suggestion for its lasso, or do nothing off every piece.
+
+        Args:
+            sketch (Path | np.ndarray | None): Webcam frame or uploaded file.
+            source (SketchSource): Where the sketch came from.
+            rotation (int): Degrees to turn the sketch clockwise.
+            x (int): Click column in canvas pixels.
+            y (int): Click row in canvas pixels.
+            experiment (str | None): Experiment name the tab shows.
+            drawing_number (int): Drawing number the tab shows.
+            frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
+
+        Returns:
+            RevealView | None: The next piece's outcome, or None when the click hit no piece.
+        """
+        drawing, _ = self._find_runner(experiment, drawing_number)
+        hit = drawing.find_piece_at(x, y)
+        if hit is None:
+            return None
+
+        lasso = drawing.record.reveals[hit - 1].lasso
+        return self.reveal_another(sketch, source, rotation=rotation, lasso=lasso, experiment=experiment,
+                                   drawing_number=drawing_number, frame_age_seconds=frame_age_seconds)
+
+    def find_newest_hidden_id(self) -> str | None:
+        """
+        Return the ID of the newest hidden candidate, or None without one, so the hidden images view sees a new one arrive.
+        """
+        runner = self._runner
+        pool = runner.snapshot() if runner is not None else ()
+        return pool[-1].id if pool else None
+
+    def show_hidden_image(self, index: int) -> tuple[np.ndarray | None, int, str]:
+        """
+        Return the open drawing's hidden image at the index, newest first and wrapping around, for the hidden images view.
+
+        Args:
+            index (int): Position from the newest image, wrapped around the pool.
+
+        Returns:
+            tuple[np.ndarray | None, int, str]: The RGB image cropped to the canvas, its 1-based position, and a
+                caption, or None, 0, and a caption without hidden images.
+        """
+        # Read the pool's images as generated, cropped to the canvas, newest first.
+        runner = self._runner
+        pool = list(reversed(runner.snapshot())) if runner is not None else []
+        if not pool:
+            return None, 0, "No hidden images yet."
+
+        position = index % len(pool)
+        result = pool[position].result
+        left, top, width, height = result.canvas_box
+        bgr = cv2.imdecode(np.frombuffer(result.payloads[result.output.path], np.uint8), cv2.IMREAD_COLOR)
+        rgb = cv2.cvtColor(bgr[top:top + height, left:left + width], cv2.COLOR_BGR2RGB)
+        return rgb, position + 1, f"Hidden image {position + 1} of {len(pool)}, newest first. Click it for the next one."
+
+    def describe_candidates(self) -> CandidateStatusView:
+        """
+        Report the open drawing's hidden candidates for the status line, with any problem worded for the experimenter.
+
+        Returns:
+            CandidateStatusView: The runner's state, pool, latest lasso outcome, visible pieces, and problem.
+        """
+        # Without an open drawing's runner there is nothing to report.
+        drawing = self._find_open_drawing()
+        runner = self._runner
+        if drawing is None or runner is None:
+            return CandidateStatusView(state=None, job_kind=None, pool_count=0, latest_lasso=None, latest_outcome=None,
+                                       visible_reveals=0, problem=None)
+
+        # A lasso that was preparing reports what its recorded status became.
+        status = runner.describe()
+        lasso, outcome = self._latest_reveal or (None, None)
+        if lasso is not None and outcome == RevealOutcome.PREPARING:
+            outcome = LASSO_OUTCOMES[drawing.record.lassos[lasso - 1].status]
+        problem = None
+
+        # Only a stopped runner needs a restart, while a fault it recovers from clears with the next candidate.
+        if status.problem and status.state == RunnerState.UNAVAILABLE:
+            problem = add_next_step(f"Candidate generation stopped: {status.problem}")
+        elif status.problem:
+            problem = f"Candidate generation hit a problem and keeps trying: {status.problem}"
+        return CandidateStatusView(state=status.state, job_kind=status.job_kind, pool_count=status.pool_count,
+                                   pool_size=status.pool_size, job_seconds=status.job_seconds,
+                                   typical_job_seconds=status.typical_job_seconds, latest_lasso=lasso, latest_outcome=outcome,
+                                   visible_reveals=drawing.visible_reveal_count, problem=problem)
+
+    def _start_generator(self) -> None:
+        """
+        Start the candidate generator and record whether it is ready or why it failed.
+
+        Returns:
+            None: No return value.
+        """
+        # Any error, typed or not, means the generator could not start, which the experimenter then sees.
+        try:
+            self.candidate_generator.start()
+            readiness, problem = GeneratorReadiness.READY, None
+        except Exception as error:
+            readiness = GeneratorReadiness.FAILED
+            problem = add_next_step(f"The candidate generator could not start: {describe_error(error)}")
+        with self._readiness_lock:
+            self._generator_readiness, self._generator_problem = readiness, problem
+
+    def start_candidate_generator(self) -> None:
+        """
+        Start the candidate generator once, in the background, so the page opens while its model loads.
+
+        Returns:
+            None: No return value.
+        """
+        # Start the generator once, in the background, so the page opens while its model loads.
+        with self._readiness_lock:
+            if self._generator_starter is not None:
+                return
+
+            self._generator_starter = threading.Thread(target=self._start_generator, name="generator-start", daemon=True)
+        self._generator_starter.start()
+
+    @property
+    def generator_readiness(self) -> GeneratorReadiness:
+        """
+        Return whether the candidate generator is starting, ready, or failed.
+        """
+        with self._readiness_lock:
+            return self._generator_readiness
+
+    @property
+    def generator_problem(self) -> str | None:
+        """
+        Return why the candidate generator could not start, or None.
+        """
+        with self._readiness_lock:
+            return self._generator_problem
+
+    def close(self) -> None:
+        """
+        Stop the open drawing's runner and save its drops, leaving the drawing open on disk, then stop the generator.
+
+        Returns:
+            None: No return value.
+        """
+        # Stop the open drawing's runner and save its drops, leaving the drawing open on disk, then stop the generator.
+        drawing = self._find_open_drawing()
+        self._close_runner(drawing)
+        try:
+            if drawing is not None:
+                drawing.save()
+        finally:
+            self.candidate_generator.close()
 
     def record_drawing_capture(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int,
                                frame_age_seconds: float | None = None) -> CaptureView | None:
@@ -785,7 +1250,7 @@ class AppController:
 
         Returns:
             CaptureView | None: The saved capture, or None when no drawing is open, there is no frame, the last capture is
-                less than 0.8 of the save interval old, another call is saving one, or a suggestion is running.
+                less than 0.8 of the save interval old, another call is saving one, or a reveal is running.
         """
         # Let one call save at a time, and turn away calls from other tabs or a fast timer instead of making them wait.
         if not self._capture_lock.acquire(blocking=False):
@@ -797,6 +1262,8 @@ class AppController:
             if drawing is None or sketch is None:
                 return None
 
+            # Keep every frame as the newest one, which a piece revealed after a wait takes as its baseline.
+            self._remember_frame(sketch, source, rotation, frame_age_seconds)
             since_last = drawing.seconds_since_last_capture
             if since_last is not None and since_last < CAPTURE_DUE_SHARE * drawing.record.save_interval_seconds:
                 return None
@@ -811,7 +1278,7 @@ class AppController:
 
     def preview_guided_sketch(self, sketch: Path | np.ndarray | None, rotation: int) -> bytes | None:
         """
-        Compose the live sketch in the paper frame with the open suggestion's overlay.
+        Compose the live sketch in the paper frame with the visible reveals' overlay.
 
         Args:
             sketch (Path | np.ndarray | None): Webcam frame or uploaded file.
@@ -823,50 +1290,67 @@ class AppController:
         if sketch is None:
             return None
 
-        # Warp the frame to the paper canvas by its corners only, without alignment, since this runs every capture interval.
+        # Warp the frame to the paper canvas by the held sheet, without alignment, since this runs every capture interval.
         # Outside a drawing, show the plain paper canvas, so the sketch is visible before Start.
         drawing = self._find_open_drawing()
+        canvas_size = self.canvas_size if drawing is None else (drawing.record.canvas_width, drawing.record.canvas_height)
+        self._follow_sheet_setup(sketch, rotation, canvas_size)
         try:
             _, payload = encode_frame(sketch) if isinstance(sketch, np.ndarray) else load_sketch_file(sketch)
+            canvas = make_paper_canvas(payload, rotation, *canvas_size, stabilizer=self.sheet_stabilizer)
             if drawing is None:
-                return make_paper_canvas(payload, rotation, *self.canvas_size).payload
+                flattened = flatten_shading(decode_grayscale(canvas.payload))
+                return encode_grayscale_png(flattened, "preview.png", "The sketch preview cannot be encoded as PNG.")[1]
 
-            canvas = make_paper_canvas(payload, rotation, drawing.record.canvas_width, drawing.record.canvas_height)
-            return drawing.compose_preview(canvas)
+            preview = drawing.compose_preview(canvas)
+
+            # The open drawing's runner watches the same frames to tell drawing from settling.
+            runner = self._runner
+            if runner is not None:
+                runner.observe(canvas)
+            return preview
         except (SketchLoopError, OSError, ValueError):
             return None
 
     def finish_drawing(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int,
-                       frame_age_seconds: float | None = None, prompt: str | None = None,
+                       frame_age_seconds: float | None = None, guidance_prompt: str | None = None,
                        prompt_suggestion_id: str | None = None) -> DrawingView:
         """
-        Finish the open drawing, keeping the current sketch as its final capture when there is one, and the final prompt.
+        Finish the open drawing, keeping the current sketch as its final capture when there is one, and the final guidance.
 
         Args:
             sketch (Path | np.ndarray | None): Webcam frame or uploaded file, or None to finish without a capture.
             source (SketchSource): Where the sketch came from.
             rotation (int): Degrees to turn the sketch clockwise.
             frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
-            prompt (str | None, optional): Prompt box text at finish, empty included, or None when the page sent none.
-                Defaults to None.
+            guidance_prompt (str | None, optional): Guidance prompt text at finish, empty included, or None when the page
+                sent none. Defaults to None.
             prompt_suggestion_id (str | None, optional): ID of the prompt suggestion the page wrote into its prompt box, or
                 None. Defaults to None.
 
         Returns:
             DrawingView: The finished drawing as the page shows it.
         """
-        # Finish with a final capture when a frame exists, and without one otherwise.
+        # Check any frame before anything changes.
         drawing = self._find_open_drawing()
         if drawing is None:
             raise SketchLoopError(NO_DRAWING_MESSAGE)
 
         if sketch is not None:
             self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
-            drawing.finish(capture_browser_sketch(sketch), source=source, rotation=rotation, frame_age_seconds=frame_age_seconds,
-                           prompt=prompt, prompt_suggestion_id=prompt_suggestion_id)
-        else:
-            drawing.finish(None, prompt=prompt, prompt_suggestion_id=prompt_suggestion_id)
 
+        # Finish with a final capture when a frame exists, saving the runner's drops with it, and stop the runner only once
+        # saved, so a failed save leaves the drawing open with suggestions working.
+        dropped = self._list_runner_drops()
+        if sketch is not None:
+            drawing.finish(capture_browser_sketch(sketch), source=source, rotation=rotation, frame_age_seconds=frame_age_seconds,
+                           prompt=guidance_prompt, prompt_suggestion_id=prompt_suggestion_id, candidate_events=dropped)
+        else:
+            drawing.finish(None, prompt=guidance_prompt, prompt_suggestion_id=prompt_suggestion_id, candidate_events=dropped)
+        self._close_runner(None)
+
+        # The next drawing gets a fresh sheet, so find it anew instead of holding this one's position.
+        self.sheet_stabilizer.reset()
         return build_drawing_view(drawing, self.session.name)
 
     def latest_drawing(self) -> DrawingView | None:

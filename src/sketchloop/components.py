@@ -9,17 +9,20 @@ from typing import Final, TypeAlias
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, GenerationMode, ModelSource, TorchPrecision
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
+from sketchloop.candidate_generators.controlnet import ControlNetCandidateGenerator
+from sketchloop.candidate_generators.sd_image import SketchImageCandidateGenerator
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_pool import PoolPolicy
+from sketchloop.candidates import CandidateGenerator
 from sketchloop.capture import CameraCapture, CaptureSource, FileCapture
 from sketchloop.evaluation import Evaluator, NoOpEvaluator
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvaluator
 from sketchloop.experiments import ExperimentStore, FolderStore
 from sketchloop.generation import Generator
 from sketchloop.preprocessing import MinimalPreprocessor, Preprocessor, StrokePreprocessor
-from sketchloop.settings import (CaptureSettings, PreprocessingSettings, Settings, SettingsError, StorageSettings,
-                                 join_choices)
-from sketchloop.stroke_suggesters.controlnet import ControlNetStrokeSuggester
-from sketchloop.stroke_suggesters.fake import FakeStrokeSuggester
-from sketchloop.stroke_suggestion import StrokeSuggester
+from sketchloop.reveal import RevealParams
+from sketchloop.settings import (CandidateSettings, CaptureSettings, PreprocessingSettings, Settings, SettingsError,
+                                 StorageSettings, join_choices)
 from sketchloop.suggestion import FlorenceSuggester, PromptSuggester, TemplateSuggester
 
 
@@ -31,8 +34,8 @@ CaptureFactory: TypeAlias = Callable[[CaptureSettings, Path | None], CaptureSour
 PreprocessorFactory: TypeAlias = Callable[[PreprocessingSettings], Preprocessor]
 EvaluatorFactory: TypeAlias = Callable[[Settings], Evaluator]
 StoreFactory: TypeAlias = Callable[[StorageSettings], ExperimentStore]
-StrokeSuggesterFactory: TypeAlias = Callable[[Settings], StrokeSuggester]
 PromptSuggesterFactory: TypeAlias = Callable[[Settings], PromptSuggester]
+CandidateGeneratorFactory: TypeAlias = Callable[[Settings], CandidateGenerator]
 
 
 def make_diffusers_generator(settings: Settings, generator_class: type[DiffusersSketchGenerator]) -> Generator:
@@ -51,12 +54,28 @@ def make_diffusers_generator(settings: Settings, generator_class: type[Diffusers
                            precision=TorchPrecision(options.precision) if options.precision else None)
 
 
-def make_controlnet_stroke_suggester(settings: Settings) -> StrokeSuggester:
+def make_sd_image_candidate_generator(settings: Settings) -> CandidateGenerator:
     """
-    Create a ControlNet stroke suggester with the configured local models and precision.
+    Create the SD image candidate generator with its own instance of the configured image backend.
     """
-    precision = settings.stroke_suggester.controlnet.precision
-    return ControlNetStrokeSuggester(settings.models.dir, precision=TorchPrecision(precision) if precision else None)
+    # Its own instance of the configured image backend, which loads its model only at the first hidden image.
+    return SketchImageCandidateGenerator(make_generator(settings))
+
+
+def make_controlnet_candidate_generator(settings: Settings) -> CandidateGenerator:
+    """
+    Create the ControlNet candidate generator, warmed up at the configured canvas in both orientations.
+
+    Args:
+        settings (Settings): Settings with the models folder and canvas size.
+
+    Returns:
+        CandidateGenerator: The generator, with no model loaded yet.
+    """
+    # Warm up at the configured canvas in both orientations, since the page can swap them.
+    width, height = settings.drawing.canvas_width, settings.drawing.canvas_height
+    sizes = tuple(dict.fromkeys(((width, height), (height, width))))
+    return ControlNetCandidateGenerator(settings.models.dir, warm_up_sizes=sizes)
 
 
 def make_file_capture(settings: CaptureSettings, sketch_file: Path | None) -> CaptureSource:
@@ -98,13 +117,14 @@ EVALUATORS: Final[dict[str, EvaluatorFactory]] = {
 STORES: Final[dict[str, StoreFactory]] = {
     "folder": lambda settings: FolderStore(settings.runs_dir)
 }
-STROKE_SUGGESTERS: Final[dict[str, StrokeSuggesterFactory]] = {
-    "fake": lambda settings: FakeStrokeSuggester(),
-    "controlnet": make_controlnet_stroke_suggester,
-}
 PROMPT_SUGGESTERS: Final[dict[str, PromptSuggesterFactory]] = {
     "templates": lambda settings: TemplateSuggester(),
     "florence": lambda settings: FlorenceSuggester(settings.models.dir),
+}
+CANDIDATE_GENERATORS: Final[dict[str, CandidateGeneratorFactory]] = {
+    "fake": lambda settings: FakeCandidateGenerator(),
+    "controlnet": make_controlnet_candidate_generator,
+    "sd-image": make_sd_image_candidate_generator,
 }
 
 
@@ -185,18 +205,38 @@ def make_store(settings: StorageSettings) -> ExperimentStore:
     return STORES[settings.store](settings)
 
 
-def make_stroke_suggester(settings: Settings) -> StrokeSuggester:
-    """
-    Create the configured next-stroke suggester, which reads the models folder from the settings, without loading any model.
-    """
-    return STROKE_SUGGESTERS[settings.stroke_suggester.name](settings)
-
-
 def make_prompt_suggester(settings: Settings) -> PromptSuggester:
     """
     Create the configured prompt suggester, which reads the models folder from the settings, without loading any model.
     """
     return PROMPT_SUGGESTERS[settings.prompt_suggester.name](settings)
+
+
+def make_candidate_generator(settings: Settings) -> CandidateGenerator:
+    """
+    Create the configured hidden-candidate generator without loading any model.
+    """
+    # The factory receives every setting, so a model generator finds the models folder and its own sub-table.
+    return CANDIDATE_GENERATORS[settings.candidates.generator](settings)
+
+
+def make_pool_policy(settings: CandidateSettings) -> PoolPolicy:
+    """
+    Create the candidate pool policy from the candidate settings.
+    """
+    return PoolPolicy(pool_size=settings.pool_size, batch_size=settings.batch_size,
+                      change_threshold_pixels=settings.change_threshold_pixels, settle_seconds=settings.settle_seconds,
+                      prompt_settle_seconds=settings.prompt_settle_seconds, lasso_wait_candidates=settings.lasso_wait_candidates)
+
+
+def make_reveal_params(settings: CandidateSettings) -> RevealParams:
+    """
+    Create the reveal settings, dropping the attachment rule when the settings do not require it.
+    """
+    # Without the attachment rule, any new lines inside the lasso count, scored by their pixels alone.
+    attached_share = RevealParams().min_attached_share if settings.require_attachment else 0.0
+    return RevealParams(max_alignment_cost_pixels=settings.max_alignment_cost_pixels,
+                        min_reveal_pixels=settings.min_reveal_pixels, min_attached_share=attached_share)
 
 
 def check_component_names(settings: Settings, label: str) -> None:
@@ -215,9 +255,8 @@ def check_component_names(settings: Settings, label: str) -> None:
         "preprocessing.name": (settings.preprocessing.name, PREPROCESSORS),
         "evaluator.name": (settings.evaluator.name, EVALUATORS),
         "storage.store": (settings.storage.store, STORES),
-        "stroke_suggester.name": (settings.stroke_suggester.name, STROKE_SUGGESTERS),
-        "stroke_suggester.controlnet.precision": (settings.stroke_suggester.controlnet.precision, list(TorchPrecision)),
         "prompt_suggester.name": (settings.prompt_suggester.name, PROMPT_SUGGESTERS),
+        "candidates.generator": (settings.candidates.generator, CANDIDATE_GENERATORS),
     }
 
     # An unset mode or precision means the device default, so only a set one is checked.

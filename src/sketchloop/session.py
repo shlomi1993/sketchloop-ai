@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
+from sketchloop.candidate_pool import PoolPolicy
+from sketchloop.candidates import CandidateGenerator
 from sketchloop.domain import (SCHEMA_VERSION, GenerationRequest, Guidance, ImageRef, InvalidSelectionError, Iteration,
                                Rotation, SelectionEvent, SketchLoopError, SketchSource, Unavailable, require, require_duration)
 from sketchloop.drawing import GuidedDrawing
@@ -22,8 +24,8 @@ from sketchloop.experiments import (OUTSIDE_SESSION_REASON, SETUP_NOT_MEASURED_R
                                     resolve_prompt_origin)
 from sketchloop.follow import FollowDetector
 from sketchloop.generation import GenerationOutput, Generator
-from sketchloop.preprocessing import PreprocessedSketch, PreprocessingStep, Preprocessor, StrokePreprocessor
-from sketchloop.stroke_suggestion import StrokeSuggester
+from sketchloop.preprocessing import PreprocessedSketch, PreprocessingStep, Preprocessor, SheetStabilizer, StrokePreprocessor
+from sketchloop.reveal import RevealParams
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -348,39 +350,47 @@ class SketchSession:
         self.records[position] = selected_record
         self.selections[latest_id] = selection
 
-    def start_drawing(self, suggester: StrokeSuggester | None, *, canvas_width: int, canvas_height: int,
+    def start_drawing(self, candidate_generator: CandidateGenerator | None, *, canvas_width: int, canvas_height: int,
                       save_interval_seconds: float, follow_detector: FollowDetector | None = None,
-                      study: DrawingStudy | None = None, initial_prompt: str | None = None) -> GuidedDrawing:
-        # Allow one open drawing at a time, so captures and suggestions always belong to a single drawing.
+                      study: DrawingStudy | None = None, initial_prompt: str = "", pool_policy: PoolPolicy | None = None,
+                      reveal_params: RevealParams | None = None,
+                      sheet_stabilizer: SheetStabilizer | None = None) -> GuidedDrawing:
         """
-        Start the next drawing with a fixed canvas and initial prompt.
+        Start the next drawing with a fixed canvas and its Initial prompt.
 
         Args:
-            suggester (StrokeSuggester | None): Stroke suggester or None without AI.
+            candidate_generator (CandidateGenerator | None): Candidate generator or None without AI.
             canvas_width (int): Canvas width in pixels.
             canvas_height (int): Canvas height in pixels.
             save_interval_seconds (float): Seconds between saved captures.
             follow_detector (FollowDetector | None): Follow detector or None for the default.
             study (DrawingStudy | None): Study condition or None.
-            initial_prompt (str | None): Frozen starting text or None for legacy callers.
+            initial_prompt (str): Initial prompt at Start, fixed for the drawing, possibly empty.
+            pool_policy (PoolPolicy | None): Candidate pool policy or None for the default.
+            reveal_params (RevealParams | None): Reveal settings or None for the default.
+            sheet_stabilizer (SheetStabilizer | None): Holder of the sheet every canvas is cut by, or None to cut each
+                canvas by its own frame's sheet.
 
         Returns:
             GuidedDrawing: Newly saved open drawing.
         """
+        # Allow one open drawing at a time, so captures and suggestions always belong to a single drawing.
         if self.drawings and self.drawings[-1].is_open:
             raise SketchLoopError(f"Drawing {self.drawings[-1].record.number} is still open. Finish it before starting another.")
 
         # A study drawing offers AI help exactly in the AI condition, checked before anything is saved.
-        if study is not None and study.condition == StudyCondition.AI and suggester is None:
-            raise SketchLoopError("A study drawing with AI needs a stroke suggester. Configure one or choose without AI.")
-        if study is not None and study.condition == StudyCondition.NO_AI and suggester is not None:
-            raise SketchLoopError("A study drawing without AI cannot have a stroke suggester. Start it with none.")
+        if study is not None and study.condition == StudyCondition.AI and candidate_generator is None:
+            raise SketchLoopError("A study drawing with AI needs a candidate generator. Configure one or choose without AI.")
+        if study is not None and study.condition == StudyCondition.NO_AI and candidate_generator is not None:
+            raise SketchLoopError("A study drawing without AI cannot have a candidate generator. Start it with none.")
 
         # Save the session record first, then number the drawing after the earlier ones.
         self.ensure_session_record()
-        drawing = GuidedDrawing(self.store, self.session_id, len(self.drawings) + 1, suggester, canvas_width=canvas_width,
-                                canvas_height=canvas_height, save_interval_seconds=save_interval_seconds,
-                                follow_detector=follow_detector, study=study, initial_prompt=initial_prompt)
+        drawing = GuidedDrawing(self.store, self.session_id, len(self.drawings) + 1, candidate_generator,
+                                canvas_width=canvas_width, canvas_height=canvas_height,
+                                save_interval_seconds=save_interval_seconds, follow_detector=follow_detector, study=study,
+                                initial_prompt=initial_prompt, pool_policy=pool_policy, reveal_params=reveal_params,
+                                sheet_stabilizer=sheet_stabilizer)
         self.drawings.append(drawing)
         return drawing
 

@@ -19,6 +19,7 @@ from typing import Final
 import sketchloop
 from sketchloop.app import AppController
 from sketchloop.backends.fake import FakeGenerator
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.capture import CapturedSketch, CaptureSource, encode_frame, raw_image_ref
 from sketchloop.domain import (Candidate, GenerationRequest, Guidance, InvalidRecordError, SketchLoopError, SketchSource,
                                Unavailable, UnsupportedConfigurationError, record_no_selection, select_candidates)
@@ -30,7 +31,6 @@ from sketchloop.experiments import (FRAME_AGE_NOT_MEASURED_REASON, OUTSIDE_SESSI
 from sketchloop.generation import Generator
 from sketchloop.preprocessing import PreprocessedSketch, PreprocessingStep, Preprocessor
 from sketchloop.session import SketchSession
-from sketchloop.stroke_suggesters.fake import FakeStrokeSuggester
 
 
 def list_imported_names(module_path: Path) -> set[str]:
@@ -365,7 +365,7 @@ def test_named_session_claims_its_folder_and_records_name(tmp_path: Path) -> Non
     claimed = session.folder.is_dir()
     captured = StillCamera().capture()
     session.run_round(captured.image, captured.payload, Guidance(prompt="chair"), source="file")
-    session.start_drawing(FakeStrokeSuggester(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0)
+    session.start_drawing(FakeCandidateGenerator(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0)
     saved = load_session(session.folder)
 
     # The folder is the stripped name, claimed before anything was saved, and holds the round and the drawing.
@@ -383,22 +383,22 @@ def test_named_session_claims_its_folder_and_records_name(tmp_path: Path) -> Non
 
 def test_session_allows_one_open_drawing_with_a_matching_condition() -> None:
     """
-    A study drawing whose condition disagrees with its suggester saves nothing, and only one drawing is open at a time.
+    A study drawing whose condition disagrees with its candidate generator saves nothing, and only one drawing is open at a time.
     """
     store = MemoryStore()
     session = SketchSession(FakeGenerator(), store)
 
-    # An AI drawing without a stroke suggester, or a no-AI drawing with one, is refused before anything is saved.
-    with pytest.raises(SketchLoopError, match="needs a stroke suggester"):
+    # An AI drawing without a candidate generator, or a no-AI drawing with one, is refused before anything is saved.
+    with pytest.raises(SketchLoopError, match="needs a candidate generator"):
         session.start_drawing(None, canvas_width=512, canvas_height=360, save_interval_seconds=2.0,
                               study=DrawingStudy(condition=StudyCondition.AI))
-    with pytest.raises(SketchLoopError, match="cannot have a stroke suggester"):
-        session.start_drawing(FakeStrokeSuggester(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0,
+    with pytest.raises(SketchLoopError, match="cannot have a candidate generator"):
+        session.start_drawing(FakeCandidateGenerator(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0,
                               study=DrawingStudy(condition=StudyCondition.NO_AI))
     assert (store.sessions, store.drawings, session.drawings) == ({}, {}, []), "A refused study drawing must save nothing"
 
     # A second drawing is refused while the first is open and numbered 2 once the first has finished.
-    first = session.start_drawing(FakeStrokeSuggester(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0)
+    first = session.start_drawing(FakeCandidateGenerator(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0)
     with pytest.raises(SketchLoopError, match="Drawing 1 is still open"):
         session.start_drawing(None, canvas_width=512, canvas_height=360, save_interval_seconds=2.0)
     first.finish(None)
@@ -407,7 +407,7 @@ def test_session_allows_one_open_drawing_with_a_matching_condition() -> None:
     # The session record was saved before the first drawing, and drawings are numbered in order.
     assert session.session_record is not None, "The session record must be saved before a drawing"
     assert [drawing.record.number for drawing in session.drawings] == [1, 2], "Drawings must be numbered from 1"
-    assert not second.record.suggestions_enabled, "A drawing without a suggester has suggestions off"
+    assert not second.record.suggestions_enabled, "A drawing without a candidate generator has suggestions off"
 
 
 def test_session_routes_prompt_suggestions_to_drawing_or_next_round(make_prompt_suggestion: Callable[..., PromptSuggestionRecord]) -> None:  # noqa: E501
@@ -421,7 +421,7 @@ def test_session_routes_prompt_suggestions_to_drawing_or_next_round(make_prompt_
                               prompt_suggestion_id="prompt-a")
     session.run_round(captured.image, captured.payload, Guidance(prompt="a chair, ink"), source=SketchSource.FILE,
                       prompt_suggestion_id="prompt-a")
-    drawing = session.start_drawing(FakeStrokeSuggester(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0,
+    drawing = session.start_drawing(FakeCandidateGenerator(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0,
                                     study=DrawingStudy(condition=StudyCondition.AI))
     in_drawing = session.record_prompt_suggestion(make_prompt_suggestion("a lamp, concept art", "prompt-b"))
     drawing.finish(None)

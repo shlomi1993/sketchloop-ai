@@ -1,43 +1,62 @@
 """
-A guided drawing that records its captures and next-stroke suggestions from its start to its end, and draws their overlay.
+A guided drawing that records its captures, Prompt versions, and reveals from its start to its end, and draws their overlay.
 """
 
 import cv2
-import hashlib
 import numpy as np
 import threading
 import time
 import uuid
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
-from functools import partial
 from pathlib import PurePosixPath
-from typing import Final
+from typing import Final, TypeVar
 
-from sketchloop.capture import CapturedSketch, InvalidSketchError, encode_frame_jpeg
-from sketchloop.domain import (SCHEMA_VERSION, ColorMode, ControlValue, ImageRef, Rotation, SketchLoopError, SketchSource,
-                               Unavailable)
-from sketchloop.experiments import (OUTSIDE_DRAWING_REASON, CaptureRecord, CaptureTrigger, DrawingEnd, DrawingRecord,
-                                    DrawingStudy, ExperimentStore, PromptOrigin, PromptSuggestionRecord, StoreError,
-                                    SuggestionRecord, SuggestionStage, SuggestionStatus, SuggestionWindow, WindowEnd,
-                                    decide_suggestion, describe_stage_failure, resolve_frame_age, resolve_prompt_origin)
-from sketchloop.follow import (PROVISIONAL_RULE, AlignedStrokeFollowDetector, CaptureScores, FollowDetector,
-                               describe_follow_method)
-from sketchloop.preprocessing import PaperCanvas, PreprocessedSketch, decode_grayscale, extract_canvas_strokes, make_paper_canvas
-from sketchloop.stroke_suggestion import (PART_COLORS, StrokeSuggester, StrokeSuggestion, StrokeSuggestionError,
-                                          StrokeSuggestionOutput, StrokeSuggestionRequest)
+from sketchloop.candidate_pool import ACTIVITY_REACH_PIXELS, ACTIVITY_STROKE_PIXELS, PooledCandidate, PoolPolicy
+from sketchloop.candidates import CandidateGenerator
+from sketchloop.capture import CapturedSketch, encode_frame_jpeg
+from sketchloop.domain import SCHEMA_VERSION, Rotation, SketchLoopError, SketchSource, Unavailable
+from sketchloop.experiments import (OUTSIDE_DRAWING_REASON, CandidateEvent, CandidateRecord, CaptureRecord, CaptureTrigger,
+                                    DrawingEnd, DrawingRecord, DrawingStudy, ExperimentStore, LassoRecord, LassoStatus,
+                                    PromptOrigin, PromptSuggestionRecord, PromptVersion, RevealRecord, RevealRequest, StoreError,
+                                    SuggestionStage, SuggestionWindow, WindowEnd, decide_reveal, describe_stage_failure,
+                                    resolve_frame_age, resolve_prompt_origin)
+from sketchloop.experiments.drawings import PART_COLORS
+from sketchloop.follow import (MIN_OCCLUDER_SHARE, PROVISIONAL_RULE, AlignedStrokeFollowDetector, CaptureScores,
+                               FollowDetector, FollowMethod, describe_follow_method, make_ellipse)
+from sketchloop.line_parts import count_skeleton_pixels
+from sketchloop.preprocessing import (PaperCanvas, SheetStabilizer, decode_grayscale, encode_grayscale_png, flatten_shading,
+                                      make_paper_canvas)
+from sketchloop.reveal import (CandidateFit, RevealedLines, RevealParams, describe_reveal_params, fill_lasso, find_dismissed,
+                               find_hidden_area, find_sketch_strokes, fit_to_sketch, keep_thin_strokes, place_candidate,
+                               rank_reveals, reveal_lines)
 
 
-NO_STROKES_MESSAGE: Final = "No strokes found on the paper. Draw something, then ask again."
 CAPTURE_TIMING: Final = "capture"  # Timing key of the time taken to receive and encode the frame
-OVERLAY_FILE: Final = "overlay.png"
-OVERLAY_GROW_PIXELS: Final = 2  # Each part's mask is grown by this much, so thin suggested lines stay visible
-OVERLAY_OPACITY: Final = 0.8  # Share of the overlay color in the preview where a part is drawn
-STROKE_LEVEL: Final = 128  # Pixels of the suggester's input darker than this are strokes
-INTERVAL_JPEG_QUALITY: Final = 90  # JPEG quality of interval captures' raw frames, while suggestion and finish frames stay PNG
+OVERLAY_OPACITY: Final = 0.8  # Share of the overlay color in the preview where a piece is drawn
+REVEAL_PAPER_LEVEL: Final = 235  # Hidden-image pixels at least this light are paper and stay transparent
+REVEAL_INK_LEVEL: Final = 60  # Hidden-image pixels this dark or darker show at full strength
+INTERVAL_JPEG_QUALITY: Final = 90  # JPEG quality of interval captures' raw frames, while reveal and finish frames stay PNG
 JPEG_MEDIA_TYPE: Final = "image/jpeg"
+CANDIDATE_METHOD: Final = ("hidden-candidates", "2")  # Name and version of the hidden-candidate method, bumped when it changes
+LASSO_OUTLINE: Final = (128, 128, 128, 255)  # RGBA of the thin outline around a lasso still waiting for a candidate
+NumberedT = TypeVar("NumberedT", LassoRecord, RevealRecord)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class VisibleReveal:
+    """
+    A revealed piece still on the overlay, with what scoring and the page need until it is dismissed.
+    """
+    number: int  # Reveal number in the drawing
+    color: str  # Overlay color the person sees
+    mask: np.ndarray  # Revealed lines at the canvas size, 255 on the piece
+    patch: np.ndarray  # RGBA pixels of the hidden image the page shows inside the lasso, transparent elsewhere
+    mask_payload: bytes  # PNG bytes of the mask, scored as the reveal's one part
+    baseline: PaperCanvas  # Canvas of the reveal's baseline capture
+    shown_seconds: float  # Seconds from the drawing's start to when it was shown
 
 
 def name_capture_files(number: int, raw_path: str) -> tuple[str, str, str]:
@@ -72,46 +91,6 @@ def compress_interval_frame(captured: CapturedSketch) -> CapturedSketch:
     return CapturedSketch(image=image, payload=payload, capture_seconds=captured.capture_seconds + time.perf_counter() - started)
 
 
-def place_suggestion(suggestion: StrokeSuggestion, payloads: Mapping[str, bytes],
-                     folder: str) -> tuple[StrokeSuggestion, dict[str, bytes]]:
-    """
-    Move a suggestion's bare file names, and the keys of their bytes, under the suggestion's folder.
-
-    Args:
-        suggestion (StrokeSuggestion): Suggestion with bare file names, as the suggester returns it.
-        payloads (Mapping[str, bytes]): Bytes by bare file name.
-        folder (str): Folder relative to the drawing folder, ending in "/".
-
-    Returns:
-        tuple[StrokeSuggestion, dict[str, bytes]]: The placed suggestion and its bytes by placed path.
-    """
-    line_drawing = suggestion.line_drawing
-    if isinstance(line_drawing, ImageRef):
-        line_drawing = replace(line_drawing, path=folder + line_drawing.path)
-    parts = tuple(replace(part, mask=replace(part.mask, path=folder + part.mask.path)) for part in suggestion.parts)
-    placed = replace(suggestion, line_drawing=line_drawing, parts=parts)
-    return placed, {folder + path: payload for path, payload in payloads.items()}
-
-
-def check_suggestion_output(output: StrokeSuggestionOutput, request: StrokeSuggestionRequest) -> None:
-    """
-    Refuse more parts than requested, or an image that is not the canvas size, which the output alone cannot check.
-
-    Args:
-        output (StrokeSuggestionOutput): The suggester's output.
-        request (StrokeSuggestionRequest): Request it answers.
-    """
-    parts, limit = len(output.suggestion.parts), request.max_parts
-    if parts > limit:
-        raise StrokeSuggestionError(f"The stroke suggester returned {parts} parts for at most {limit}. Fix the suggester.")
-
-    # Every mask and the line drawing must overlay the canvas exactly.
-    width, height = request.canvas.width, request.canvas.height
-    for image in output.suggestion.images:
-        if (image.width, image.height) != (width, height):
-            raise StrokeSuggestionError(f"The stroke suggester returned {image.path} at {image.width}x{image.height}, not the {width}x{height} canvas. Fix the suggester.")  # noqa: E501
-
-
 def parse_hex_color(color: str) -> tuple[int, int, int]:
     """
     Turn a "#RRGGBB" color into its red, green, and blue levels.
@@ -119,48 +98,54 @@ def parse_hex_color(color: str) -> tuple[int, int, int]:
     return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
 
 
-def draw_overlay(mask_payloads: Sequence[bytes], width: int, height: int) -> np.ndarray:
+def build_reveal_patch(candidate: PooledCandidate, placed_gray: np.ndarray, area: np.ndarray, color: str) -> np.ndarray:
     """
-    Paint each part's mask, grown slightly, in its part color on a transparent RGBA image, later parts on top.
+    Make the RGBA piece the page shows inside the lasso: a layout-preserving candidate's own pixels, or tinted lines.
 
     Args:
-        mask_payloads (Sequence[bytes]): PNG bytes of each part's mask, by part index.
+        candidate (PooledCandidate): Revealed candidate.
+        placed_gray (np.ndarray): Candidate placed on the canvas in grayscale.
+        area (np.ndarray): Visible lasso area, 255 inside.
+        color (str): Overlay color as "#RRGGBB".
+
+    Returns:
+        np.ndarray: RGBA pixels at the canvas size, transparent outside the area.
+    """
+    # A candidate drawn over the sketch shows its own color pixels inside the lasso, and other candidates their lines tinted.
+    height, width = area.shape
+    patch = np.zeros((height, width, 4), dtype=np.uint8)
+    if candidate.result.preserves_layout:
+        left, top, canvas_width, canvas_height = candidate.result.canvas_box
+        bgr = cv2.imdecode(np.frombuffer(candidate.result.payloads[candidate.result.output.path], np.uint8), cv2.IMREAD_COLOR)
+        patch[..., :3] = cv2.cvtColor(bgr[top:top + canvas_height, left:left + canvas_width], cv2.COLOR_BGR2RGB)
+        patch[..., 3] = np.where(area > 0, 255, 0)
+        return patch
+
+    strength = np.clip((REVEAL_PAPER_LEVEL - placed_gray.astype(np.float32)) / (REVEAL_PAPER_LEVEL - REVEAL_INK_LEVEL), 0, 1)
+    patch[..., :3] = parse_hex_color(color)
+    patch[..., 3] = np.where(area > 0, strength * 255, 0).astype(np.uint8)
+    return patch
+
+
+def paint_patches(patches: Sequence[np.ndarray], width: int, height: int) -> np.ndarray:
+    """
+    Lay the visible pieces over a transparent image, later ones on top wherever they are opaque.
+
+    Args:
+        patches (Sequence[np.ndarray]): RGBA pieces, oldest first.
         width (int): Canvas width in pixels.
         height (int): Canvas height in pixels.
 
     Returns:
-        np.ndarray: RGBA overlay in RGB channel order, opaque on the parts and transparent elsewhere.
+        np.ndarray: The RGBA overlay.
     """
+    # Lay the visible pieces over a transparent image, later ones on top wherever they are opaque.
     overlay = np.zeros((height, width, 4), dtype=np.uint8)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * OVERLAY_GROW_PIXELS + 1,) * 2)
-    for index, payload in enumerate(mask_payloads):
-        grown = cv2.dilate(decode_grayscale(payload), kernel)
-        overlay[grown > 0] = (*parse_hex_color(PART_COLORS[index]), 255)
+    for patch in patches:
+        shown = patch[..., 3] > 0
+        overlay[shown] = patch[shown]
 
     return overlay
-
-
-def encode_overlay(overlay: np.ndarray, path: str) -> tuple[ImageRef, bytes]:
-    """
-    Encode an RGBA overlay in RGB channel order as PNG, and describe it under the given path.
-
-    Args:
-        overlay (np.ndarray): RGBA overlay.
-        path (str): Path relative to the drawing folder.
-
-    Returns:
-        tuple[ImageRef, bytes]: The image reference and the PNG bytes.
-    """
-    # OpenCV writes channels in BGRA order, so swap red and blue for a PNG that reads as RGBA.
-    encoded, buffer = cv2.imencode(".png", cv2.cvtColor(overlay, cv2.COLOR_RGBA2BGRA))
-    if not encoded:
-        raise SketchLoopError("The suggestion overlay cannot be encoded as PNG. Ask again.")
-
-    payload = buffer.tobytes()
-    height, width = overlay.shape[:2]
-    image = ImageRef(path=path, width=width, height=height, mode=ColorMode.RGBA, media_type="image/png",
-                     sha256=hashlib.sha256(payload).hexdigest())
-    return image, payload
 
 
 def blend_overlay(canvas: np.ndarray, overlay: np.ndarray | None) -> np.ndarray:
@@ -175,63 +160,123 @@ def blend_overlay(canvas: np.ndarray, overlay: np.ndarray | None) -> np.ndarray:
     return np.clip(rgb.round(), 0, 255).astype(np.uint8)
 
 
-def has_strokes(strokes: PreprocessedSketch) -> bool:
+def describe_candidate_method(policy: PoolPolicy, params: RevealParams) -> FollowMethod:
     """
-    Tell whether the suggester's input has any dark pixel.
+    Describe how a drawing's candidates were made and shown, with every pool, activity, and reveal setting.
+
+    Args:
+        policy (PoolPolicy): Candidate pool policy.
+        params (RevealParams): Reveal settings.
+
+    Returns:
+        FollowMethod: The hidden-candidate method name, version, and settings.
     """
-    return bool(np.any(decode_grayscale(strokes.payload) < STROKE_LEVEL))
+    # Every pool and reveal setting and the activity thresholds, so a drawing says how its candidates were made and shown.
+    name, version = CANDIDATE_METHOD
+    activity = {"activity_stroke_pixels": ACTIVITY_STROKE_PIXELS, "activity_reach_pixels": ACTIVITY_REACH_PIXELS,
+                "activity_hand_share": MIN_OCCLUDER_SHARE}
+    return FollowMethod(name=name, version=version, params=asdict(policy) | activity | describe_reveal_params(params))
+
+
+def merge_numbered(records: Sequence[NumberedT], *updates: NumberedT) -> tuple[NumberedT, ...]:
+    """
+    Return the records in number order, with the updates replacing earlier records with the same numbers.
+    """
+    # Return the records in number order, with the updates replacing earlier versions with the same numbers.
+    merged = {record.number: record for record in records} | {record.number: record for record in updates}
+    return tuple(merged[number] for number in sorted(merged))
+
+
+def build_candidate_record(number: int, candidate: PooledCandidate) -> tuple[CandidateRecord, dict[str, bytes]]:
+    """
+    Record a pooled candidate under its own folder in the drawing, with its file bytes for the next save.
+
+    Args:
+        number (int): Candidate number in the drawing.
+        candidate (PooledCandidate): Candidate to record.
+
+    Returns:
+        tuple[CandidateRecord, dict[str, bytes]]: The candidate record and its files by relative path.
+    """
+    # Place the candidate's input and output under its own folder, with their bytes for the next save.
+    folder = f"candidates/candidate-{number}/"
+    result = candidate.result
+    record = CandidateRecord(number=number, id=candidate.id, job=candidate.job, prompt_version=candidate.prompt_version,
+                             prompt=candidate.prompt, seed=candidate.seed, source_seconds=candidate.source_seconds,
+                             after_capture=candidate.after_capture, generated_seconds=candidate.generated_seconds,
+                             generator=result.generator, effective=result.effective, canvas_box=result.canvas_box,
+                             model_input=replace(result.model_input, path=folder + result.model_input.path),
+                             output=replace(result.output, path=folder + result.output.path),
+                             timings_seconds=result.timings_seconds, peak_memory_bytes=result.peak_memory_bytes)
+    return record, {folder + path: payload for path, payload in result.payloads.items()}
 
 
 class GuidedDrawing:
     """
-    One drawing from its start to its end: captures, next-stroke suggestions with their overlays, and drawing.json.
+    One drawing from its start to its end: captures, Guidance versions, revealed suggestions with their overlay, and drawing.json.
     """
 
-    def __init__(self, store: ExperimentStore, session_id: str, number: int, suggester: StrokeSuggester | None, *,
+    def __init__(self, store: ExperimentStore, session_id: str, number: int, candidate_generator: CandidateGenerator | None, *,
                  canvas_width: int, canvas_height: int, save_interval_seconds: float,
-                 follow_detector: FollowDetector | None = None, study: DrawingStudy | None = None,
-                 initial_prompt: str | None = None) -> None:
+                 follow_detector: FollowDetector | None = None, study: DrawingStudy | None = None, initial_prompt: str = "",
+                 pool_policy: PoolPolicy | None = None, reveal_params: RevealParams | None = None,
+                 sheet_stabilizer: SheetStabilizer | None = None) -> None:
         """
-        Create and save an open drawing with its frozen starting text.
+        Create and save an open drawing with its Initial prompt and an empty Guidance prompt as version 1.
 
         Args:
             store (ExperimentStore): Artifact and record store.
             session_id (str): Owning session identifier.
             number (int): Drawing number in the session.
-            suggester (StrokeSuggester | None): Stroke suggester or None without AI.
+            candidate_generator (CandidateGenerator | None): Candidate generator or None without AI.
             canvas_width (int): Canvas width in pixels.
             canvas_height (int): Canvas height in pixels.
             save_interval_seconds (float): Seconds between saved captures.
             follow_detector (FollowDetector | None): Follow detector or None for the default.
             study (DrawingStudy | None): Study condition or None.
-            initial_prompt (str | None): Frozen starting text or None for legacy callers.
+            initial_prompt (str): Initial prompt at Start, fixed for the drawing, possibly empty.
+            pool_policy (PoolPolicy | None): Candidate pool policy or None for the default.
+            reveal_params (RevealParams | None): Reveal settings or None for the default.
+            sheet_stabilizer (SheetStabilizer | None): Holder of the sheet every canvas is cut by, or None to cut each
+                canvas by its own frame's sheet.
 
         Returns:
             None: None.
         """
         self.store = store
         self.session_id = session_id
-        self.suggester = suggester
         self.follow_detector = follow_detector or AlignedStrokeFollowDetector()
+        self.pool_policy = pool_policy or PoolPolicy()
+        self.reveal_params = reveal_params or RevealParams()
+        self.sheet_stabilizer = sheet_stabilizer
         self._lock = threading.Lock()
         self._started = time.monotonic()
         self._pending_files: dict[str, bytes] = {}
         self._overlay: np.ndarray | None = None
-        self._open_suggestion: SuggestionRecord | None = None
-        self._baseline: PaperCanvas | None = None
-        self._part_masks: tuple[bytes, ...] = ()
-        self._shown_since_start = 0.0
-        self._loaded_suggester: StrokeSuggester | None = None
+        self._visible: dict[int, VisibleReveal] = {}
+
+        # The drawing starts with its Initial prompt, an empty Guidance prompt as version 1, and empty candidate lists.
+        generator = candidate_generator
+        candidate_fields = {
+            "initial_prompt": initial_prompt,
+            "prompt_versions": (PromptVersion(number=1, text="", first_edit_seconds=0.0, last_edit_seconds=0.0),),
+            "candidate_method": describe_candidate_method(self.pool_policy, self.reveal_params) if generator else None,
+            "candidate_generator": generator.identity if generator else None,
+            "candidates": (),
+            "lassos": (),
+            "reveals": (),
+            "candidate_events": (),
+        }
         self._record = DrawingRecord(schema_version=SCHEMA_VERSION, number=number, drawing_id=uuid.uuid4().hex,
                                      started_at=datetime.now(timezone.utc), ended_at=None, end=None, canvas_width=canvas_width,
                                      canvas_height=canvas_height, save_interval_seconds=save_interval_seconds,
-                                     suggestions_enabled=suggester is not None,
-                                     suggester=type(suggester).__name__ if suggester is not None else None, captures=(),
+                                     suggestions_enabled=generator is not None,
+                                     suggester=type(generator).__name__ if generator is not None else None, captures=(),
                                      suggestions=(), final_capture=None,
-                                     follow_detector=describe_follow_method(self.follow_detector) if suggester else None,
-                                     interval_jpeg_quality=INTERVAL_JPEG_QUALITY, rule=PROVISIONAL_RULE if suggester else None,
+                                     follow_detector=describe_follow_method(self.follow_detector) if generator else None,
+                                     interval_jpeg_quality=INTERVAL_JPEG_QUALITY, rule=PROVISIONAL_RULE if generator else None,
                                      study=study, prompt_suggestions=(), final_prompt=None, final_prompt_origin=None,
-                                     initial_prompt=initial_prompt)
+                                     **candidate_fields)
 
         # Save the empty record now, so the drawing folder exists and loads as not finished if the server stops.
         self._save({})
@@ -251,11 +296,20 @@ class GuidedDrawing:
         return self._record.end is None
 
     @property
-    def open_suggestion(self) -> SuggestionRecord | None:
+    def seconds_since_start(self) -> float:
         """
-        Return the latest shown suggestion while the drawing is open, or None.
+        Return the seconds since the drawing started on its monotonic clock.
         """
-        return self._open_suggestion
+        return time.monotonic() - self._started
+
+    @property
+    def visible_reveal_count(self) -> int:
+        """
+        Return the number of pieces on the overlay, waiting for a reveal in progress.
+        """
+        # Wait for a reveal in progress, which saves the lasso's status before it adds the piece.
+        with self._lock:
+            return len(self._visible)
 
     @property
     def seconds_since_last_capture(self) -> float | None:
@@ -291,29 +345,66 @@ class GuidedDrawing:
         if not self.is_open:
             raise SketchLoopError(f"Drawing {self._record.number} is finished. Start a new drawing.")
 
-    def save_guidance_prompt(self, prompt: str) -> None:
-        # Save changes atomically and leave the previous text available if storage fails.
+    def _require_candidates(self) -> None:
         """
-        Persist guidance atomically while the drawing is open.
+        Refuse lassos and reveals unless the drawing is open and has hidden candidates.
+        """
+        # Lassos and reveals belong to an open drawing with hidden candidates, which no-AI and older drawings lack.
+        self._require_open()
+        if self._record.candidate_method is None:
+            raise SketchLoopError(f"Suggestions are off for drawing {self._record.number}.")
+
+    def _save_change(self, changed: DrawingRecord, files: Mapping[str, bytes]) -> None:
+        """
+        Save a changed record with its files, restoring the record and dropping the files when the save fails.
 
         Args:
-            prompt (str): Latest guidance text.
+            changed (DrawingRecord): Record to save.
+            files (Mapping[str, bytes]): Artifact paths mapped to their encoded bytes.
 
         Returns:
-            None: None.
+            None: No return value.
+        """
+        # Save the changed record with its files, restoring the record and dropping the files on a failed save.
+        previous = self._record
+        self._record = changed
+        try:
+            self._save(files)
+        except StoreError:
+            self._record = previous
+            for path in files:
+                self._pending_files.pop(path, None)
+            raise
+
+    def save_guidance_prompt(self, guidance_prompt: str) -> int:
+        """
+        Save the Guidance prompt, folding an edit within the settle time into the latest version after Start.
+
+        Args:
+            guidance_prompt (str): Guidance prompt text as typed.
+
+        Returns:
+            int: Number of the Prompt version that holds the text.
         """
         with self._lock:
             self._require_open()
-            if prompt == self._record.guidance_prompt:
-                return
+            versions = self._record.prompt_versions
 
-            previous = self._record
-            self._record = replace(previous, guidance_prompt=prompt)
-            try:
-                self._save({})
-            except StoreError:
-                self._record = previous
-                raise
+            # Keep an unchanged text, and fold an edit within the settle time into the latest version after Start.
+            latest = versions[-1]
+            if guidance_prompt == latest.text:
+                return latest.number
+
+            seconds = self.seconds_since_start
+            if latest.number > 1 and seconds - latest.last_edit_seconds <= self.pool_policy.prompt_settle_seconds:
+                edited = replace(latest, text=guidance_prompt, last_edit_seconds=seconds)
+                versions = (*versions[:-1], edited)
+            else:
+                edited = PromptVersion(number=len(versions) + 1, text=guidance_prompt, first_edit_seconds=seconds,
+                                       last_edit_seconds=seconds)
+                versions = (*versions, edited)
+            self._save_change(replace(self._record, prompt_versions=versions, guidance_prompt=guidance_prompt), {})
+            return edited.number
 
     def _resolve_prompt_origin(self, prompt: str, suggestion_id: str | None, used_at: datetime) -> PromptOrigin | Unavailable:
         """
@@ -352,38 +443,35 @@ class GuidedDrawing:
 
             return numbered
 
-    def find_prompt_suggestion(self, suggestion_id: str) -> PromptSuggestionRecord | None:
+    def _score_reveals(self, canvas: PaperCanvas | None, seconds_since_start: float,
+                       timings: dict[str, float]) -> tuple[CaptureScores, ...]:
         """
-        Find a recorded prompt suggestion by its identifier.
-        """
-        # Return the drawing's prompt suggestion with this ID, shown or failed, or None.
-        return next((item for item in self._record.prompt_suggestions if item.id == suggestion_id), None)
-
-    def _score_capture(self, canvas: PaperCanvas, seconds_since_start: float, timings: dict[str, float]) -> CaptureScores | None:
-        """
-        Score the current canvas against the open suggestion and time the detector.
+        Score the canvas against each visible piece's own baseline, with both canvases' filled areas hidden.
 
         Args:
-            canvas (PaperCanvas): Rectified paper canvas or its grayscale pixels.
-            seconds_since_start (float): Seconds since the drawing started.
-            timings (dict[str, float]): Stage durations in seconds, updated in place.
+            canvas (PaperCanvas | None): New capture's canvas, or None when it could not be made.
+            seconds_since_start (float): Seconds from the drawing's start to the capture.
+            timings (dict[str, float]): Stage timings, which gain the scoring time.
 
         Returns:
-            CaptureScores | None: Capture scores or None when no suggestion baseline exists.
+            tuple[CaptureScores, ...]: One score per visible piece, empty without a canvas or pieces.
         """
-        # Score the canvas against the open suggestion's baseline and parts, with both canvases' filled areas hidden.
-        # The detector records a failed alignment rather than raising.
-        if self._open_suggestion is None or self._baseline is None:
-            return None
+        # Score the canvas against each open reveal's own baseline and piece, with both canvases' filled areas hidden.
+        if canvas is None or not self._visible:
+            return ()
 
         started = time.perf_counter()
-        alignment, new_stroke_pixels, parts = self.follow_detector.score(
-            self._baseline.payload, canvas.payload, self._part_masks, baseline_filled=self._baseline.filled_payload,
-            capture_filled=canvas.filled_payload)
-        timings[SuggestionStage.SCORING] = time.perf_counter() - started
-        seconds_since_shown = seconds_since_start - self._shown_since_start
-        return CaptureScores(suggestion=self._open_suggestion.number, seconds_since_shown=seconds_since_shown,
-                             alignment=alignment, new_stroke_pixels=new_stroke_pixels, parts=parts)
+        scores = []
+        for visible in self._visible.values():
+            baseline = visible.baseline
+            alignment, new_stroke_pixels, parts = self.follow_detector.score(
+                baseline.payload, canvas.payload, (visible.mask_payload,), baseline_filled=baseline.filled_payload,
+                capture_filled=canvas.filled_payload)
+            seconds_since_shown = seconds_since_start - visible.shown_seconds
+            scores.append(CaptureScores(suggestion=visible.number, seconds_since_shown=seconds_since_shown, alignment=alignment,
+                                        new_stroke_pixels=new_stroke_pixels, parts=parts))
+        timings[SuggestionStage.SCORING] = timings.get(SuggestionStage.SCORING, 0.0) + time.perf_counter() - started
+        return tuple(scores)
 
     def _take_capture(self, captured: CapturedSketch, source: SketchSource, rotation: int, frame_age_seconds: float | None,
                       trigger: CaptureTrigger) -> tuple[CaptureRecord, PaperCanvas | None, Exception | None]:
@@ -413,11 +501,12 @@ class GuidedDrawing:
         started = time.perf_counter()
         canvas, error = None, None
         try:
-            canvas = make_paper_canvas(captured.payload, rotation, self._record.canvas_width, self._record.canvas_height)
+            canvas = make_paper_canvas(captured.payload, rotation, self._record.canvas_width, self._record.canvas_height,
+                                       stabilizer=self.sheet_stabilizer)
         except Exception as caught:
             error = caught
         timings = {CAPTURE_TIMING: captured.capture_seconds, SuggestionStage.CANVAS: time.perf_counter() - started}
-        follow = self._score_capture(canvas, seconds_since_start, timings) if canvas else None
+        reveal_scores = self._score_reveals(canvas, seconds_since_start, timings)
 
         # Add the capture to the record, and its files to the next save.
         canvas_files = {canvas_path: canvas.payload, filled_path: canvas.filled_payload} if canvas else {}
@@ -427,260 +516,16 @@ class GuidedDrawing:
                                 canvas=replace(canvas.image, path=canvas_path) if canvas else None,
                                 steps=canvas.steps if canvas else (), timings_seconds=timings,
                                 failure=describe_stage_failure(SuggestionStage.CANVAS, error) if error else None,
-                                follow=follow, filled=replace(canvas.filled, path=filled_path) if canvas else None)
+                                follow=None, filled=replace(canvas.filled, path=filled_path) if canvas else None,
+                                reveal_scores=reveal_scores)
         self._record = replace(self._record, captures=(*self._record.captures, capture))
         self._pending_files |= files
         return capture, canvas, error
 
-    def _merge_suggestions(self, *suggestions: SuggestionRecord) -> tuple[SuggestionRecord, ...]:
-        """
-        Merge suggestion revisions in drawing number order.
-        """
-        # Return the record's suggestions in number order, with these replacing earlier versions with the same numbers.
-        merged = {entry.number: entry for entry in self._record.suggestions} | {entry.number: entry for entry in suggestions}
-        return tuple(merged[number] for number in sorted(merged))
-
-    def _replace_suggestions(self, *suggestions: SuggestionRecord) -> None:
-        """
-        Replace suggestion revisions in one validated record update.
-        """
-        # Put the suggestions in the record in one change, so its invariants hold before and after.
-        self._record = replace(self._record, suggestions=self._merge_suggestions(*suggestions))
-
-    def _find_open_record(self) -> SuggestionRecord | None:
-        """
-        Find the recorded entry of the currently open suggestion.
-
-        Returns:
-            SuggestionRecord | None: The open suggestion record or None.
-        """
-        # Return the record's entry of the open suggestion, whose window is still open, or None.
-        if self._open_suggestion is None:
-            return None
-
-        return self._record.suggestions[self._open_suggestion.number - 1]
-
-    def _end_window(self, suggestion: SuggestionRecord, end: WindowEnd, ended_at: datetime) -> SuggestionRecord:
-        """
-        Close a suggestion window and decide it from the recorded capture scores.
-
-        Args:
-            suggestion (SuggestionRecord): Suggestion whose origin, window, or outcome is being checked.
-            end (WindowEnd): Reason the suggestion window ended.
-            ended_at (datetime): Timezone-aware window end time.
-
-        Returns:
-            SuggestionRecord: Suggestion with its closed window and computed follow decision.
-        """
-        # Close the window after the latest capture, which was scored against it, and decide it from its recorded scores.
-        captures = self._record.captures
-        last_capture = captures[-1].number if captures and captures[-1].number > suggestion.baseline_capture else None
-        window = SuggestionWindow(ended_at=ended_at, end=end, last_capture=last_capture)
-        return replace(suggestion, window=window, decision=decide_suggestion(self._record, suggestion, self._record.rule))
-
-    def _record_failed_suggestion(self, failed: SuggestionRecord, error: Exception, unsaved_files: Mapping[str, bytes],
-                                  restored: Sequence[SuggestionRecord] = ()) -> None:
-        """
-        Record a failed suggestion while preserving the previous open window.
-
-        Args:
-            failed (SuggestionRecord): Failed suggestion record or record factory.
-            error (Exception): Failure to describe or record.
-            unsaved_files (Mapping[str, bytes]): Suggestion-only files to discard after failure.
-            restored (Sequence[SuggestionRecord]): Earlier suggestion revisions to restore.
-
-        Returns:
-            None: No return value.
-        """
-        # Drop files only the failed suggestion would have named, keeping the capture's, then save the failure.
-        for path in unsaved_files:
-            self._pending_files.pop(path, None)
-
-        # Restore the previous suggestion's open window, since a failed press does not end it.
-        self._replace_suggestions(failed, *restored)
-        try:
-            self._save({})
-        except StoreError as store_error:
-            error.add_note(f"The failed suggestion was not saved either: {store_error}")
-
-    def _load_suggester(self, timings: dict[str, float]) -> None:
-        """
-        Load and warm up the drawing's suggester once, recording elapsed seconds.
-
-        Args:
-            timings (dict[str, float]): Stage durations in seconds, updated in place.
-
-        Returns:
-            None: No return value.
-        """
-        # Load and warm up each suggester once per drawing, timing it only when the suggester has a model to load.
-        if self._loaded_suggester is self.suggester:
-            return
-
-        started = time.perf_counter()
-        self.suggester.load(self._record.canvas_width, self._record.canvas_height)
-        if type(self.suggester).load is not StrokeSuggester.load:
-            timings[SuggestionStage.MODEL_LOAD] = time.perf_counter() - started
-        self._loaded_suggester = self.suggester
-
-    def _run_suggester(self, request: StrokeSuggestionRequest, strokes_payload: bytes,
-                       timings: dict[str, float]) -> StrokeSuggestionOutput:
-        """
-        Run the stroke suggester and collect validated output and stage timings.
-
-        Args:
-            request (StrokeSuggestionRequest): Validated generation or suggestion request.
-            strokes_payload (bytes): Encoded stroke-canvas bytes.
-            timings (dict[str, float]): Stage durations in seconds, updated in place.
-
-        Returns:
-            StrokeSuggestionOutput: Validated suggestion output with artifacts and model timing.
-        """
-        # Run the suggester, check what its output cannot check alone, and record its load and its own stage times.
-        output = self.suggester.suggest(request, strokes_payload)
-        check_suggestion_output(output, request)
-        if output.load_seconds is not None:
-            timings[SuggestionStage.MODEL_LOAD] = timings.get(SuggestionStage.MODEL_LOAD, 0.0) + output.load_seconds
-
-        reported = output.suggestion.timings_seconds
-        own_stages = (SuggestionStage.GENERATION, SuggestionStage.EXTRACTION)
-        timings |= {stage: reported[stage] for stage in own_stages if stage in reported}
-        return output
-
-    def _show_suggestion(self, draft: Callable[..., SuggestionRecord], failed: Callable[..., SuggestionRecord],
-                         request: StrokeSuggestionRequest, strokes: PreprocessedSketch, folder: str,
-                         timings: dict[str, float]) -> tuple[SuggestionRecord, np.ndarray, tuple[bytes, ...]]:
-        """
-        Generate, overlay, and save a suggestion while tracking the failing stage.
-
-        Args:
-            draft (Callable[..., SuggestionRecord]): Factory for building a suggestion record.
-            failed (Callable[..., SuggestionRecord]): Failed suggestion record or record factory.
-            request (StrokeSuggestionRequest): Validated generation or suggestion request.
-            strokes (PreprocessedSketch): Extracted strokes and preprocessing metadata.
-            folder (str): Directory used for this operation.
-            timings (dict[str, float]): Stage durations in seconds, updated in place.
-
-        Returns:
-            tuple[SuggestionRecord, np.ndarray, tuple[bytes, ...]]: Saved suggestion, overlay pixels, and encoded
-                part masks.
-        """
-        # Run each stage, tracking the active one so a failure record names it.
-        previous = self._find_open_record()
-        stage = SuggestionStage.MODEL_LOAD
-        files: dict[str, bytes] = {}
-        try:
-            self._load_suggester(timings)
-            stage = SuggestionStage.GENERATION
-            output = self._run_suggester(request, strokes.payload, timings)
-
-            # Draw the overlay the person sees, and place the suggester's files under the suggestion's folder.
-            stage = SuggestionStage.OVERLAY
-            started = time.perf_counter()
-            result, files = place_suggestion(output.suggestion, output.payloads, folder)
-            mask_payloads = [files[part.mask.path] for part in result.parts]
-            overlay = draw_overlay(mask_payloads, request.canvas.width, request.canvas.height)
-            overlay_ref, files[folder + OVERLAY_FILE] = encode_overlay(overlay, folder + OVERLAY_FILE)
-            timings[SuggestionStage.OVERLAY] = time.perf_counter() - started
-            shown = draft(status=SuggestionStatus.SHOWN, shown_at=datetime.now(timezone.utc), request=request, result=result,
-                          part_colors=PART_COLORS[:len(result.parts)], overlay=overlay_ref, timings_seconds=timings, failure=None)
-
-            # Showing this suggestion ends the previous one's window at this press, whose capture was scored against it.
-            stage = SuggestionStage.SAVING
-            ended = (self._end_window(previous, WindowEnd.NEXT_SUGGESTION, shown.shown_at),) if previous else ()
-            self._replace_suggestions(shown, *ended)
-
-            # Save the files and drawing.json, with the baseline capture's files when they are not saved yet.
-            started = time.perf_counter()
-            self._save(files)
-            timings[SuggestionStage.SAVING] = time.perf_counter() - started
-        except Exception as error:
-            # Keep a failed record in the drawing even when it cannot be saved, so the attempt stays visible.
-            failure = describe_stage_failure(stage, error)
-            restored = (previous,) if previous else ()
-            self._record_failed_suggestion(failed(request=request, timings_seconds=timings, failure=failure), error, files,
-                                           restored)
-            raise
-
-        # The saving time is known only after saving, so it reaches drawing.json with the drawing's next save.
-        shown = replace(shown, timings_seconds=timings)
-        self._replace_suggestions(shown)
-        return shown, overlay, tuple(mask_payloads)
-
-    def suggest(self, captured: CapturedSketch, *, source: SketchSource, rotation: int, prompt: str, seed: int | None = None,
-                controls: Mapping[str, ControlValue] | None = None, frame_age_seconds: float | None = None,
-                prompt_suggestion_id: str | None = None) -> SuggestionRecord:
-        """
-        Capture the frame, suggest next strokes for it, draw their overlay, and save the suggestion, or record why it failed.
-
-        Args:
-            captured (CapturedSketch): Frame at the press.
-            source (SketchSource): Where the frame came from.
-            rotation (int): Degrees to turn the frame clockwise before making the canvas.
-            prompt (str): Prompt box text exactly as the participant typed it, possibly empty.
-            seed (int | None, optional): Seed, or None for a random one that the result records. Defaults to None.
-            controls (Mapping[str, ControlValue] | None, optional): Requested suggester controls, or None for the defaults.
-                Defaults to None.
-            frame_age_seconds (float | None, optional): Age of a streamed webcam frame, or None. Defaults to None.
-            prompt_suggestion_id (str | None, optional): ID of the prompt suggestion the page wrote into its prompt box, or
-                None. Defaults to None.
-
-        Returns:
-            SuggestionRecord: The shown suggestion, possibly with no parts.
-        """
-        with self._lock:
-            self._require_open()
-            if self.suggester is None:
-                raise SketchLoopError(f"Suggestions are off for drawing {self._record.number}.")
-
-            # Capture the frame at the press, which becomes the suggestion's baseline, and note how its prompt came about.
-            requested_at = datetime.now(timezone.utc)
-            origin = self._resolve_prompt_origin(prompt, prompt_suggestion_id, requested_at)
-            capture, canvas, canvas_error = self._take_capture(captured, source, rotation, frame_age_seconds,
-                                                               CaptureTrigger.SUGGESTION)
-            number = len(self._record.suggestions) + 1
-            folder = f"suggestions/suggestion-{number}/"
-            draft = partial(SuggestionRecord, number=number, id=uuid.uuid4().hex, requested_at=requested_at,
-                            baseline_capture=capture.number, prompt_origin=origin)
-            failed = partial(draft, status=SuggestionStatus.FAILED, shown_at=None, result=None, part_colors=(), overlay=None)
-            timings: dict[str, float] = {SuggestionStage.CANVAS: capture.timings_seconds[SuggestionStage.CANVAS]}
-
-            # Find the strokes on the canvas, recording a failed suggestion when there is no canvas.
-            try:
-                if canvas_error is not None:
-                    raise canvas_error
-
-                started = time.perf_counter()
-                strokes = extract_canvas_strokes(canvas.payload)
-                timings[SuggestionStage.CANVAS] += time.perf_counter() - started
-            except Exception as error:
-                failure = describe_stage_failure(SuggestionStage.CANVAS, error)
-                self._record_failed_suggestion(failed(request=None, timings_seconds=timings, failure=failure), error, {})
-                raise
-
-            # Refuse a blank page before the model runs, keeping the capture but recording no suggestion.
-            if not has_strokes(strokes):
-                refusal = InvalidSketchError(NO_STROKES_MESSAGE)
-                try:
-                    self._save({})
-                except StoreError as store_error:
-                    refusal.add_note(f"The capture was not saved either: {store_error}")
-                raise refusal
-
-            request = StrokeSuggestionRequest(canvas=replace(strokes.image, path=folder + strokes.image.path), prompt=prompt,
-                                              seed=seed, controls=controls or {})
-
-            # Keep the suggester's input with the press, so even a failed suggestion's request names a saved file.
-            self._pending_files[request.canvas.path] = strokes.payload
-            shown, overlay, self._part_masks = self._show_suggestion(draft, failed, request, strokes, folder, timings)
-            self._overlay, self._open_suggestion, self._baseline = overlay, shown, canvas
-            self._shown_since_start = time.monotonic() - self._started
-            return shown
-
     def record_capture(self, captured: CapturedSketch, *, source: SketchSource, rotation: int,
                        frame_age_seconds: float | None = None) -> CaptureRecord | None:
         """
-        Save an interval capture as a JPEG raw frame and its canvas, aligned to the open suggestion's baseline if any.
+        Save an interval capture as a JPEG raw frame and its canvas, scored against every open reveal.
 
         Args:
             captured (CapturedSketch): Frame to keep, re-encoded as JPEG unless it already is.
@@ -690,9 +535,9 @@ class GuidedDrawing:
 
         Returns:
             CaptureRecord | None: The saved capture, with any canvas failure kept in its record rather than raised, or None
-                when a suggestion or another change is running.
+                when a reveal or another change is running.
         """
-        # Skip rather than wait while a suggestion runs, since a frame saved after the wait would be stale.
+        # Skip rather than wait while a reveal runs, since a frame saved after the wait would be stale.
         if not self._lock.acquire(blocking=False):
             return None
 
@@ -713,9 +558,325 @@ class GuidedDrawing:
         finally:
             self._lock.release()
 
+    def take_reveal_capture(self, captured: CapturedSketch, *, source: SketchSource, rotation: int,
+                            frame_age_seconds: float | None = None) -> tuple[CaptureRecord, PaperCanvas]:
+        """
+        Save a PNG capture as a reveal's baseline, refusing a frame whose paper canvas could not be made.
+
+        Args:
+            captured (CapturedSketch): Frame to keep as received.
+            source (SketchSource): Where the frame came from.
+            rotation (int): Degrees to turn the frame clockwise before making the canvas.
+            frame_age_seconds (float | None, optional): Age of a streamed webcam frame, or None. Defaults to None.
+
+        Returns:
+            tuple[CaptureRecord, PaperCanvas]: The saved capture and its canvas.
+        """
+        with self._lock:
+            self._require_candidates()
+
+            # Keep the frame as PNG and save it, then refuse a frame whose paper canvas could not be made.
+            capture, canvas, error = self._take_capture(captured, source, rotation, frame_age_seconds, CaptureTrigger.REVEAL)
+            self._save({})
+            if error is not None:
+                raise error
+
+            return capture, canvas
+
+    def record_lasso(self, points: Sequence[tuple[int, int]], capture: int) -> LassoRecord:
+        """
+        Save a new waiting lasso, cancelling any lasso still waiting, since the newest one replaces it.
+
+        Args:
+            points (Sequence[tuple[int, int]]): Checked lasso points as x and y canvas pixels.
+            capture (int): Number of the capture the lasso was drawn on.
+
+        Returns:
+            LassoRecord: The saved lasso.
+        """
+        with self._lock:
+            self._require_candidates()
+
+            # Number the lasso after the earlier ones, cancelling any lasso still waiting, since the newest one replaces it.
+            lassos = self._record.lassos
+            lasso = LassoRecord(number=len(lassos) + 1, at=datetime.now(timezone.utc),
+                                seconds_since_start=self.seconds_since_start, capture=capture, points=tuple(points),
+                                status=LassoStatus.PENDING)
+            cancelled = [replace(item, status=LassoStatus.CANCELLED) for item in lassos if item.status == LassoStatus.PENDING]
+            self._save_change(replace(self._record, lassos=merge_numbered(lassos, *cancelled, lasso)), {})
+            self._refresh_reveal_overlay()
+            return lasso
+
+    def set_lasso_status(self, lasso: int, status: LassoStatus) -> None:
+        """
+        Change the status of a lasso that is still waiting, leaving any other lasso as it is.
+
+        Args:
+            lasso (int): Lasso number.
+            status (LassoStatus): New status.
+
+        Returns:
+            None: No return value.
+        """
+        with self._lock:
+            self._require_candidates()
+
+            # Only a lasso still waiting changes, so a late runner cannot overwrite a reveal or a cancellation.
+            record = self._record.lassos[lasso - 1]
+            if record.status != LassoStatus.PENDING:
+                return
+
+            changed = merge_numbered(self._record.lassos, replace(record, status=status))
+            self._save_change(replace(self._record, lassos=changed), {})
+            self._refresh_reveal_overlay()
+
+    def _end_reveal(self, reveal: RevealRecord, end: WindowEnd, ended_at: datetime) -> RevealRecord:
+        """
+        Close a reveal's window after the latest capture and decide it from its recorded scores.
+
+        Args:
+            reveal (RevealRecord): Reveal to end.
+            end (WindowEnd): Why the window ends.
+            ended_at (datetime): Timezone-aware end time.
+
+        Returns:
+            RevealRecord: The reveal with its window and decision.
+        """
+        # Close the window after the latest capture, which was scored against it, and decide it from its recorded scores.
+        captures = self._record.captures
+        last_capture = captures[-1].number if captures and captures[-1].number > reveal.baseline_capture else None
+        window = SuggestionWindow(ended_at=ended_at, end=end, last_capture=last_capture)
+        return replace(reveal, window=window, decision=decide_reveal(self._record, reveal, self._record.rule))
+
+    def _refresh_reveal_overlay(self) -> None:
+        """
+        Redraw the overlay from the visible pieces, newer on top, with a thin gray outline around a waiting lasso.
+
+        Returns:
+            None: No return value.
+        """
+        # Show every visible piece of the hidden image in its color, newer on top, and a thin gray outline around a waiting lasso.
+        overlay = paint_patches([visible.patch for visible in self._visible.values()], self._record.canvas_width,
+                                self._record.canvas_height)
+        for lasso in self._record.lassos or ():
+            if lasso.status == LassoStatus.PENDING:
+                cv2.polylines(overlay, [np.array(lasso.points, dtype=np.int32)], True, LASSO_OUTLINE, 1)
+        self._overlay = overlay if overlay[..., 3].any() else None
+
+    def _rank_candidates(self, lasso: LassoRecord, canvas: PaperCanvas, candidates: Sequence[PooledCandidate],
+                         timings: dict[str, float]) -> tuple[list[CandidateFit | None], list[RevealedLines | None], list[int],
+                                                             list[np.ndarray | None], np.ndarray]:
+        """
+        Fit, reveal, and rank every candidate inside the lasso on the baseline canvas.
+
+        Args:
+            lasso (LassoRecord): Lasso to reveal in.
+            canvas (PaperCanvas): Baseline capture's canvas.
+            candidates (Sequence[PooledCandidate]): Pooled candidates, oldest first.
+            timings (dict[str, float]): Stage timings, which gain alignment and reveal times.
+
+        Returns:
+            tuple[list[CandidateFit | None], list[RevealedLines | None], list[int], list[np.ndarray | None],
+                np.ndarray]: Fits, reveals, the ranking of usable reveals, placed candidates, and the visible area.
+        """
+        # Fit every candidate to the canvas's thin strokes, keeping only those within the cost limit, except that a candidate
+        # drawn over the sketch's own layout stays in place whatever its cost.
+        width, height, params = self._record.canvas_width, self._record.canvas_height, self.reveal_params
+        started = time.perf_counter()
+        canvas_gray, filled = decode_grayscale(canvas.payload), decode_grayscale(canvas.filled_payload)
+        strokes = find_sketch_strokes(canvas_gray, filled)
+        thin_strokes = keep_thin_strokes(strokes, params)
+        in_place = [candidate.result.preserves_layout for candidate in candidates]
+        fits = [fit_to_sketch(candidate.candidate_gray, thin_strokes, params, preserves_layout=layout)
+                for candidate, layout in zip(candidates, in_place, strict=True)]
+        fits = [fit if fit is not None and (layout or fit.cost_pixels <= params.max_alignment_cost_pixels) else None
+                for fit, layout in zip(fits, in_place, strict=True)]
+        timings["alignment"] = time.perf_counter() - started
+
+        # Reveal each aligned candidate's lines away from every stroke, thick marks included, and rank the usable reveals.
+        # Nothing is revealed where the camera cannot see, since a stroke hidden there would read as a new line.
+        started = time.perf_counter()
+        unseen = cv2.dilate(find_hidden_area(canvas_gray, filled).astype(np.uint8), make_ellipse(params.attach_distance_pixels))
+        area = cv2.bitwise_and(fill_lasso(lasso.points, width, height), cv2.bitwise_not(unseen * 255))
+        placed = [place_candidate(candidate.candidate_gray, fit, width, height) if fit else None
+                  for candidate, fit in zip(candidates, fits, strict=True)]
+        revealed = [reveal_lines(image, strokes, area, params) if image is not None else None for image in placed]
+
+        # A candidate drawn over the sketch, such as a full SD image, shows its own pixels in the whole lasso, so it is always
+        # usable when the lasso has a visible area, and the newest such candidate wins.
+        area_pixels = cv2.countNonZero(area)
+        if area_pixels:
+            whole_lasso = RevealedLines(mask=area, pixel_count=area_pixels, skeleton_pixels=max(count_skeleton_pixels(area), 1),
+                                        attached_share=1.0, score=float(area_pixels), usable=True)
+            revealed = [whole_lasso if layout else reveal for reveal, layout in zip(revealed, in_place, strict=True)]
+        timings["reveal"] = time.perf_counter() - started
+        return fits, revealed, rank_reveals(revealed, [candidate.prompt_version for candidate in candidates]), placed, area
+
+    def reveal(self, lasso: int, *, request: RevealRequest, baseline_capture: int, canvas: PaperCanvas,
+               candidates: Sequence[PooledCandidate]) -> RevealRecord | None:
+        """
+        Reveal the best candidate not yet shown in the lasso, save it with its mask, and add its piece to the overlay.
+
+        Args:
+            lasso (int): Lasso number.
+            request (RevealRequest): Whether a lasso or Another suggestion asked.
+            baseline_capture (int): Capture number the piece is scored against.
+            canvas (PaperCanvas): Canvas of that capture.
+            candidates (Sequence[PooledCandidate]): Pooled candidates, oldest first.
+
+        Returns:
+            RevealRecord | None: The saved reveal, or None when the lasso stopped waiting or none is usable.
+        """
+        with self._lock:
+            self._require_candidates()
+
+            # A lasso request reveals only in a lasso still waiting, since a newer lasso or a reveal may have settled it.
+            record, lasso_record = self._record, self._record.lassos[lasso - 1]
+            if request == RevealRequest.LASSO and lasso_record.status != LassoStatus.PENDING:
+                return None
+
+            # Rank the pool on the baseline canvas, and pick the best candidate not yet shown in this lasso.
+            timings: dict[str, float] = {}
+            fits, revealed, ranking, placed, area = self._rank_candidates(lasso_record, canvas, candidates, timings)
+            shown = {record.candidates[reveal.candidate - 1].id for reveal in record.reveals if reveal.lasso == lasso}
+            fresh = [index for index in ranking if candidates[index].id not in shown]
+            if not fresh:
+                return None
+
+            # Reuse the record of a candidate shown before, or add it with its files, and save the revealed mask.
+            winner, number = fresh[0], len(record.reveals) + 1
+            known = {item.id: item for item in record.candidates}
+            candidate, files = known.get(candidates[winner].id), {}
+            added: tuple[CandidateRecord, ...] = ()
+            if candidate is None:
+                candidate, files = build_candidate_record(len(known) + 1, candidates[winner])
+                added = (candidate,)
+            lines = revealed[winner]
+            mask, mask_payload = encode_grayscale_png(lines.mask, f"reveals/reveal-{number}/revealed.png",
+                                                      "The revealed piece cannot be encoded as PNG. Draw the loop again.")
+            files[mask.path] = mask_payload
+            # A lasso's piece was requested with the lasso's capture, even when a later capture is its baseline.
+            requested_capture = lasso_record.capture if request == RevealRequest.LASSO else baseline_capture
+            shown_at, shown_seconds = datetime.now(timezone.utc), self.seconds_since_start
+            reveal = RevealRecord(number=number, id=uuid.uuid4().hex, lasso=lasso, request=request,
+                                  requested_at=record.captures[requested_capture - 1].at, shown_at=shown_at,
+                                  baseline_capture=baseline_capture, candidate=candidate.number, fit=fits[winner], mask=mask,
+                                  pixel_count=lines.pixel_count, skeleton_pixels=lines.skeleton_pixels,
+                                  attached_share=lines.attached_share, score=lines.score, rank=ranking.index(winner) + 1,
+                                  usable_candidates=len(ranking), aligned_candidates=sum(fit is not None for fit in fits),
+                                  pool_candidates=len(candidates), color=PART_COLORS[(number - 1) % len(PART_COLORS)],
+                                  timings_seconds=timings)
+
+            # Another suggestion replaces the lasso's visible piece, ending its window when the new one is shown.
+            replaced = [self._end_reveal(record.reveals[item - 1], WindowEnd.REPLACED, shown_at) for item in self._visible
+                        if request == RevealRequest.ANOTHER and record.reveals[item - 1].lasso == lasso]
+            started = time.perf_counter()
+            self._save_change(replace(record, candidates=(*record.candidates, *added),
+                                      lassos=merge_numbered(record.lassos, replace(lasso_record, status=LassoStatus.REVEALED)),
+                                      reveals=merge_numbered(record.reveals, *replaced, reveal)), files)
+
+            # The saving time is known only after saving, so it reaches drawing.json with the drawing's next save.
+            reveal = replace(reveal, timings_seconds=timings | {SuggestionStage.SAVING: time.perf_counter() - started})
+            self._record = replace(self._record, reveals=merge_numbered(self._record.reveals, reveal))
+            for item in replaced:
+                del self._visible[item.number]
+            patch = build_reveal_patch(candidates[winner], placed[winner], area, reveal.color)
+            self._visible[number] = VisibleReveal(number=number, color=reveal.color, mask=lines.mask, patch=patch,
+                                                  mask_payload=mask_payload, baseline=canvas, shown_seconds=shown_seconds)
+            self._refresh_reveal_overlay()
+            return reveal
+
+    def dismiss(self, captured: CapturedSketch, *, source: SketchSource, rotation: int, x: int, y: int,
+                frame_age_seconds: float | None = None) -> RevealRecord | None:
+        """
+        Dismiss the newest visible piece near a click, ending its window with a dismiss capture.
+
+        Args:
+            captured (CapturedSketch): Frame at the click.
+            source (SketchSource): Where the frame came from.
+            rotation (int): Degrees to turn the frame clockwise before making the canvas.
+            x (int): Click column in canvas pixels.
+            y (int): Click row in canvas pixels.
+            frame_age_seconds (float | None, optional): Age of a streamed webcam frame, or None. Defaults to None.
+
+        Returns:
+            RevealRecord | None: The ended reveal, or None when the click hit no piece.
+        """
+        with self._lock:
+            self._require_candidates()
+
+            # A click away from every visible piece changes nothing and takes no capture.
+            masks = {number: visible.mask for number, visible in self._visible.items()}
+            hit = find_dismissed(masks, x, y, self.reveal_params)
+            if hit is None:
+                return None
+
+            # Take a dismiss capture, scored against every open reveal, then end the hit piece's window with it.
+            self._take_capture(captured, source, rotation, frame_age_seconds, CaptureTrigger.DISMISS)
+            ended = self._end_reveal(self._record.reveals[hit - 1], WindowEnd.DISMISSED, datetime.now(timezone.utc))
+            self._save_change(replace(self._record, reveals=merge_numbered(self._record.reveals, ended)), {})
+            del self._visible[hit]
+            self._refresh_reveal_overlay()
+            return ended
+
+    def find_piece_at(self, x: int, y: int) -> int | None:
+        """
+        Return the number of the newest visible piece under a point, or None when the point misses every piece.
+        """
+        with self._lock:
+            masks = {number: visible.mask for number, visible in self._visible.items()}
+            return find_dismissed(masks, x, y, self.reveal_params)
+
+    def clear_reveals(self) -> None:
+        """
+        End every visible piece and cancel a waiting lasso, so suggestions start over on a clean sketch view.
+
+        Returns:
+            None: No return value.
+        """
+        # End every visible piece and cancel a waiting lasso, so suggestions start over on a clean sketch view.
+        with self._lock:
+            self._require_candidates()
+            ended_at = datetime.now(timezone.utc)
+            ended = [self._end_reveal(self._record.reveals[number - 1], WindowEnd.RESET, ended_at) for number in self._visible]
+            record = replace(self._record, reveals=merge_numbered(self._record.reveals, *ended))
+            waiting = [replace(lasso, status=LassoStatus.CANCELLED) for lasso in record.lassos or ()
+                       if lasso.status == LassoStatus.PENDING]
+            if waiting:
+                record = replace(record, lassos=merge_numbered(record.lassos, *waiting))
+            self._save_change(record, {})
+            self._visible = {}
+            self._refresh_reveal_overlay()
+
+    def save(self) -> None:
+        """
+        Save the record with any events and files still pending, such as a stopping runner's drops.
+        """
+        # Save the record with any events and files still pending, such as a stopping runner's drops.
+        with self._lock:
+            self._save({})
+
+    def log_candidate_events(self, events: Sequence[CandidateEvent]) -> None:
+        """
+        Keep candidate events for the next save, dropping them once the drawing has ended.
+
+        Args:
+            events (Sequence[CandidateEvent]): Events to keep.
+
+        Returns:
+            None: No return value.
+        """
+        with self._lock:
+            # Events that arrive after the drawing ended are dropped, since its record is closed.
+            if not events or not self.is_open or self._record.candidate_events is None:
+                return
+
+            # Keep them for the next save, so generation never waits for the disk.
+            self._record = replace(self._record, candidate_events=(*self._record.candidate_events, *events))
+
     def finish(self, captured: CapturedSketch | None, *, source: SketchSource | None = None, rotation: int = Rotation.DEG_000,
                frame_age_seconds: float | None = None, end: DrawingEnd = DrawingEnd.FINISHED, prompt: str | None = None,
-               prompt_suggestion_id: str | None = None) -> DrawingRecord:
+               prompt_suggestion_id: str | None = None, candidate_events: Sequence[CandidateEvent] = ()) -> DrawingRecord:
         """
         End the drawing, after a final capture when a frame is given, and save it, so it refuses any further change.
 
@@ -725,9 +886,11 @@ class GuidedDrawing:
             rotation (int, optional): Degrees to turn the final frame clockwise. Defaults to 0.
             frame_age_seconds (float | None, optional): Age of a streamed webcam frame, or None. Defaults to None.
             end (DrawingEnd, optional): Why the drawing ends. Defaults to finished.
-            prompt (str | None, optional): Prompt box text at finish, or None when no page sent one. Defaults to None.
+            prompt (str | None, optional): Guidance prompt text at finish, or None when no page sent one. Defaults to None.
             prompt_suggestion_id (str | None, optional): ID of the prompt suggestion the page wrote into its prompt box, or
                 None. Defaults to None.
+            candidate_events (Sequence[CandidateEvent], optional): Events saved with the end, such as the pool's drops.
+                Defaults to ().
 
         Returns:
             DrawingRecord: The finished drawing's record.
@@ -748,28 +911,25 @@ class GuidedDrawing:
             final_prompt = prompt if end == DrawingEnd.FINISHED else None
             origin = None if final_prompt is None else self._resolve_prompt_origin(final_prompt, prompt_suggestion_id, ended_at)
 
-            # End the open suggestion's window with the drawing, deciding it, then save.
-            previous = self._find_open_record()
-            ended = (self._end_window(previous, WindowEnd(end), ended_at),) if previous else ()
-            self._record = replace(self._record, suggestions=self._merge_suggestions(*ended), ended_at=ended_at,
-                                   end=DrawingEnd(end), final_capture=final_capture, final_prompt=final_prompt,
-                                   final_prompt_origin=origin)
+            # End every open reveal's window with the drawing, deciding it, and cancel a lasso still waiting.
+            unfinished = self._record
+            reveals = [self._end_reveal(unfinished.reveals[number - 1], WindowEnd(end), ended_at) for number in self._visible]
+            waiting = [replace(lasso, status=LassoStatus.CANCELLED) for lasso in unfinished.lassos
+                       if lasso.status == LassoStatus.PENDING]
+            events = (*unfinished.candidate_events, *candidate_events) if unfinished.candidate_events is not None else None
+            changed = replace(unfinished, ended_at=ended_at, end=DrawingEnd(end), final_capture=final_capture,
+                              final_prompt=final_prompt, final_prompt_origin=origin,
+                              reveals=merge_numbered(unfinished.reveals, *reveals),
+                              lassos=merge_numbered(unfinished.lassos, *waiting), candidate_events=events)
 
-            # Undo the end and the window on a failed save, so the person can press finish again.
-            try:
-                self._save({})
-            except StoreError:
-                restored = (previous,) if previous else ()
-                self._record = replace(self._record, suggestions=self._merge_suggestions(*restored), ended_at=None, end=None,
-                                       final_capture=None, final_prompt=None, final_prompt_origin=None)
-                raise
-
-            self._overlay, self._open_suggestion, self._baseline, self._part_masks = None, None, None, ()
+            # Save the end in one change, which a failed save undoes, so the person can press finish again.
+            self._save_change(changed, {})
+            self._overlay, self._visible = None, {}
             return self._record
 
     def compose_preview(self, canvas: PaperCanvas) -> bytes:
         """
-        Return an RGB PNG of the canvas with the open suggestion's overlay blended over it, or the canvas alone without one.
+        Return an RGB PNG of the canvas with the visible reveals' overlay blended over it, or the canvas alone without one.
 
         Args:
             canvas (PaperCanvas): Current frame's paper-frame canvas at the drawing's canvas size.
@@ -777,13 +937,14 @@ class GuidedDrawing:
         Returns:
             bytes: PNG bytes of the preview.
         """
-        # Read the overlay without the lock, so a preview never waits for a suggestion that is still running.
+        # Read the overlay without the lock, so a preview never waits for a reveal that is still running.
         gray = decode_grayscale(canvas.payload)
         size = (self._record.canvas_width, self._record.canvas_height)
         if (gray.shape[1], gray.shape[0]) != size:
             raise ValueError(f"Preview canvas is {gray.shape[1]}x{gray.shape[0]}, not the drawing's {size[0]}x{size[1]}.")
 
-        preview = blend_overlay(gray, self._overlay)
+        # Show the paper with shadows evened out, which only the display gets, since strokes are found apart from shading.
+        preview = blend_overlay(flatten_shading(gray), self._overlay)
         encoded, buffer = cv2.imencode(".png", cv2.cvtColor(preview, cv2.COLOR_RGB2BGR))
         if not encoded:
             raise SketchLoopError("The guided preview cannot be encoded as PNG.")
