@@ -1,0 +1,31 @@
+# Settings for developing the study page. Run sketchloop start --config debug.toml from this folder.
+# The first sections mirror study.toml, so the page behaves as in the study. Keep them in step with study.toml.
+# The paths resolve next to this file, so runs and models stay in this repository's ignored folders.
+
+[generator]
+backend = "diffusers"
+
+[capture]
+source = "camera"
+
+[drawing]
+save_interval_seconds = 1.0  # save a capture every second while a drawing is open
+
+[candidates]
+generator = "sd-image"  # full SD images from the sketch and the prompts, by the [generator] backend
+min_reveal_pixels = 25  # show even a small piece of the hidden image
+require_attachment = false  # show whatever the hidden image has inside the lasso
+
+# The page starts with a With AI drawing of a chair already open.
+[ui]
+source = "webcam"
+autostart_record = true
+orientation = "Portrait"
+experiment = "debug"
+condition = "ai"
+initial_prompt = "a wooden chair, side view"
+
+# Development options, which study.toml leaves off.
+[debug]
+temporary_runs = true  # runs go to a temporary folder that is deleted when the server stops
+show_hidden_images = true  # show the hidden images below the experimenter controls

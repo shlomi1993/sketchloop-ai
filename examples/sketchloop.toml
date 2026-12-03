@@ -30,22 +30,37 @@ export_dir = "data/study-exports"  # where sketchloop study export creates a new
 
 [run]
 candidates = 4
-# seed = 7  # omit for a random seed
+seed = 7  # base seed for reproducible candidates, and when omitted a random one
 
 [ui]
 candidates = 1
+seed = 7  # default base seed on the page, and when omitted a random one
 capture_interval_seconds = 0.5
+source = "webcam"  # webcam or file, the sketch source the page starts with
+autostart_record = false  # start the webcam stream by itself, or false to press record on the page
+orientation = "Landscape"  # Landscape or Portrait
+rotation = 180  # 0, 90, 180, or 270 degrees clockwise, and when omitted 180 on the webcam and 0 for a file
+experiment = "participant1_car"  # fills the Experiment name field, never a real name
+condition = "ai"  # ai or no_ai, fills the Condition choice
+initial_prompt = "a car, side view"  # fills the Initial prompt, and with experiment and condition opens the drawing at launch
 
-[stroke_suggester]  # next-stroke suggestions for guided sketching on the page
-name = "controlnet"  # controlnet, which draws new parts with SD 1.5 from the models folder, or fake, which draws test shapes for development, also --stroke-suggester
+[candidates]  # hidden candidates revealed inside a lasso on the page
+generator = "controlnet"  # controlnet, SD 1.5 line drawings over the sketch from the models folder, or fake, which draws test shapes for development
+pool_size = 10  # most candidates kept, 1 to 20
+batch_size = 2  # candidates made at Start, after a Guidance edit, and after a settled change, 1 to pool_size
+change_threshold_pixels = 400  # new stroke pixels since the last batch that start a new one
+settle_seconds = 1.75  # quiet time that counts as settled, at least ui.capture_interval_seconds
+prompt_settle_seconds = 1.5  # time after the last Guidance edit before it is used
+max_alignment_cost_pixels = 4.0  # fake candidates that align worse than this are not revealed and are replaced first
+lasso_wait_candidates = 2  # candidates made for a lasso with nothing usable before it gives up
+min_reveal_pixels = 150  # fewest new-line pixels inside a lasso that are shown, at least 1
+require_attachment = true  # show only new lines that connect to the sketch, or false for any lines inside the lasso
 
-[stroke_suggester.controlnet]
-# precision = "float16"  # float16 or float32, omit for float16 on a GPU and float32 on CPU
 
 [drawing]  # guided sketching
 canvas_width = 512  # paper frame width in pixels, a multiple of 8 from 256 to 1024
 canvas_height = 360  # 512 x 360 is A4 or Letter in landscape, rounded to the latent grid
 save_interval_seconds = 2.0  # seconds between saved captures while a drawing is open, more than 0.5
 
-[prompt_suggester]  # "Suggest a prompt" on the page, chosen apart from the image backend
-name = "florence"  # templates, which needs no model, or florence, the local Florence-2-base model from the models folder, also --prompt-suggester
+[prompt_suggester]  # Library prompt suggester for older workflows, the page no longer offers prompt suggestions
+name = "florence"  # templates, which needs no model, or florence, the local Florence-2-base model from the models folder
