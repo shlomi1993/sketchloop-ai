@@ -7,7 +7,7 @@ The owner reported that next-stroke suggestions were not useful and requested on
 ## Run
 
 ```sh
-sketchloop-ai-venv/bin/python scripts/compare_continuations.py
+sketchloop-ai-venv/bin/python data/trial-scripts/compare_continuations.py
 ```
 
 The script requires the existing pinned SD 1.5, scribble ControlNet, and LCM-LoRA weights. It forces Hugging Face offline mode, loads one set of model components, and shares those components with the installed `StableDiffusionControlNetInpaintPipeline.from_pipe` implementation. It creates a new folder under ignored `data/continuation-prototype/`. It does not load Florence, start a camera, change the application, or download weights. Do not run it as a default repository check.

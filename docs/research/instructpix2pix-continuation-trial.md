@@ -7,8 +7,8 @@ The owner approved downloading InstructPix2Pix and evaluating it separately on t
 Downloaded 12 selected files totaling 2.134 GB from `timbrooks/instruct-pix2pix` at revision `31519b5cb02a7fd89b906d88731cd4d6a7bbf88d`. The selected files are float16 safetensors for the UNet, text encoder, and VAE, with the required model index, scheduler, tokenizer, and component configurations. The download omits duplicate formats and the original monolithic checkpoint. Weights and the download manifest are in ignored `models/instruct-pix2pix/`. Inference requires this local manifest to match the pinned revision and forces offline model loading.
 
 ```sh
-sketchloop-ai-venv/bin/python scripts/compare_instruct_continuations.py --download-only
-sketchloop-ai-venv/bin/python scripts/compare_instruct_continuations.py --output data/continuation-prototype/instruct-01 --neutral
+sketchloop-ai-venv/bin/python data/trial-scripts/compare_instruct_continuations.py --download-only
+sketchloop-ai-venv/bin/python data/trial-scripts/compare_instruct_continuations.py --output data/continuation-prototype/instruct-01 --neutral
 ```
 
 An existing output folder is refused. The script reuses only the synthetic cases and image-saving helpers from [the first comparison](continuation-prototype.md). It does not reuse that model's pipeline, ControlNet, LCM-LoRA, or inpainting mask.

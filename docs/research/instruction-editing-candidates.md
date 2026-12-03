@@ -6,7 +6,7 @@ Checked 2026-11-28. This source review preceded model execution. At the time of 
 
 Updated 2026-11-29 after the owner confirmed that the current app's strokes remain unhelpful. The two-prompt workflow and layout were checked by the owner. InstructPix2Pix has already failed the small continuation comparison, so do not repeat it as the next candidate.
 
-The owner approved the separate 4-bit FLUX.2 Klein 4B trial, and [all 24 calls completed](klein-continuation-trial.md). Guided chair legs improved, but car and airplane edits failed the small-addition and preservation gate. Do not integrate this configuration. A stricter-instruction comparison using the same weights is the proposed next experiment.
+The owner approved the separate 4-bit FLUX.2 Klein 4B trial, and [all 24 calls completed](klein-continuation-trial.md). Guided chair legs improved, but car and airplane edits failed the small-addition and preservation gate. Do not integrate this configuration. The completed 12-output stricter-instruction follow-up also failed the local-edit gate. Next, review explicit region or stroke control as a separate bounded prototype.
 
 ## Candidates at the initial source review
 
