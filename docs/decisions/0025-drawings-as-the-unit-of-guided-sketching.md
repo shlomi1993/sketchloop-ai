@@ -1,6 +1,6 @@
 # ADR 0025: Drawings as the unit of guided sketching records, with named experiments
 
-Status: accepted
+Status: accepted, amended by [ADR 0031](0031-hidden-candidates-and-klein-worker.md) (`[candidates]` replaces `[stroke_suggester]`)
 
 ## Context
 
@@ -50,3 +50,5 @@ Alternatives considered are recorded in [the T09 design](../design/t09-guided-sk
 - **Storage:** each drawing writes hundreds of image files, so the capture interval and raw format set the disk use. The owner chose 2 s with JPEG for interval frames, and both remain settings.
 - **Rule and labels:** the provisional rule is a code constant, so changing it after the pilot is a recorded decision, and older drawings keep the rule they were decided with. Part labels are reserved but null until a labeler and its vocabulary are decided.
 - **Memory:** the memory of both pipelines together, and the time to rewrite `drawing.json` late in a long drawing, are measured in T09's model test and the T10 pilot.
+
+Amended by [ADR 0031](0031-hidden-candidates-and-klein-worker.md): the drawing stays the unit, and `drawing.json` gains Prompt versions, revealed candidates, lassos, reveals, and candidate events within schema version 1. `[candidates]` replaces `[stroke_suggester]`, and the separate suggestion pipeline is removed in favor of a Klein worker process.

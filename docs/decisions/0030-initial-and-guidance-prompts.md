@@ -1,6 +1,6 @@
 # ADR 0030: Initial and guidance prompts with one-click Finish
 
-Status: accepted
+Status: superseded by [ADR 0031](0031-hidden-candidates-and-klein-worker.md), which merges the two prompts into one Prompt. [ADR 0032](0032-initial-and-guidance-prompts-with-a-rolling-candidate-pool.md) restores the two prompts for hidden candidates, with a required Initial prompt
 
 ## Context
 
@@ -21,3 +21,7 @@ Finish captures and saves the final sketch on the first click. Missing frames or
 Initial and guidance text remain distinct in study data and the UI. Finished text is available in records, and the Initial prompt field becomes editable for the next drawing. Other tabs follow drawing transitions, and reload restores saved prompts. Concurrent guidance editing across tabs is unsupported, so the study still uses one participant tab.
 
 Existing tests are adapted without adding test functions. Validation covers both conditions, prompt round-tripping, reloads, stale edits, one-click Finish, missing final frames, and storage failure recovery. This change does not establish useful sketch continuations or real-camera/model performance.
+
+Superseded by [ADR 0031](0031-hidden-candidates-and-klein-worker.md): the Initial and Guidance prompts become one editable Prompt recorded as numbered versions. Atomic saving, stale-tab refusal, and one-click Finish stay, and drawings with initial and guidance prompts still load.
+
+Restored by [ADR 0032](0032-initial-and-guidance-prompts-with-a-rolling-candidate-pool.md) for hidden candidates: the Initial prompt is required before Start and fixed, and the Guidance prompt is edited during the drawing in numbered versions that steer the candidates.

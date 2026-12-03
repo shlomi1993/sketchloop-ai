@@ -1,6 +1,6 @@
 # ADR 0029: Sketch orientation controls
 
-Status: accepted
+Status: accepted, amended in T09b: the orientation stays changeable during a drawing. After the browser asks for confirmation, a change ends the open drawing as `restarted`, which the study export skips, and opens the next drawing of the same experiment with the same condition and Initial prompt in the new orientation.
 
 ## Context
 

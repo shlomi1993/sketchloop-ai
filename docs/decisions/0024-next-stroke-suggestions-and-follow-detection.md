@@ -1,6 +1,6 @@
 # ADR 0024: Next-stroke suggestions and follow detection
 
-Status: accepted
+Status: accepted, amended in T09 (alignment on baseline strokes) and by [ADR 0031](0031-hidden-candidates-and-klein-worker.md) (hidden candidates replace next-stroke suggestions)
 
 ## Context
 
@@ -24,3 +24,5 @@ Facts from the note: generating a line drawing by image-to-image from the person
 T09's build tasks follow this design, and the `architect` designs the suggestion component and the records for suggestions, captures, and follow scores within schema version 1 before implementation. The suggestion pipeline is a second SD 1.5 pipeline beside the generator, which costs memory and load time that must be measured. Part labels are often wrong and some suggestions land near the frame edges, so the overlay should not depend on labels. On a CPU, a suggestion is expected to take 35 to 60 s, which is acceptable only outside the study. The threshold, the usefulness of suggestions on real participants' sketches, and the behavior with real hands and lighting stay unverified until the pilot in T10.
 
 Amended during T09: in the first end-to-end run, ECC aligned each capture to the baseline over the whole canvas, so a part drawn away from the existing strokes, which is what following a suggestion produces, pulled the homography until a corner moved more than 32 px and the capture was refused. Version 3 of the follow detector therefore aligns only near the baseline's visible strokes, within 16 px of them, and leaves out the capture's strokes that lie more than 12 px from every baseline stroke, with an 8 px margin, since the paper canvas already aligns the corners within a few px. A baseline with fewer than 1000 visible stroke pixels, about a 90 px line, cannot hold a homography by its strokes, so it falls back to the whole visible canvas, as before. Each alignment records which of the two it used as `aligned_on`, and older alignments load it as unavailable. In the rerun, the two refused captures aligned within 0.25 px and decided the followed part.
+
+Amended by [ADR 0031](0031-hidden-candidates-and-klein-worker.md): the ControlNet img2img suggestion and its button are removed. Hidden Klein candidates are aligned to the sketch and revealed inside a lasso the participant draws. Follow detection, its records, and the provisional rule stay, with each revealed piece scored as one part in its own window, which ends at dismissal, replacement, or the drawing's end.
