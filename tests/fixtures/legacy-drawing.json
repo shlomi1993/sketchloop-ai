@@ -1,0 +1,364 @@
+{
+  "schema_version": 1,
+  "drawing": 1,
+  "drawing_id": "b9d263978292414a8521002c2f8236a9",
+  "started_at": "2026-11-30T10:32:08.014339+00:00",
+  "ended_at": "2026-11-30T10:32:08.291974+00:00",
+  "end": "finished",
+  "canvas": {"width": 512, "height": 360},
+  "save_interval_seconds": 2.0,
+  "interval_jpeg_quality": 90,
+  "suggestions_enabled": true,
+  "suggester": "FakeStrokeSuggester",
+  "study": {"condition": "ai"},
+  "follow_detector": {"method": "aligned-strokes", "version": "3", "params": {}},
+  "rule": {
+    "coverage_tolerance_pixels": 16,
+    "min_coverage": 0.35,
+    "precision_tolerance_pixels": 16,
+    "min_precision": 0.4,
+    "min_correlation": 0.3,
+    "max_part_occluded_share": 0.5,
+    "min_new_stroke_pixels": 60
+  },
+  "captures": [
+    {
+      "number": 1,
+      "trigger": "suggestion",
+      "at": "2026-11-30T10:32:08.021256+00:00",
+      "seconds_since_start": 0.006996209034696221,
+      "source": "webcam",
+      "frame_age_seconds": 0.2,
+      "rotation": 0,
+      "raw": {
+        "path": "captures/capture-0001-raw.png",
+        "width": 640,
+        "height": 480,
+        "mode": "RGB",
+        "media_type": "image/png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "canvas": {
+        "path": "captures/capture-0001.png",
+        "width": 512,
+        "height": 360,
+        "mode": "L",
+        "media_type": "image/png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "filled": {
+        "path": "captures/capture-0001-filled.png",
+        "width": 512,
+        "height": 360,
+        "mode": "L",
+        "media_type": "image/png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "preprocessing": [{"name": "grayscale", "params": {}}],
+      "timings_seconds": {"capture": 0.01, "canvas": 0.025775625021196902},
+      "follow": null,
+      "failure": null
+    },
+    {
+      "number": 2,
+      "trigger": "interval",
+      "at": "2026-11-30T10:32:08.073678+00:00",
+      "seconds_since_start": 0.05942029203288257,
+      "source": "upload",
+      "frame_age_seconds": {"unavailable": "not a streamed webcam frame"},
+      "rotation": 0,
+      "raw": {
+        "path": "captures/capture-0002-raw.jpg",
+        "width": 640,
+        "height": 480,
+        "mode": "RGB",
+        "media_type": "image/jpeg",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "canvas": {
+        "path": "captures/capture-0002.png",
+        "width": 512,
+        "height": 360,
+        "mode": "L",
+        "media_type": "image/png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "filled": {
+        "path": "captures/capture-0002-filled.png",
+        "width": 512,
+        "height": 360,
+        "mode": "L",
+        "media_type": "image/png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "preprocessing": [{"name": "grayscale", "params": {}}],
+      "timings_seconds": {
+        "capture": 0.013931417022831738,
+        "canvas": 0.005725082941353321,
+        "scoring": 0.07077533402480185,
+        "saving": 0.0018612080020830035
+      },
+      "follow": {
+        "suggestion": 1,
+        "seconds_since_shown": 0.009332292014732957,
+        "alignment": {
+          "converged": true,
+          "correlation": 0.9999133876157128,
+          "warp": [
+            [0.999895111232779, -0.00011658225808246222, 0.019717432539309823],
+            [-1.4344242128293428e-05, 0.9998781857376056, 0.0056315009103457105],
+            [-5.6695186400421127e-08, -4.850071033147303e-07, 1.0]
+          ],
+          "occluded_share": 0.11041666666666666,
+          "filled_share": 0.11041666666666666,
+          "aligned_on": "baseline_strokes"
+        },
+        "new_stroke_pixels": 2529,
+        "parts": [
+          {
+            "part": 0,
+            "occluded_share": 0.0,
+            "new_pixels_near": 2529,
+            "coverage": {"4": 1.0, "8": 1.0, "16": 1.0, "24": 1.0},
+            "precision": {"4": 0.9889, "8": 1.0, "16": 1.0, "24": 1.0},
+            "chamfer_part_to_new": 0.0,
+            "chamfer_new_to_part": 1.1663
+          },
+          {
+            "part": 1,
+            "occluded_share": 0.0,
+            "new_pixels_near": 0,
+            "coverage": {"4": 0.0, "8": 0.0, "16": 0.0, "24": 0.0},
+            "precision": {
+              "4": {"unavailable": "no new strokes near the part"},
+              "8": {"unavailable": "no new strokes near the part"},
+              "16": {"unavailable": "no new strokes near the part"},
+              "24": {"unavailable": "no new strokes near the part"}
+            },
+            "chamfer_part_to_new": 64.0,
+            "chamfer_new_to_part": {"unavailable": "no new strokes near the part"}
+          }
+        ]
+      },
+      "failure": null
+    },
+    {
+      "number": 3,
+      "trigger": "finish",
+      "at": "2026-11-30T10:32:08.225950+00:00",
+      "seconds_since_start": 0.21169083402492106,
+      "source": "upload",
+      "frame_age_seconds": {"unavailable": "not a streamed webcam frame"},
+      "rotation": 0,
+      "raw": {
+        "path": "captures/capture-0003-raw.png",
+        "width": 640,
+        "height": 480,
+        "mode": "RGB",
+        "media_type": "image/png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "canvas": {
+        "path": "captures/capture-0003.png",
+        "width": 512,
+        "height": 360,
+        "mode": "L",
+        "media_type": "image/png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "filled": {
+        "path": "captures/capture-0003-filled.png",
+        "width": 512,
+        "height": 360,
+        "mode": "L",
+        "media_type": "image/png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "preprocessing": [{"name": "grayscale", "params": {}}],
+      "timings_seconds": {"capture": 0.01, "canvas": 0.00637470802757889, "scoring": 0.05950345809105784},
+      "follow": {
+        "suggestion": 1,
+        "seconds_since_shown": 0.16160283400677145,
+        "alignment": {
+          "converged": true,
+          "correlation": 0.9999137711282068,
+          "warp": [
+            [0.9999889136486165, -2.048076314457159e-05, 0.002975326900015087],
+            [5.340591788709002e-07, 0.9999891520485349, 6.779515660930503e-06],
+            [4.32111557075518e-09, -8.472196177020153e-08, 1.0]
+          ],
+          "occluded_share": 0.11041666666666666,
+          "filled_share": 0.11041666666666666,
+          "aligned_on": "baseline_strokes"
+        },
+        "new_stroke_pixels": 2522,
+        "parts": [
+          {
+            "part": 0,
+            "occluded_share": 0.0,
+            "new_pixels_near": 2522,
+            "coverage": {"4": 1.0, "8": 1.0, "16": 1.0, "24": 1.0},
+            "precision": {"4": 0.9909, "8": 1.0, "16": 1.0, "24": 1.0},
+            "chamfer_part_to_new": 0.0,
+            "chamfer_new_to_part": 1.1582
+          },
+          {
+            "part": 1,
+            "occluded_share": 0.0,
+            "new_pixels_near": 0,
+            "coverage": {"4": 0.0, "8": 0.0, "16": 0.0, "24": 0.0},
+            "precision": {
+              "4": {"unavailable": "no new strokes near the part"},
+              "8": {"unavailable": "no new strokes near the part"},
+              "16": {"unavailable": "no new strokes near the part"},
+              "24": {"unavailable": "no new strokes near the part"}
+            },
+            "chamfer_part_to_new": 64.0,
+            "chamfer_new_to_part": {"unavailable": "no new strokes near the part"}
+          }
+        ]
+      },
+      "failure": null
+    }
+  ],
+  "suggestions": [
+    {
+      "number": 1,
+      "id": "837de0493afd45e1b2cd65a880e02b9c",
+      "status": "shown",
+      "requested_at": "2026-11-30T10:32:08.021221+00:00",
+      "shown_at": "2026-11-30T10:32:08.060681+00:00",
+      "baseline_capture": 1,
+      "request": {
+        "canvas": {
+          "path": "suggestions/suggestion-1/strokes.png",
+          "width": 512,
+          "height": 360,
+          "mode": "L",
+          "media_type": "image/png",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "prompt": "a [bold]car, studio render",
+        "seed": null,
+        "controls": {},
+        "max_parts": 4
+      },
+      "prompt_origin": {"kind": "suggested", "prompt_suggestion": "p-1"},
+      "result": {
+        "suggester": {
+          "adapter": "sketchloop.fake-strokes",
+          "adapter_version": "1",
+          "execution": "fake",
+          "model_id": {"unavailable": "fake stroke suggester has no model"}
+        },
+        "effective": {"prompt": "a [bold]car, studio render", "negative_prompt": null, "controls": {}},
+        "seed": {"unavailable": "fake stroke suggester draws no random seed"},
+        "line_drawing": {
+          "path": "suggestions/suggestion-1/line-drawing.png",
+          "width": 512,
+          "height": 360,
+          "mode": "L",
+          "media_type": "image/png",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "parts": [
+          {
+            "index": 0,
+            "mask": {
+              "path": "suggestions/suggestion-1/part-1.png",
+              "width": 512,
+              "height": 360,
+              "mode": "L",
+              "media_type": "image/png",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "box": [208, 237, 77, 77],
+            "pixel_count": 1114,
+            "skeleton_pixels": 200,
+            "color": "#0072B2",
+            "label": null
+          },
+          {
+            "index": 1,
+            "mask": {
+              "path": "suggestions/suggestion-1/part-2.png",
+              "width": 512,
+              "height": 360,
+              "mode": "L",
+              "media_type": "image/png",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "box": [345, 159, 77, 5],
+            "pixel_count": 373,
+            "skeleton_pixels": 73,
+            "color": "#E69F00",
+            "label": null
+          }
+        ],
+        "timings_seconds": {"generation": 0.0002341660438105464, "extraction": 0.0007109580328688025}
+      },
+      "overlay": {
+        "path": "suggestions/suggestion-1/overlay.png",
+        "width": 512,
+        "height": 360,
+        "mode": "RGBA",
+        "media_type": "image/png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "timings_seconds": {
+        "canvas": 0.03108383307699114,
+        "generation": 0.0002341660438105464,
+        "extraction": 0.0007109580328688025,
+        "overlay": 0.005129707977175713,
+        "saving": 0.00339591596275568
+      },
+      "window": {"ended_at": "2026-11-30T10:32:08.291974+00:00", "end": "finished", "last_capture": 3},
+      "decision": {
+        "method": "aligned-strokes",
+        "method_version": "3",
+        "rule": {
+          "coverage_tolerance_pixels": 16,
+          "min_coverage": 0.35,
+          "precision_tolerance_pixels": 16,
+          "min_precision": 0.4,
+          "min_correlation": 0.3,
+          "max_part_occluded_share": 0.5,
+          "min_new_stroke_pixels": 60
+        },
+        "result": "followed",
+        "reason": null,
+        "parts": [
+          {"part": 0, "result": "followed", "deciding_capture": 3, "reason": null},
+          {"part": 1, "result": "not_followed", "deciding_capture": 3, "reason": null}
+        ]
+      },
+      "failure": null
+    }
+  ],
+  "prompt_suggestions": [
+    {
+      "number": 1,
+      "id": "p-1",
+      "status": "shown",
+      "requested_at": "2026-11-30T10:32:08.015358+00:00",
+      "shown_at": "2026-11-30T10:32:08.015358+00:00",
+      "suggester": {
+        "adapter": "sketchloop.prompt-templates",
+        "adapter_version": "1",
+        "execution": "in_process",
+        "model_id": {"unavailable": "fixed style templates, no model"}
+      },
+      "text": "a [bold]car, studio render",
+      "list_position": 0,
+      "ran_suggester": true,
+      "suggester_seconds": 0.01,
+      "after_capture": null,
+      "failure": null
+    }
+  ],
+  "initial_prompt": "a car",
+  "guidance_prompt": "add wheels",
+  "final_capture": 3,
+  "final_prompt": "a red car",
+  "final_prompt_origin": {"kind": "edited", "prompt_suggestion": "p-1"}
+}

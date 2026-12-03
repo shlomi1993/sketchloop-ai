@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from sketchloop.capture import InvalidSketchError
-from sketchloop.preprocessing import extract_canvas_strokes, make_paper_canvas, preprocess_minimally, preprocess_sketch
+from sketchloop.preprocessing import (SHEET_SWITCH_FRAMES, SheetGeometry, SheetStabilizer, extract_canvas_strokes,
+                                      make_paper_canvas, preprocess_minimally, preprocess_sketch)
 
 
 # A4 in landscape at about 1 px per 0.42 mm, and the default guided sketching canvas.
@@ -179,7 +180,7 @@ def test_paper_canvas_keeps_shifted_captures_in_one_frame() -> None:
 
     # The steps name the corner warp and the resize, without a crop, since all four corners were found.
     step_names = [step.name for step in first.steps]
-    assert step_names == ["grayscale", "rotate", "isolate_paper", "resize_to_canvas"], f"Unexpected steps {step_names}"
+    assert step_names == ["grayscale", "rotate", "isolate_paper", "fit_to_canvas"], f"Unexpected steps {step_names}"
     assert first.steps[2].params["corners_found"], f"The corners must be found, got {dict(first.steps[2].params)}"
 
     # Every stroke of the second capture lies within 3 px of a stroke of the first.
@@ -196,21 +197,32 @@ def test_paper_canvas_keeps_shifted_captures_in_one_frame() -> None:
     assert not (filled & inner).any() and filled[0, 0] and filled[-1, -1], "Only a thin rim at the border may be filled"
 
 
-def test_paper_canvas_without_corners_crops_to_the_paper_and_fills_a_hand() -> None:
+def photograph_cut_sheet(with_hand: bool, with_shadow: bool = False) -> bytes:
     """
-    A sheet cut by the frame is cropped to the paper's box, and a hand reaching in from the edge is filled and marked.
+    Photograph a sheet cut by the frame's right edge, optionally with a hand from that edge and a shadow on its left side.
     """
     photo = np.full((600, 800), 40, dtype=np.uint8)
     photo[80:520, 200:] = 215
     cv2.rectangle(photo, (300, 150), (500, 300), 50, 4)
-    cv2.rectangle(photo, (600, 380), (800, 450), 70, -1)
-    canvas = make_paper_canvas(cv2.imencode(".png", photo)[1].tobytes(), 0, *CANVAS_SIZE)
+    if with_hand:
+        cv2.rectangle(photo, (600, 380), (800, 450), 70, -1)
+    if with_shadow:
+        photo[80:520, 200:260] = 100
+
+    return cv2.imencode(".png", photo)[1].tobytes()
+
+
+def test_paper_canvas_without_corners_crops_to_the_paper_and_fills_a_hand() -> None:
+    """
+    A sheet cut by the frame is cropped to the paper's box, and a hand reaching in from the edge is filled and marked.
+    """
+    canvas = make_paper_canvas(photograph_cut_sheet(with_hand=True), 0, *CANVAS_SIZE)
     pixels = cv2.imdecode(np.frombuffer(canvas.payload, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
     filled = decode_filled_mask(canvas.filled_payload)
 
     # The missing corners are recorded, and the crop to the paper's box comes before the resize.
     step_names = [step.name for step in canvas.steps]
-    assert step_names == ["grayscale", "rotate", "isolate_paper", "crop_to_paper", "resize_to_canvas"], f"Got {step_names}"
+    assert step_names == ["grayscale", "rotate", "isolate_paper", "crop_to_paper", "fit_to_canvas"], f"Got {step_names}"
     assert not canvas.steps[2].params["corners_found"], "The corners of a sheet cut by the frame must not be found"
 
     # The crop starts inside the paper, not at the table, and the canvas and its mask have the requested size.
@@ -227,6 +239,73 @@ def test_paper_canvas_without_corners_crops_to_the_paper_and_fills_a_hand() -> N
     assert filled[hand[1], hand[0]], f"The hand at {hand} must be marked as filled"
     assert not filled[middle[1], middle[0]], f"The paper's middle at {middle} must be seen"
     assert 0.03 < filled.mean() < 0.3, f"Expected the hand and the paper's rim filled, got share {filled.mean():.3f}"
+
+
+def test_paper_canvas_keeps_the_held_sheet_when_a_shadow_moves_its_detection() -> None:
+    """
+    A shadow on the sheet's edge moves the frame's own crop, but the held sheet gives the same canvas, still marking the shadow.
+    """
+    stabilizer = SheetStabilizer()
+    plain = make_paper_canvas(photograph_cut_sheet(with_hand=False), 0, *CANVAS_SIZE, stabilizer=stabilizer)
+    shaded_photo = photograph_cut_sheet(with_hand=True, with_shadow=True)
+    held = make_paper_canvas(shaded_photo, 0, *CANVAS_SIZE, stabilizer=stabilizer)
+    detected = make_paper_canvas(shaded_photo, 0, *CANVAS_SIZE)
+
+    # On its own, the shaded frame crops the paper further right, which would shift the canvas.
+    plain_crop, detected_crop = dict(plain.steps[3].params), dict(detected.steps[3].params)
+    assert detected_crop["x"] > plain_crop["x"] + 20, f"The shadow must move the frame's own crop, got {detected_crop}"
+
+    # With the stabilizer, the shaded frame reuses the first frame's sheet, and each canvas records how it got its sheet.
+    sources = (plain.steps[2].params["sheet_geometry"], held.steps[2].params["sheet_geometry"])
+    assert sources == ("detected", "held"), f"Expected a detected then a held sheet, got {sources}"
+    assert held.geometry == plain.geometry, f"The held sheet must be the first frame's, got {held.geometry}"
+    assert dict(held.steps[3].params) == plain_crop, f"The held crop must match the first, got {dict(held.steps[3].params)}"
+
+    # The canvases are identical, since the shadow and hand are filled with the paper's own level.
+    plain_pixels = cv2.imdecode(np.frombuffer(plain.payload, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    held_pixels = cv2.imdecode(np.frombuffer(held.payload, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    difference = int(np.abs(plain_pixels.astype(int) - held_pixels).max())
+    assert difference == 0, f"The held canvas must match the first, differing by up to {difference}"
+
+    # The shaded frame's own unseen areas, the shadow on the left and the hand from the frame edge, are still marked.
+    plain_filled, held_filled = decode_filled_mask(plain.filled_payload), decode_filled_mask(held.filled_payload)
+    to_canvas = (CANVAS_SIZE[0] / plain_crop["width"], CANVAS_SIZE[1] / plain_crop["height"])
+    hand = (round((700 - plain_crop["x"]) * to_canvas[0]), round((415 - plain_crop["y"]) * to_canvas[1]))
+    shadow = (round((245 - plain_crop["x"]) * to_canvas[0]), round((300 - plain_crop["y"]) * to_canvas[1]))
+    for name, (x, y) in {"hand": hand, "shadow": shadow}.items():
+        assert held_filled[y, x] and not plain_filled[y, x], f"The {name} at {(x, y)} must be marked only in the shaded frame"
+
+
+def make_sheet_geometry(left: int, with_corners: bool) -> SheetGeometry:
+    """
+    Describe a 600 x 500 sheet at the given left edge of an 800 x 600 frame, by its corners or by its crop box.
+    """
+    corners = ((left, 50.0), (left + 600.0, 50.0), (left + 600.0, 550.0), (left, 550.0)) if with_corners else None
+    crop = None if with_corners else (left, 50, 600, 500)
+    return SheetGeometry(frame_width=800, frame_height=600, rotation=0, corners=corners, tilt_degrees=0.0, crop=crop)
+
+
+def test_sheet_stabilizer_holds_a_steady_sheet_and_follows_a_lasting_move() -> None:
+    """
+    The stabilizer keeps its first sheet through jitter, a hidden corner, and a brief jump, and moves only for a lasting one.
+    """
+    stabilizer = SheetStabilizer()
+    first, moved = make_sheet_geometry(100, with_corners=True), make_sheet_geometry(200, with_corners=True)
+
+    # The first sheet is adopted, then kept through small jitter, a frame without corners, a brief jump, and the return.
+    brief = [make_sheet_geometry(103, with_corners=True), make_sheet_geometry(100, with_corners=False), moved,
+             make_sheet_geometry(101, with_corners=True)]
+    held = [stabilizer.hold(detected) for detected in [first, *brief]]
+    assert all(geometry == first for geometry in held), f"The first sheet must be kept, got {held}"
+
+    # A move that lasts is adopted only on its last required frame.
+    held = [stabilizer.hold(moved) for _ in range(SHEET_SWITCH_FRAMES)]
+    expected = [first] * (SHEET_SWITCH_FRAMES - 1) + [moved]
+    assert held == expected, f"Expected the move adopted after {SHEET_SWITCH_FRAMES} frames, got {held}"
+
+    # After a reset, the next detection is adopted at once.
+    stabilizer.reset()
+    assert stabilizer.hold(first) == first, "A reset stabilizer must adopt the next detection"
 
 
 def test_paper_canvas_without_paper_or_image() -> None:

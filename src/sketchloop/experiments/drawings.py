@@ -4,15 +4,16 @@ Drawing records of guided sketching, with the checks that keep them valid and th
 
 import math
 
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final
+from typing import Final, TypeVar
 
-from sketchloop.domain import (ColorMode, ControlValue, ImageRef, Rotation, SketchSource, Unavailable, first_line, require,
-                               require_duration)
+from sketchloop.candidate_pool import DropReason, JobKind
+from sketchloop.domain import (BackendIdentity, ColorMode, ControlValue, EffectiveSettings, ImageRef, Rotation, SketchSource,
+                               Unavailable, first_line, freeze_controls, is_count, require, require_duration)
 from sketchloop.experiments.prompts import (ORIGIN_NOT_RECORDED, PromptOrigin, PromptSuggestionRecord, check_prompt_origin,
                                             check_prompt_suggestions)
 from sketchloop.experiments.provenance import redact_paths
@@ -23,39 +24,50 @@ from sketchloop.experiments.serialization import (backend_from_dict, backend_to_
 from sketchloop.follow import (ALIGNED_ON_NOT_RECORDED, FILLED_SHARE_NOT_RECORDED, Alignment, CaptureScores, FollowDecision,
                                FollowMethod, FollowRule, PartDecision, PartScores, decide_follow)
 from sketchloop.preprocessing import PreprocessingStep
-from sketchloop.stroke_suggestion import (CANVAS_GRID_PIXELS, PART_COLORS, StrokeSuggestion, StrokeSuggestionRequest,
-                                          SuggestedPart, is_count)
+from sketchloop.reveal import CandidateFit
 
 
 DRAWING_FILE: Final = "drawing.json"
 JPEG_QUALITY_NOT_RECORDED: Final = "not recorded in drawings saved before the JPEG quality was"
 FINAL_PROMPT_NOT_RECORDED: Final = "not recorded in drawings saved before final prompts were"
+RecordT = TypeVar("RecordT")
+CANVAS_GRID_PIXELS: Final = 8  # Canvas sides are multiples of this, the latent grid of Stable Diffusion 1.5
+MAX_PARTS: Final = 4  # Most parts of a next-stroke suggestion in older drawings
+
+# Overlay colors by part index, from the Okabe-Ito palette, which stays readable with color blindness.
+PART_COLORS: Final = ("#0072B2", "#E69F00", "#009E73", "#CC79A7")
 
 
 class CaptureTrigger(StrEnum):
     """
-    Why a capture was taken: the save interval, a suggestion press, or the end of the drawing.
+    Why a capture was taken: the save interval, a suggestion press, a lasso, a dismissal, or the end of the drawing.
     """
     INTERVAL = "interval"
     SUGGESTION = "suggestion"
+    REVEAL = "reveal"
+    DISMISS = "dismiss"
     FINISH = "finish"
 
 
 class DrawingEnd(StrEnum):
     """
-    How a drawing ended: the person finished it, or a new session replaced it.
+    How a drawing ended: the person finished it, a new session replaced it, or the experiment restarted it.
     """
     FINISHED = "finished"
     NEW_SESSION = "new_session"
+    RESTARTED = "restarted"
 
 
 class WindowEnd(StrEnum):
     """
-    What ended a suggestion's window: the next shown suggestion, the drawing's finish, or a new session.
+    What ended a suggestion's or reveal's window: the next suggestion, a dismissal, a replacement, the finish, or a new session.
     """
     NEXT_SUGGESTION = "next_suggestion"
+    DISMISSED = "dismissed"
+    REPLACED = "replaced"
     FINISHED = "finished"
     NEW_SESSION = "new_session"
+    RESET = "reset"
 
 
 class SuggestionStatus(StrEnum):
@@ -83,7 +95,7 @@ class StudyCondition(StrEnum):
     """
     Whether a study drawing offers AI help.
     """
-    AI = "ai"  # Next-stroke and prompt suggestions are offered
+    AI = "ai"  # Lasso suggestions from hidden candidates are offered
     NO_AI = "no_ai"  # The same page and capture without any AI help
 
 
@@ -153,7 +165,7 @@ class CaptureRecord:
     One saved frame of a drawing: when and why it was taken, its raw image, and its paper-frame canvas.
     """
     number: int  # Capture number in the drawing, starting at 1
-    trigger: CaptureTrigger  # interval, suggestion, or finish
+    trigger: CaptureTrigger  # interval, suggestion, reveal, dismiss, or finish
     at: datetime  # Timezone-aware wall-clock time of the capture
     seconds_since_start: float  # Seconds from the drawing's start on a monotonic clock
     source: SketchSource  # Where the frame came from, such as webcam or upload
@@ -166,6 +178,7 @@ class CaptureRecord:
     failure: StageFailure | None  # Why the canvas could not be made, None when it was
     follow: CaptureScores | None = None  # Alignment to the open suggestion's baseline, None outside a window or without a canvas
     filled: ImageRef | None = None  # Mask of canvas pixels filled in rather than seen, None without a canvas or in older drawings
+    reveal_scores: tuple[CaptureScores, ...] | None = None  # One per open reveal, whose suggestion field holds the reveal number
 
     def __post_init__(self) -> None:
         """
@@ -174,7 +187,7 @@ class CaptureRecord:
         # Number, time, and trigger place the capture in the drawing.
         require(is_count(self.number, 1), f"Capture number must be an int >= 1, got {self.number!r}.")
         trigger = self.trigger
-        require(trigger in list(CaptureTrigger), f"Capture trigger must be interval, suggestion, or finish, got {trigger!r}.")
+        require(trigger in list(CaptureTrigger), f"Capture trigger must be one of {', '.join(CaptureTrigger)}, got {trigger!r}.")
         object.__setattr__(self, "trigger", CaptureTrigger(self.trigger))
         require(is_aware(self.at), f"Capture {self.number} time must be timezone-aware.")
         require_duration(self.seconds_since_start, f"Capture {self.number} seconds_since_start")
@@ -193,6 +206,10 @@ class CaptureRecord:
         require(has_one, f"Capture {self.number} needs a canvas or a failure, not both.")
         require(self.canvas is None or self.canvas.mode == ColorMode.L, f"Capture {self.number} canvas must be mode L.")
         require(self.follow is None or self.canvas is not None, f"Capture {self.number} has follow scores without a canvas.")
+        if self.reveal_scores is not None:
+            object.__setattr__(self, "reveal_scores", tuple(self.reveal_scores))
+            has_canvas = self.canvas is not None or not self.reveal_scores
+            require(has_canvas, f"Capture {self.number} has reveal scores without a canvas.")
 
         # A filled mask belongs to a canvas and has its size.
         if self.filled is not None:
@@ -222,6 +239,118 @@ class SuggestionWindow:
         object.__setattr__(self, "end", WindowEnd(self.end))
         last = self.last_capture
         require(last is None or is_count(last, 1), f"Suggestion window last_capture must be an int >= 1 or null, got {last!r}.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StrokeSuggestionRequest:
+    """
+    Everything a stroke suggester needs to suggest new parts for a drawing in progress.
+    """
+    canvas: ImageRef  # Paper-frame strokes the suggester receives, black on white, mode L, sides divisible by 8
+    prompt: str  # Prompt box text exactly as the participant typed it, possibly empty
+    seed: int | None = None  # Seed, or None for a random one that the result records
+    controls: Mapping[str, ControlValue] = field(default_factory=dict)  # Requested controls, empty for the defaults
+    max_parts: int = MAX_PARTS  # Most parts to return, from 1 to MAX_PARTS
+
+    def __post_init__(self) -> None:
+        """
+        Validate and normalize the stroke suggestion request fields.
+        """
+        # The suggester draws on a grayscale canvas whose sides fit the model's latent grid.
+        width, height = self.canvas.width, self.canvas.height
+        require(self.canvas.mode == ColorMode.L, f"Suggestion canvas must be mode L, got {self.canvas.mode}.")
+        fits_grid = width % CANVAS_GRID_PIXELS == 0 and height % CANVAS_GRID_PIXELS == 0
+        require(fits_grid, f"Suggestion canvas sides must be multiples of {CANVAS_GRID_PIXELS}, got {width}x{height}.")
+
+        # Keep the prompt exactly as typed, empty included, since the participant alone states what they draw.
+        require(isinstance(self.prompt, str), "Suggestion prompt must be text, possibly empty.")
+        require(self.seed is None or is_count(self.seed, 0), "seed must be None or an int >= 0.")
+        valid_limit = is_count(self.max_parts, 1) and self.max_parts <= MAX_PARTS
+        require(valid_limit, f"max_parts must be an int from 1 to {MAX_PARTS}, got {self.max_parts!r}.")
+        object.__setattr__(self, "controls", freeze_controls(self.controls))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SuggestedPart:
+    """
+    One group of suggested strokes, with its mask, bounding box, and size.
+    """
+    index: int  # 0-based position, largest part first
+    mask: ImageRef  # Mode L PNG at the canvas size, 255 on the part's strokes
+    box: tuple[int, int, int, int]  # Left, top, width, and height in canvas pixels
+    pixel_count: int  # Pixels in the mask, at least 1
+    skeleton_pixels: int  # Pixels in the mask's one-pixel skeleton, so a size-scaled tolerance can be computed later
+    label: str | None = None  # Part name from a labeler, always None in T09
+
+    def __post_init__(self) -> None:
+        """
+        Validate and normalize the suggested part fields.
+        """
+        require(is_count(self.index, 0), f"Part index must be an int >= 0, got {self.index!r}.")
+        require(self.mask.mode == ColorMode.L, f"Part {self.index} mask must be mode L, got {self.mask.mode}.")
+
+        # Hold the box as a tuple, since JSON loads it as a list, and keep it inside the mask.
+        is_box = isinstance(self.box, tuple | list) and len(self.box) == 4 and all(is_count(value, 0) for value in self.box)
+        require(is_box, f"Part {self.index} box must be four ints >= 0, got {self.box!r}.")
+        object.__setattr__(self, "box", tuple(self.box))
+        left, top, width, height = self.box
+        inside = width >= 1 and height >= 1 and left + width <= self.mask.width and top + height <= self.mask.height
+        require(inside, f"Part {self.index} box {self.box} must lie inside its {self.mask.width}x{self.mask.height} mask.")
+
+        # A part has strokes, and its skeleton is a subset of them.
+        area = self.mask.width * self.mask.height
+        valid_pixels = is_count(self.pixel_count, 1) and self.pixel_count <= area
+        require(valid_pixels, f"Part {self.index} pixel_count must be an int from 1 to {area}, got {self.pixel_count!r}.")
+        skeleton = self.skeleton_pixels
+        valid_skeleton = is_count(skeleton, 1) and skeleton <= self.pixel_count
+        require(valid_skeleton, f"Part {self.index} skeleton_pixels must be an int from 1 to the pixel count, got {skeleton!r}.")
+        has_label = self.label is None or (isinstance(self.label, str) and bool(self.label.strip()))
+        require(has_label, f"Part {self.index} label must be None or non-empty text.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StrokeSuggestion:
+    """
+    One suggestion's parts, the suggester that made them, and the settings, seed, and time it used.
+    """
+    suggester: BackendIdentity  # Adapter, version, execution kind, and model IDs with revisions
+    effective: EffectiveSettings  # Full prompt, negative prompt, and every setting and extraction parameter used
+    seed: int | Unavailable  # Seed actually used
+    line_drawing: ImageRef | Unavailable  # The model's whole output, kept because it cannot be regenerated exactly elsewhere
+    parts: tuple[SuggestedPart, ...]  # 0 to max_parts new parts, largest first
+    timings_seconds: Mapping[str, float]  # generation and extraction, without any model load
+
+    def __post_init__(self) -> None:
+        """
+        Validate and normalize the stroke suggestion fields.
+        """
+        # Parts are numbered in display order without gaps, and no suggestion has more than the overlay has colors.
+        object.__setattr__(self, "parts", tuple(self.parts))
+        indexes = [part.index for part in self.parts]
+        require(len(self.parts) <= MAX_PARTS, f"A suggestion has at most {MAX_PARTS} parts, got {len(self.parts)}.")
+        in_order = indexes == list(range(len(self.parts)))
+        require(in_order, f"Part indexes must be 0..{len(self.parts) - 1} in order, got {indexes}.")
+
+        # Every image has the canvas size, so masks and the line drawing overlay the canvas exactly.
+        sizes = {(image.width, image.height) for image in self.images}
+        require(len(sizes) <= 1, f"The line drawing and masks must share one size, got {sorted(sizes)}.")
+        paths = [image.path for image in self.images]
+        require(len(set(paths)) == len(paths), f"Suggestion image paths must be unique, got {paths}.")
+
+        # Check the seed and timings, then freeze the timings so the record cannot change after the fact.
+        valid_seed = isinstance(self.seed, Unavailable) or is_count(self.seed, 0)
+        require(valid_seed, f"Suggestion seed must be an int >= 0 or Unavailable, got {self.seed!r}.")
+        for stage, seconds in self.timings_seconds.items():
+            require_duration(seconds, f"timings_seconds.{stage}")
+        object.__setattr__(self, "timings_seconds", MappingProxyType(dict(self.timings_seconds)))
+
+    @property
+    def images(self) -> tuple[ImageRef, ...]:
+        """
+        Return the stored images, the line drawing when kept and then each part's mask.
+        """
+        line_drawing = () if isinstance(self.line_drawing, Unavailable) else (self.line_drawing,)
+        return (*line_drawing, *(part.mask for part in self.parts))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -317,6 +446,273 @@ def check_result_fits_request(number: int, request: StrokeSuggestionRequest, res
     require(overlay.mode == ColorMode.RGBA, f"Suggestion {number} overlay must be mode RGBA, got {overlay.mode}.")
 
 
+class LassoStatus(StrEnum):
+    """
+    Where a lasso stands: waiting, revealed, or ended without a piece.
+    """
+    PENDING = "pending"  # Waiting for a candidate generated for it
+    REVEALED = "revealed"  # A reveal names it
+    NO_CANDIDATE = "no_candidate"  # The wait ended without a usable candidate
+    CANCELLED = "cancelled"  # A newer lasso replaced it, or the drawing ended while it waited
+    FAILED = "failed"  # The generator was unavailable
+
+
+class RevealRequest(StrEnum):
+    """
+    What asked for a reveal: a drawn lasso or Another suggestion.
+    """
+    LASSO = "lasso"  # Drawn lasso
+    ANOTHER = "another"  # Another suggestion for an existing lasso
+
+
+class CandidateEventKind(StrEnum):
+    """
+    Kind of event in a hidden candidate's life.
+    """
+    GENERATED = "generated"
+    FAILED = "failed"
+    DROPPED = "dropped"
+    WORKER_RESTARTED = "worker_restarted"  # Written only by the removed Klein worker, kept so its drawings load
+
+
+def is_share(value: object) -> bool:
+    """
+    Return whether the value is a number from 0 to 1 and not a bool.
+    """
+    return isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= 1
+
+
+def is_finite_distance(value: object) -> bool:
+    """
+    Return whether the value is a finite number of at least 0 and not a bool.
+    """
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PromptVersion:
+    """
+    One version of the Guidance prompt, with the times of its first and last edit.
+    """
+    number: int  # Version number, 1 being the empty Guidance at Start, or the Prompt at Start in single-Prompt drawings
+    text: str  # Prompt text exactly as typed, possibly empty
+    first_edit_seconds: float  # Seconds from the drawing's start to the version's first edit
+    last_edit_seconds: float  # Seconds from the drawing's start to its last edit, which coalesced into it
+
+    def __post_init__(self) -> None:
+        """
+        Validate the version number, the text, and the edit times.
+        """
+        require(is_count(self.number, 1), f"Prompt version number must be an int >= 1, got {self.number!r}.")
+        require(isinstance(self.text, str), f"Prompt version {self.number} text must be text.")
+        require_duration(self.first_edit_seconds, f"Prompt version {self.number} first_edit_seconds")
+        require_duration(self.last_edit_seconds, f"Prompt version {self.number} last_edit_seconds")
+        ordered = self.last_edit_seconds >= self.first_edit_seconds
+        require(ordered, f"Prompt version {self.number} last edit cannot come before its first.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CandidateRecord:
+    """
+    A hidden candidate the person saw, with its source, prompt, seed, files, and provenance.
+    """
+    number: int  # Candidate number in order of first reveal, starting at 1
+    id: str  # Unique candidate ID, shared with its events
+    job: JobKind  # batch, top_up, or lasso
+    prompt_version: int  # Prompt version it was generated from
+    prompt: str  # Text of that Prompt version
+    seed: int  # Seed it was generated with
+    source_seconds: float  # Seconds from the drawing's start to the canvas it was generated from
+    after_capture: int | None  # Last capture saved before that canvas, None before the first capture
+    generated_seconds: float  # Seconds from the drawing's start to when it was ready
+    generator: BackendIdentity  # Adapter, version, execution kind, and model ID with revision
+    effective: EffectiveSettings  # Exact instruction and every setting used
+    canvas_box: tuple[int, int, int, int]  # Left, top, width, and height of the canvas inside output
+    model_input: ImageRef  # Image the model received, under candidates/candidate-<n>/
+    output: ImageRef  # Model output as returned, under candidates/candidate-<n>/
+    timings_seconds: Mapping[str, float]  # Duration by stage: generation, worker_roundtrip, and worker_restart
+    peak_memory_bytes: int | Unavailable  # Peak model memory of the call
+
+    def __post_init__(self) -> None:
+        """
+        Validate the candidate's identity, source, generator, canvas box, input mode, memory, and timings.
+        """
+        # Number, ID, job, and the Prompt and seed it came from.
+        require(is_count(self.number, 1), f"Candidate number must be an int >= 1, got {self.number!r}.")
+        number = self.number
+        require(isinstance(self.id, str) and bool(self.id.strip()), f"Candidate {number} needs a non-empty ID.")
+        require(self.job in list(JobKind), f"Candidate {number} job must be one of {', '.join(JobKind)}, got {self.job!r}.")
+        object.__setattr__(self, "job", JobKind(self.job))
+        require(is_count(self.prompt_version, 1) and isinstance(self.prompt, str), f"Candidate {number} needs a Prompt version and text.")  # noqa: E501
+        require(is_count(self.seed, 0), f"Candidate {number} seed must be an int >= 0, got {self.seed!r}.")
+
+        # Times, the capture before its source, and its generator.
+        require_duration(self.source_seconds, f"Candidate {number} source_seconds")
+        require_duration(self.generated_seconds, f"Candidate {number} generated_seconds")
+        require(self.after_capture is None or is_count(self.after_capture, 1), f"Candidate {number} after_capture must be an int >= 1 or null.")  # noqa: E501
+        require(isinstance(self.generator, BackendIdentity), f"Candidate {number} needs its generator's identity.")
+
+        # The canvas box lies inside the output, the input is grayscale, and memory is bytes or unavailable.
+        object.__setattr__(self, "canvas_box", tuple(self.canvas_box))
+        is_box = len(self.canvas_box) == 4 and all(is_count(value, 0) for value in self.canvas_box)
+        left, top, width, height = self.canvas_box if is_box else (0, 0, 0, 0)
+        inside = width >= 1 and height >= 1 and left + width <= self.output.width and top + height <= self.output.height
+        require(is_box and inside, f"Candidate {number} canvas box {self.canvas_box} must lie inside its output.")
+        require(self.model_input.mode == ColorMode.L, f"Candidate {number} input must be mode L.")
+        memory = self.peak_memory_bytes
+        require(isinstance(memory, Unavailable) or is_count(memory, 0), f"Candidate {number} peak_memory_bytes must be an int >= 0 or unavailable.")  # noqa: E501
+        object.__setattr__(self, "timings_seconds", freeze_timings(self.timings_seconds, f"Candidate {number}"))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LassoRecord:
+    """
+    A loop the person drew around the area to reveal, with its capture and status.
+    """
+    number: int  # Lasso number in the drawing, starting at 1
+    at: datetime  # Timezone-aware time the lasso was drawn
+    seconds_since_start: float  # Seconds from the drawing's start
+    capture: int  # Number of the reveal capture taken with it
+    points: tuple[tuple[int, int], ...]  # Checked loop in canvas pixels
+    status: LassoStatus  # pending, revealed, no_candidate, cancelled, or failed
+
+    def __post_init__(self) -> None:
+        """
+        Validate the lasso's number, time, capture, points, and status.
+        """
+        require(is_count(self.number, 1), f"Lasso number must be an int >= 1, got {self.number!r}.")
+        require(is_aware(self.at), f"Lasso {self.number} time must be timezone-aware.")
+        require_duration(self.seconds_since_start, f"Lasso {self.number} seconds_since_start")
+        require(is_count(self.capture, 1), f"Lasso {self.number} capture must be an int >= 1.")
+
+        # Points are pairs of ints, at least three, held as tuples since JSON loads them as lists.
+        points = tuple(tuple(point) for point in self.points)
+        is_pair = [len(point) == 2 and all(is_count(value, 0) for value in point) for point in points]
+        valid_points = len(points) >= 3 and all(is_pair)
+        require(valid_points, f"Lasso {self.number} needs at least three points of two ints >= 0.")
+        object.__setattr__(self, "points", points)
+        require(self.status in list(LassoStatus), f"Lasso {self.number} status must be one of {', '.join(LassoStatus)}.")
+        object.__setattr__(self, "status", LassoStatus(self.status))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RevealRecord:
+    """
+    A piece of a hidden candidate shown in a lasso, with its fit, measures, ranking, window, and decision.
+    """
+    number: int  # Reveal number in the drawing, starting at 1
+    id: str  # Unique reveal ID
+    lasso: int  # Lasso it was revealed in
+    request: RevealRequest  # lasso, or another for Another suggestion
+    requested_at: datetime  # Timezone-aware time of the lasso or Another suggestion press
+    shown_at: datetime  # Timezone-aware time the piece appeared, later for a deferred reveal
+    baseline_capture: int  # Reveal capture its follow window is measured against
+    candidate: int  # Number of the revealed candidate
+    fit: CandidateFit  # Placement of the candidate on the baseline canvas
+    mask: ImageRef  # Mode L mask of the revealed lines at the canvas size
+    pixel_count: int  # Revealed pixels
+    skeleton_pixels: int  # Pixels of the mask's skeleton
+    attached_share: float  # Share of revealed component pixels attached to the sketch
+    score: float  # pixel_count times attached_share
+    rank: int  # Winner's position among usable reveals, 1 for the best
+    usable_candidates: int  # Candidates that gave a usable reveal
+    aligned_candidates: int  # Candidates that aligned to the baseline
+    pool_candidates: int  # Candidates the pool held
+    color: str  # Overlay color the person saw
+    timings_seconds: Mapping[str, float]  # Duration by stage, such as alignment and saving
+    window: SuggestionWindow | None = None  # How its window ended, None while open
+    decision: FollowDecision | None = None  # Whether it was followed, decided when its window ended
+
+    def __post_init__(self) -> None:
+        """
+        Validate the reveal's identity, times, fit, mask, measures, nested counts, color, window, and decision.
+        """
+        # Number, ID, lasso, request, and times identify the reveal.
+        require(is_count(self.number, 1), f"Reveal number must be an int >= 1, got {self.number!r}.")
+        number = self.number
+        require(isinstance(self.id, str) and bool(self.id.strip()), f"Reveal {number} needs a non-empty ID.")
+        require(is_count(self.lasso, 1) and is_count(self.candidate, 1), f"Reveal {number} must name a lasso and a candidate.")
+        require(self.request in list(RevealRequest), f"Reveal {number} request must be lasso or another, got {self.request!r}.")
+        object.__setattr__(self, "request", RevealRequest(self.request))
+        require(is_aware(self.requested_at) and is_aware(self.shown_at), f"Reveal {number} times must be timezone-aware.")
+        require(self.shown_at >= self.requested_at, f"Reveal {number} cannot be shown before it was requested.")
+        require(is_count(self.baseline_capture, 1), f"Reveal {number} baseline_capture must be an int >= 1.")
+
+        # The fit, mask, and measures describe a usable piece, and the counts nest.
+        require(isinstance(self.fit, CandidateFit), f"Reveal {number} needs the candidate's fit.")
+        require(self.mask.mode == ColorMode.L, f"Reveal {number} mask must be mode L.")
+        skeleton = self.skeleton_pixels
+        valid_pixels = is_count(self.pixel_count, 1) and is_count(skeleton, 1) and skeleton <= self.pixel_count
+        require(valid_pixels, f"Reveal {number} needs revealed pixels and a skeleton no larger than them.")
+        valid_measures = is_share(self.attached_share) and is_finite_distance(self.score)
+        require(valid_measures, f"Reveal {number} needs an attached share from 0 to 1 and a score >= 0.")
+        counts = (self.rank, self.usable_candidates, self.aligned_candidates, self.pool_candidates)
+        nested = all(is_count(value, 1) for value in counts) and counts == tuple(sorted(counts))
+        require(nested, f"Reveal {number} needs rank <= usable <= aligned <= pool candidates, got {counts}.")
+        expected_color = PART_COLORS[(number - 1) % len(PART_COLORS)]
+        require(self.color == expected_color, f"Reveal {number} color must be {expected_color}, got {self.color!r}.")
+        object.__setattr__(self, "timings_seconds", freeze_timings(self.timings_seconds, f"Reveal {number}"))
+
+        # A decision of its one piece exists exactly when its window ended, which no next suggestion ends.
+        decided = (self.window is None) == (self.decision is None)
+        require(decided, f"Reveal {number} has a decision exactly when its window ended.")
+        if self.window is not None:
+            require(self.window.end != WindowEnd.NEXT_SUGGESTION, f"Reveal {number} window cannot end by next_suggestion.")
+            require(self.window.ended_at >= self.shown_at, f"Reveal {number} window cannot end before it was shown.")
+            require(len(self.decision.parts) == 1, f"Reveal {number} decision must cover its one piece.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CandidateEvent:
+    """
+    A hidden candidate being generated, failing, or dropped from the pool, kept even when never revealed.
+    """
+    kind: CandidateEventKind  # generated, failed, dropped, or worker_restarted
+    seconds_since_start: float  # Seconds from the drawing's start
+    candidate: str | None = None  # Candidate ID, None for a failure or a restart
+    job: JobKind | None = None  # Job that generated it or failed, None for a restart
+    prompt_version: int | None = None  # Prompt version of that job
+    reason: DropReason | None = None  # Why a dropped candidate was dropped, None for other kinds
+    generation_seconds: float | None = None  # Generation time of a generated candidate
+    cost_pixels: float | None = None  # Alignment cost when dropped, None when it had no fit
+    message: str | None = None  # Error class and first line of a failure, paths redacted
+    load_seconds: float | None = None  # Load time of a restarted Klein worker, kept so its drawings load
+
+    def __post_init__(self) -> None:
+        """
+        Validate the event's kind, time, drop reason, failure message, job, Prompt version, and measures.
+        """
+        # The kind is known, and only a drop has a reason and only a failure needs a message.
+        require(self.kind in list(CandidateEventKind), f"Candidate event kind must be one of {', '.join(CandidateEventKind)}.")
+        object.__setattr__(self, "kind", CandidateEventKind(self.kind))
+        require_duration(self.seconds_since_start, "Candidate event seconds_since_start")
+        dropped = self.kind == CandidateEventKind.DROPPED
+        require(dropped == (self.reason is not None), "A candidate event has a reason exactly when it is a drop.")
+        if self.reason is not None:
+            object.__setattr__(self, "reason", DropReason(self.reason))
+        has_message = isinstance(self.message, str) and bool(self.message.strip())
+        require(has_message or self.kind != CandidateEventKind.FAILED, "A failed candidate event needs its message.")
+
+        # The job, version, and measures are known values when given.
+        if self.job is not None:
+            require(self.job in list(JobKind), f"Candidate event job must be one of {', '.join(JobKind)}, got {self.job!r}.")
+            object.__setattr__(self, "job", JobKind(self.job))
+        require(self.prompt_version is None or is_count(self.prompt_version, 1), "Candidate event prompt_version must be >= 1.")
+        if self.generation_seconds is not None:
+            require_duration(self.generation_seconds, "Candidate event generation_seconds")
+        if self.load_seconds is not None:
+            require_duration(self.load_seconds, "Candidate event load_seconds")
+        require(self.cost_pixels is None or is_finite_distance(self.cost_pixels), "Candidate event cost_pixels must be >= 0.")
+
+
+def check_numbered(records: tuple[object, ...], label: str) -> None:
+    """
+    Require the records to be numbered from 1 without gaps.
+    """
+    numbers = [record.number for record in records]
+    require(numbers == list(range(1, len(numbers) + 1)), f"{label} numbers must run from 1 without gaps, got {numbers}.")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DrawingRecord:
     """
@@ -345,6 +741,13 @@ class DrawingRecord:
     final_prompt_origin: PromptOrigin | Unavailable | None = Unavailable(ORIGIN_NOT_RECORDED)  # None exactly when final_prompt is
     initial_prompt: str | None = None  # Frozen prompt at Start, None in older drawings
     guidance_prompt: str = ""  # Latest saved guidance text during drawing
+    prompt_versions: tuple[PromptVersion, ...] | None = None  # Prompt versions in order, None in older drawings
+    candidate_method: FollowMethod | None = None  # Hidden-candidate method and parameters, None without AI or in older drawings
+    candidate_generator: BackendIdentity | None = None  # Candidate generator, None without AI or in older drawings
+    candidates: tuple[CandidateRecord, ...] | None = None  # Revealed candidates in order of first reveal, None in older drawings
+    lassos: tuple[LassoRecord, ...] | None = None  # Every lasso, None in older drawings
+    reveals: tuple[RevealRecord, ...] | None = None  # Every reveal with its window and decision, None in older drawings
+    candidate_events: tuple[CandidateEvent, ...] | None = None  # One per generated, failed, or dropped candidate and restart
 
     def __post_init__(self) -> None:
         """
@@ -387,6 +790,86 @@ class DrawingRecord:
         require(self.initial_prompt is None or isinstance(self.initial_prompt, str), "Initial prompt must be text or null.")
         require(isinstance(self.guidance_prompt, str), "Guidance prompt must be text.")
         self._check_prompts()
+        self._check_hidden_candidates()
+        self._check_reveal_scores()
+
+    def _require_reveal_capture(self, number: int, label: str) -> None:
+        """
+        Require the numbered capture to be a reveal capture with a canvas.
+
+        Args:
+            number (int): Capture number.
+            label (str): What names the capture, used in the message.
+
+        Returns:
+            None: No return value.
+        """
+        exists = number <= len(self.captures)
+        valid = exists and self.captures[number - 1].trigger == CaptureTrigger.REVEAL and self.captures[number - 1].canvas
+        require(valid, f"{label} must be a reveal capture with a canvas, got capture {number}.")
+
+    def _check_hidden_candidates(self) -> None:
+        """
+        Check that Prompt versions, candidates, lassos, and reveals are numbered and name existing captures and records.
+
+        Returns:
+            None: No return value.
+        """
+        # Hold the lists as tuples, since JSON loads them as lists.
+        for name in ("prompt_versions", "candidates", "lassos", "reveals", "candidate_events"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, tuple(getattr(self, name)))
+        candidates, lassos, reveals = self.candidates or (), self.lassos or (), self.reveals or ()
+
+        # A drawing with suggestions off has no candidate records of any kind.
+        scored = any(capture.reveal_scores for capture in self.captures)
+        records = (self.candidate_method, self.candidate_generator, candidates, lassos, reveals, self.candidate_events)
+        require(self.suggestions_enabled or not (scored or any(records)), "A drawing with suggestions off cannot have candidates, lassos, reveals, or reveal scores.")  # noqa: E501
+
+        # Every list is numbered from 1, and each lasso was drawn on a reveal capture inside the canvas.
+        for records_list, label in ((self.prompt_versions or (), "Prompt version"), (candidates, "Candidate"), (lassos, "Lasso"),
+                                    (reveals, "Reveal")):
+            check_numbered(records_list, label)
+        for lasso in lassos:
+            self._require_reveal_capture(lasso.capture, f"Lasso {lasso.number} capture")
+            inside = all(x < self.canvas_width and y < self.canvas_height for x, y in lasso.points)
+            require(inside, f"Lasso {lasso.number} points must lie inside the canvas.")
+
+        # Each reveal names a lasso and a candidate, its baseline is a reveal capture, and its mask covers the canvas.
+        canvas_size = (self.canvas_width, self.canvas_height)
+        for reveal in reveals:
+            number = reveal.number
+            require(reveal.lasso <= len(lassos), f"Reveal {number} names a missing lasso {reveal.lasso}.")
+            require(reveal.candidate <= len(candidates), f"Reveal {number} names a missing candidate {reveal.candidate}.")
+            self._require_reveal_capture(reveal.baseline_capture, f"Reveal {number} baseline")
+            size = (reveal.mask.width, reveal.mask.height)
+            require(size == canvas_size, f"Reveal {number} mask is {size}, not the {canvas_size} canvas.")
+
+    def _check_reveal_scores(self) -> None:
+        """
+        Check that each reveal score names an open reveal and that each decision uses only scores from its window.
+
+        Returns:
+            None: No return value.
+        """
+        # Each score names a reveal shown before its capture whose window had not ended, and scores its one piece.
+        reveals = {reveal.number: reveal for reveal in self.reveals or ()}
+        scored: dict[int, set[int]] = {}
+        for capture in self.captures:
+            for scores in capture.reveal_scores or ():
+                number, reveal = scores.suggestion, reveals.get(scores.suggestion)
+                require(self.follow_detector is not None, f"Capture {capture.number} has reveal scores but no follow method.")
+                in_window = reveal is not None and (reveal.window is None or capture.number <= (reveal.window.last_capture or 0))
+                require(in_window and reveal.shown_at <= capture.at, f"Capture {capture.number} is scored against reveal {number}, which was not open.")  # noqa: E501
+                parts = scores.parts
+                require(parts is None or not scores.alignment.converged or len(parts) == 1, f"Capture {capture.number} must score reveal {number}'s one piece.")  # noqa: E501
+                scored.setdefault(number, set()).add(capture.number)
+
+        # A decision comes only from captures scored in its window.
+        for reveal in reveals.values():
+            parts = reveal.decision.parts if reveal.decision else ()
+            deciding = {part.deciding_capture for part in parts if part.deciding_capture is not None}
+            require(deciding <= scored.get(reveal.number, set()), f"Reveal {reveal.number} is decided by captures {sorted(deciding)} outside its window.")  # noqa: E501
 
     def _check_study(self) -> None:
         """
@@ -395,7 +878,7 @@ class DrawingRecord:
         Returns:
             None: No return value.
         """
-        # A study drawing's condition agrees with its suggestions, which cover both next-stroke and prompt suggestions.
+        # A study drawing's condition agrees with whether its AI help is on.
         if self.study is None:
             return
 
@@ -593,6 +1076,34 @@ def decide_suggestion(record: DrawingRecord, suggestion: SuggestionRecord, rule:
     return decide_follow(window, len(suggestion.result.parts), rule, (method.name, method.version))
 
 
+def list_reveal_scores(record: DrawingRecord, number: int) -> list[tuple[int, CaptureScores]]:
+    """
+    List the capture numbers and scores recorded against one reveal, in capture order.
+    """
+    scored = [(capture.number, scores) for capture in record.captures for scores in capture.reveal_scores or ()]
+    return [(capture, scores) for capture, scores in scored if scores.suggestion == number]
+
+
+def decide_reveal(record: DrawingRecord, reveal: RevealRecord, rule: FollowRule) -> FollowDecision:
+    """
+    Decide whether a reveal was followed, as a suggestion with one part, from the scores of its window.
+
+    Args:
+        record (DrawingRecord): Drawing holding the reveal and its scored captures.
+        reveal (RevealRecord): Reveal to decide.
+        rule (FollowRule): Thresholds of the follow decision.
+
+    Returns:
+        FollowDecision: Followed, not followed, or undetermined, with its reason.
+    """
+    # A reveal is decided like a suggestion with one part, from the scores of its window.
+    method = record.follow_detector
+    if method is None:
+        raise ValueError(f"Reveal {reveal.number} cannot be decided without a follow method.")
+
+    return decide_follow(list_reveal_scores(record, reveal.number), 1, rule, (method.name, method.version))
+
+
 def plain_value(value: ControlValue) -> ControlValue:
     """
     Turn a number subclass, such as a NumPy float, into the plain Python type, so records hold plain JSON numbers.
@@ -785,6 +1296,30 @@ def decision_from_dict(data: Mapping[str, object] | None) -> FollowDecision | No
                           result=data["result"], parts=parts, reason=data["reason"])
 
 
+def reveal_scores_to_dict(scores: CaptureScores) -> dict[str, object]:
+    """
+    Serialize reveal scores with the reveal number written as reveal.
+    """
+    # The scores' suggestion field holds the reveal number, written as reveal.
+    data = capture_scores_to_dict(scores)
+    return {"reveal": data.pop("suggestion")} | data
+
+
+def reveal_scores_from_dict(data: Mapping[str, object]) -> CaptureScores:
+    """
+    Restore reveal scores, reading the reveal number from reveal.
+    """
+    return capture_scores_from_dict({"suggestion": data["reveal"]} | dict(data))
+
+
+def records_or_none(data: list[Mapping[str, object]] | None, convert: Callable[[Mapping[str, object]], RecordT]) -> tuple[RecordT, ...] | None:  # noqa: E501
+    """
+    Convert a list of records, or return None for a drawing saved before the list existed.
+    """
+    # Drawings saved before a list existed have no key, which loads as null.
+    return None if data is None else tuple(convert(item) for item in data)
+
+
 def capture_to_dict(capture: CaptureRecord) -> dict[str, object]:
     """
     Serialize a capture in the fixed key order of drawing.json.
@@ -795,6 +1330,7 @@ def capture_to_dict(capture: CaptureRecord) -> dict[str, object]:
     Returns:
         dict[str, object]: JSON-ready capture.
     """
+    reveal_scores = capture.reveal_scores
     return {
         "number": capture.number,
         "trigger": capture.trigger,
@@ -809,6 +1345,7 @@ def capture_to_dict(capture: CaptureRecord) -> dict[str, object]:
         "preprocessing": steps_to_list(capture.steps),
         "timings_seconds": dict(capture.timings_seconds),
         "follow": capture_scores_to_dict(capture.follow) if capture.follow else None,
+        "reveal_scores": None if reveal_scores is None else [reveal_scores_to_dict(scores) for scores in reveal_scores],
         "failure": asdict(capture.failure) if capture.failure else None,
     }
 
@@ -828,12 +1365,13 @@ def capture_from_dict(data: Mapping[str, object]) -> CaptureRecord:
     # Captures saved before follow detection have no follow key, and those saved before filled masks no filled key.
     follow = capture_scores_from_dict(data["follow"]) if data.get("follow") is not None else None
     filled = image_or_none(data.get("filled"))
+    reveal_scores = records_or_none(data.get("reveal_scores"), reveal_scores_from_dict)
     return CaptureRecord(number=data["number"], trigger=data["trigger"], at=parse_time(data["at"]),
                          seconds_since_start=data["seconds_since_start"], source=data["source"],
                          frame_age_seconds=decode_value(data["frame_age_seconds"]), rotation=data["rotation"],
                          raw=image_from_dict(data["raw"]), canvas=image_or_none(data["canvas"]),
                          steps=steps_from_list(data["preprocessing"]), timings_seconds=data["timings_seconds"], failure=failure,
-                         follow=follow, filled=filled)
+                         follow=follow, filled=filled, reveal_scores=reveal_scores)
 
 
 def stroke_request_to_dict(request: StrokeSuggestionRequest) -> dict[str, object]:
@@ -968,6 +1506,117 @@ def suggestion_from_dict(data: Mapping[str, object]) -> SuggestionRecord:
                             prompt_origin=prompt_origin_from_dict(data.get("prompt_origin")))
 
 
+def candidate_to_dict(candidate: CandidateRecord) -> dict[str, object]:
+    """
+    Serialize a candidate record in the fixed key order of drawing.json.
+    """
+    return {
+        "number": candidate.number,
+        "id": candidate.id,
+        "job": candidate.job,
+        "prompt_version": candidate.prompt_version,
+        "prompt": candidate.prompt,
+        "seed": candidate.seed,
+        "source_seconds": candidate.source_seconds,
+        "after_capture": candidate.after_capture,
+        "generated_seconds": candidate.generated_seconds,
+        "generator": backend_to_dict(candidate.generator),
+        "effective": effective_to_dict(candidate.effective),
+        "canvas_box": list(candidate.canvas_box),
+        "input": asdict(candidate.model_input),
+        "output": asdict(candidate.output),
+        "timings_seconds": dict(candidate.timings_seconds),
+        "peak_memory_bytes": encode_value(candidate.peak_memory_bytes),
+    }
+
+
+def candidate_from_dict(data: Mapping[str, object]) -> CandidateRecord:
+    """
+    Restore a candidate record from JSON data.
+    """
+    return CandidateRecord(number=data["number"], id=data["id"], job=data["job"], prompt_version=data["prompt_version"],
+                           prompt=data["prompt"], seed=data["seed"], source_seconds=data["source_seconds"],
+                           after_capture=data["after_capture"], generated_seconds=data["generated_seconds"],
+                           generator=backend_from_dict(data["generator"]), effective=effective_from_dict(data["effective"]),
+                           canvas_box=data["canvas_box"], model_input=image_from_dict(data["input"]),
+                           output=image_from_dict(data["output"]), timings_seconds=data["timings_seconds"],
+                           peak_memory_bytes=decode_value(data["peak_memory_bytes"]))
+
+
+def lasso_to_dict(lasso: LassoRecord) -> dict[str, object]:
+    """
+    Serialize a lasso record in the fixed key order of drawing.json.
+    """
+    return {
+        "number": lasso.number,
+        "at": lasso.at.isoformat(),
+        "seconds_since_start": lasso.seconds_since_start,
+        "capture": lasso.capture,
+        "points": [list(point) for point in lasso.points],
+        "status": lasso.status,
+    }
+
+
+def lasso_from_dict(data: Mapping[str, object]) -> LassoRecord:
+    """
+    Restore a lasso record from JSON data.
+    """
+    return LassoRecord(number=data["number"], at=parse_time(data["at"]), seconds_since_start=data["seconds_since_start"],
+                       capture=data["capture"], points=data["points"], status=data["status"])
+
+
+def reveal_to_dict(reveal: RevealRecord) -> dict[str, object]:
+    """
+    Serialize a reveal record in the fixed key order of drawing.json.
+    """
+    return {
+        "number": reveal.number,
+        "id": reveal.id,
+        "lasso": reveal.lasso,
+        "request": reveal.request,
+        "requested_at": reveal.requested_at.isoformat(),
+        "shown_at": reveal.shown_at.isoformat(),
+        "baseline_capture": reveal.baseline_capture,
+        "candidate": reveal.candidate,
+        "fit": asdict(reveal.fit),
+        "mask": asdict(reveal.mask),
+        "pixel_count": reveal.pixel_count,
+        "skeleton_pixels": reveal.skeleton_pixels,
+        "attached_share": reveal.attached_share,
+        "score": reveal.score,
+        "rank": reveal.rank,
+        "usable_candidates": reveal.usable_candidates,
+        "aligned_candidates": reveal.aligned_candidates,
+        "pool_candidates": reveal.pool_candidates,
+        "color": reveal.color,
+        "timings_seconds": dict(reveal.timings_seconds),
+        "window": window_to_dict(reveal.window) if reveal.window else None,
+        "decision": decision_to_dict(reveal.decision) if reveal.decision else None,
+    }
+
+
+def reveal_from_dict(data: Mapping[str, object]) -> RevealRecord:
+    """
+    Restore a reveal record from JSON data.
+    """
+    return RevealRecord(number=data["number"], id=data["id"], lasso=data["lasso"], request=data["request"],
+                        requested_at=parse_time(data["requested_at"]), shown_at=parse_time(data["shown_at"]),
+                        baseline_capture=data["baseline_capture"], candidate=data["candidate"], fit=CandidateFit(**data["fit"]),
+                        mask=image_from_dict(data["mask"]), pixel_count=data["pixel_count"],
+                        skeleton_pixels=data["skeleton_pixels"], attached_share=data["attached_share"], score=data["score"],
+                        rank=data["rank"], usable_candidates=data["usable_candidates"],
+                        aligned_candidates=data["aligned_candidates"], pool_candidates=data["pool_candidates"],
+                        color=data["color"], timings_seconds=data["timings_seconds"], window=window_from_dict(data["window"]),
+                        decision=decision_from_dict(data["decision"]))
+
+
+def backend_or_none(data: Mapping[str, object] | None) -> BackendIdentity | None:
+    """
+    Restore an optional backend identity, None when the drawing has none.
+    """
+    return None if data is None else backend_from_dict(data)
+
+
 def study_from_dict(data: Mapping[str, object] | None) -> DrawingStudy | None:
     """
     Restore an optional drawing study condition from JSON data.
@@ -1022,6 +1671,13 @@ def drawing_to_dict(record: DrawingRecord) -> dict[str, object]:
         "rule": rule_to_dict(record.rule) if record.rule else None,
         "captures": [capture_to_dict(capture) for capture in record.captures],
         "suggestions": [suggestion_to_dict(suggestion) for suggestion in record.suggestions],
+        "prompt_versions": None if record.prompt_versions is None else [asdict(version) for version in record.prompt_versions],
+        "candidate_method": follow_method_to_dict(record.candidate_method) if record.candidate_method else None,
+        "candidate_generator": backend_to_dict(record.candidate_generator) if record.candidate_generator else None,
+        "candidates": None if record.candidates is None else [candidate_to_dict(item) for item in record.candidates],
+        "lassos": None if record.lassos is None else [lasso_to_dict(lasso) for lasso in record.lassos],
+        "reveals": None if record.reveals is None else [reveal_to_dict(reveal) for reveal in record.reveals],
+        "candidate_events": None if record.candidate_events is None else [asdict(event) for event in record.candidate_events],
         "prompt_suggestions": prompt_list,
         "initial_prompt": record.initial_prompt,
         "guidance_prompt": record.guidance_prompt,
@@ -1058,12 +1714,25 @@ def drawing_from_dict(data: Mapping[str, object]) -> DrawingRecord:
                          study=study_from_dict(data.get("study")),
                          prompt_suggestions=prompt_suggestions_or_none(data.get("prompt_suggestions")),
                          final_prompt=final_prompt, final_prompt_origin=final_prompt_origin_from_dict(data),
-                         initial_prompt=data.get("initial_prompt"), guidance_prompt=data.get("guidance_prompt", ""))
+                         initial_prompt=data.get("initial_prompt"), guidance_prompt=data.get("guidance_prompt", ""),
+                         prompt_versions=records_or_none(data.get("prompt_versions"), lambda item: PromptVersion(**item)),
+                         candidate_method=follow_method_from_dict(data.get("candidate_method")),
+                         candidate_generator=backend_or_none(data.get("candidate_generator")),
+                         candidates=records_or_none(data.get("candidates"), candidate_from_dict),
+                         lassos=records_or_none(data.get("lassos"), lasso_from_dict),
+                         reveals=records_or_none(data.get("reveals"), reveal_from_dict),
+                         candidate_events=records_or_none(data.get("candidate_events"), lambda item: CandidateEvent(**item)))
 
 
 def list_drawing_images(record: DrawingRecord) -> list[ImageRef]:
     """
     List every image a drawing recorded, relative to its folder, without duplicates.
+
+    Args:
+        record (DrawingRecord): Drawing to list.
+
+    Returns:
+        list[ImageRef]: Capture, suggestion, candidate, and reveal mask images in record order.
     """
     captured = [(capture.raw, capture.canvas, capture.filled) for capture in record.captures]
     images = [image for files in captured for image in files if image is not None]
@@ -1071,5 +1740,8 @@ def list_drawing_images(record: DrawingRecord) -> list[ImageRef]:
         images += [suggestion.request.canvas] if suggestion.request else []
         images += list(suggestion.result.images) if suggestion.result else []
         images += [suggestion.overlay] if suggestion.overlay else []
+    for candidate in record.candidates or ():
+        images += [candidate.model_input, candidate.output]
+    images += [reveal.mask for reveal in record.reveals or ()]
 
     return list({image.path: image for image in images}.values())

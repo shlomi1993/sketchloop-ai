@@ -4,6 +4,7 @@ Tests of experiment name rules and the session record's optional name.
 
 import pytest
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 
@@ -20,27 +21,20 @@ def make_session_record(session_id: str, name: str | None) -> SessionRecord:
                          generator_setup_seconds=Unavailable("test"), rerun_of=None, benchmark=None, name=name)
 
 
-def test_check_experiment_name_accepts_codes() -> None:
+def test_check_experiment_name_accepts_codes_and_refuses_unsafe_names(read_refusal: Callable[..., str]) -> None:
     """
-    A code of letters, digits, "_", and "-" passes with surrounding spaces stripped, and so does one near a device name.
+    A code of letters, digits, "_", and "-" passes with spaces stripped, even near a device name, while a parent reference,
+    a Windows separator, or a Windows device name fails with the one-line rule.
     """
     checked = [check_experiment_name("  P-03 "), check_experiment_name("con1")]
 
     # The names come back stripped and otherwise unchanged.
     assert checked == ["P-03", "con1"], f"Expected the stripped codes, got {checked}"
 
-
-@pytest.mark.parametrize("name", ["../x", "a\\b", "COM1"], ids=["parent", "backslash", "device"])
-def test_check_experiment_name_refuses_unsafe_names(name: str) -> None:
-    """
-    A parent reference, a Windows separator, or a Windows device name fails with the one-line rule.
-    """
-    with pytest.raises(ExperimentNameError) as caught:
-        check_experiment_name(name)
-
-    # The message is the one-line rule, which names a valid example.
-    message = str(caught.value)
-    assert message == EXPERIMENT_NAME_RULE and "\n" not in message, f"Expected the one-line rule, got {message!r}"
+    # Each unsafe name is refused with the one-line rule, which names a valid example.
+    for name in ("../x", "a\\b", "COM1"):
+        refusal = read_refusal(lambda: check_experiment_name(name), ExperimentNameError)
+        assert refusal == EXPERIMENT_NAME_RULE and "\n" not in refusal, f"Expected the rule for {name!r}, got {refusal!r}"
 
 
 def test_session_record_name_must_follow_rules_and_equal_folder() -> None:

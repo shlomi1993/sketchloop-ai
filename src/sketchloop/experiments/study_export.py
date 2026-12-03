@@ -38,6 +38,7 @@ KEY_COLUMNS: Final = ("code", "experiment", "drawing", "condition", "status", "r
                       "source_sha256", "exported_sha256")
 NOT_FINISHED_REASON: Final = "not finished: the server stopped during it"
 NEW_SESSION_REASON: Final = "ended by a new session"
+RESTARTED_REASON: Final = "restarted, for example after an orientation change"
 NO_FINAL_FRAME_REASON: Final = "finished without a final frame"
 CHANGED_CANVAS_REASON: Final = "final canvas is missing or changed"
 
@@ -189,6 +190,9 @@ def find_missing_reason(record: DrawingRecord) -> str | None:
 
     if record.end == DrawingEnd.NEW_SESSION:
         return NEW_SESSION_REASON
+
+    if record.end == DrawingEnd.RESTARTED:
+        return RESTARTED_REASON
 
     if record.final_capture is None:
         return NO_FINAL_FRAME_REASON

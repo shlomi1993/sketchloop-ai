@@ -9,15 +9,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from sketchloop.backends.fake import FakeGenerator
-from sketchloop.capture import CapturedSketch, load_sketch_file
+from sketchloop.capture import load_sketch_file
 from sketchloop.domain import (Guidance, SketchSource, Unavailable, UnsupportedConfigurationError, record_no_selection,
                                select_candidates)
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (MISSING_FRAME_AGE_REASON, MISSING_HARDWARE_REASON, MISSING_SETUP_REASON,
                                     MISSING_TOTAL_REASON, ORIGIN_NOT_RECORDED, BenchmarkPlan, ExperimentRecordError, FolderStore,
-                                    PromptSuggestionRecord, load_session)
+                                    PromptSuggestionRecord, drawing_from_dict, load_session)
 from sketchloop.session import SketchSession
-from sketchloop.stroke_suggesters.fake import FakeStrokeSuggester
 
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
@@ -26,6 +25,7 @@ pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
 PromptMaker = Callable[..., PromptSuggestionRecord]  # Builds a shown prompt suggestion from its text and ID
+LegacyWriter = Callable[..., dict[str, object]]  # Writes the legacy drawing with stroke suggestions into a session folder
 
 
 def run_two_rounds(runs_dir: Path) -> SketchSession:
@@ -169,31 +169,28 @@ def test_session_fields_round_trip_and_older_files_load(tmp_path: Path, constant
     assert nothing == (None, None, {}, ()) and older_round.scores, f"Expected no plan, name, details, or drawings, got {nothing}"
 
 
-def run_named_drawing(runs_dir: Path, captured: CapturedSketch) -> SketchSession:
+def save_legacy_drawing(runs_dir: Path, write_legacy_drawing: LegacyWriter) -> tuple[SketchSession, dict[str, object]]:
     """
-    Start a named session, suggest once with the fake, take an interval capture, and finish the drawing.
+    Save a named session holding the finished legacy drawing, with its stroke suggestions and an interval capture.
     """
     session = SketchSession(FakeGenerator(), FolderStore(runs_dir), name="p1_car")
-    drawing = session.start_drawing(FakeStrokeSuggester(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0)
-    drawing.suggest(captured, source=SketchSource.UPLOAD, rotation=0, prompt="a car")
-    drawing.record_capture(captured, source=SketchSource.UPLOAD, rotation=0)
-    drawing.finish(captured, source=SketchSource.UPLOAD)
-    return session
+    session.ensure_session_record()
+    return session, write_legacy_drawing(session.folder)
 
 
-def test_drawing_loads_and_reports_changed_mask(tmp_path: Path, sheet_capture: CapturedSketch) -> None:
+def test_drawing_loads_and_reports_changed_mask(tmp_path: Path, write_legacy_drawing: LegacyWriter) -> None:
     """
-    A saved drawing loads equal to the record, and a changed mask or a drawing folder without drawing.json is a problem.
+    A legacy drawing loads equal to its record, and a changed mask or a drawing folder without drawing.json is a problem.
     """
-    session = run_named_drawing(tmp_path, sheet_capture)
-    record = session.drawings[0].record
+    session, data = save_legacy_drawing(tmp_path, write_legacy_drawing)
+    record = drawing_from_dict(data)
     saved = load_session(session.folder)
     (session.folder / "drawing-1" / "suggestions" / "suggestion-1" / "part-1.png").write_bytes(b"changed")
     (session.folder / "drawing-1" / "captures" / "capture-0002-raw.jpg").unlink()
     (session.folder / "drawing-2").mkdir()
     damaged = load_session(session.folder)
 
-    # The drawing loads unchanged with every file matching.
+    # The drawing loads unchanged with every file matching, three per capture and five for the shown suggestion.
     assert saved.drawings == (record,) and saved.problems == (), f"Expected the drawing unchanged, got {saved.problems}"
     assert saved.checked_files == len(record.captures) * 3 + 5, f"Unexpected checked file count {saved.checked_files}"
 
@@ -210,12 +207,12 @@ def test_drawing_loads_and_reports_changed_mask(tmp_path: Path, sheet_capture: C
     (lambda data: data["suggestions"][0].update(baseline_capture=2), "baseline must be a suggestion capture"),
     (lambda data: data["captures"][1]["follow"].update(suggestion=2), "not the one open when it was taken"),
 ], ids=["path-traversal", "capture-gap", "wrong-baseline", "foreign-suggestion"])
-def test_invalid_drawing_rejected(tmp_path: Path, sheet_capture: CapturedSketch, edit: Callable[[dict], None],
+def test_invalid_drawing_rejected(tmp_path: Path, write_legacy_drawing: LegacyWriter, edit: Callable[[dict], None],
                                   message: str) -> None:
     """
     A drawing.json with an outside path, a capture gap, a wrong baseline, or a foreign alignment fails.
     """
-    session = run_named_drawing(tmp_path, sheet_capture)
+    session, _ = save_legacy_drawing(tmp_path, write_legacy_drawing)
     drawing_file = session.folder / "drawing-1" / "drawing.json"
     data = json.loads(drawing_file.read_text(encoding="utf-8"))
     edit(data)

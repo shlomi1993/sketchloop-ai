@@ -45,10 +45,11 @@ class ColorMode(StrEnum):
 
 class ExecutionKind(StrEnum):
     """
-    How a backend ran: the test-only fake, in this process, or on a remote service.
+    How a backend ran: the test-only fake, in this process, in a separate local process, or on a remote service.
     """
     FAKE = "fake"
     IN_PROCESS = "in_process"
+    LOCAL_WORKER = "local_worker"
     REMOTE = "remote"
 
 
@@ -139,6 +140,13 @@ def require(condition: object, message: str) -> None:
     """
     if not condition:
         raise InvalidRecordError(message)
+
+
+def is_count(value: object, minimum: int) -> bool:
+    """
+    Tell whether a value is an int, not a bool, of at least the minimum.
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
 
 
 def require_duration(value: object, label: str) -> None:
@@ -277,7 +285,7 @@ class BackendIdentity:
         Validate and normalize the backend identity fields.
         """
         require(_is_text(self.adapter) and _is_text(self.adapter_version), "Adapter and version must be non-empty.")
-        require(self.execution in list(ExecutionKind), "Execution must be fake, in_process, or remote.")
+        require(self.execution in list(ExecutionKind), "Execution must be fake, in_process, local_worker, or remote.")
         require(isinstance(self.model_id, Unavailable) or _is_text(self.model_id), "Model ID must be non-empty.")
 
         # Hold the execution kind as the enum, so one loaded from JSON text matches a recorded one.
@@ -389,13 +397,6 @@ class SelectionEvent:
         selected = self.selected_candidate_ids
         require(len(set(selected)) == len(selected), f"Selected candidate IDs must be unique, got {selected}.")
         require(self.created_at.utcoffset() is not None, "Selection created_at must be timezone-aware.")
-
-    @property
-    def is_no_selection(self) -> bool:
-        """
-        Tell whether the person explicitly selected nothing.
-        """
-        return not self.selected_candidate_ids
 
 
 def select_candidates(iteration: Iteration, candidate_ids: Sequence[str]) -> SelectionEvent:

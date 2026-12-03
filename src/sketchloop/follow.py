@@ -13,12 +13,11 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
 
-from sketchloop.domain import ControlValue, Unavailable, freeze_controls, require, require_duration
+from sketchloop.domain import ControlValue, Unavailable, freeze_controls, is_count, require, require_duration
 from sketchloop.preprocessing import LOCAL_STROKE_CONTRAST, decode_grayscale, find_skeleton
-from sketchloop.stroke_suggestion import is_count
 
 
-ALIGNED_STROKES_METHOD: Final = ("aligned-strokes", "3")  # Detector name and version, bumped whenever its results change
+ALIGNED_STROKES_METHOD: Final = ("aligned-strokes", "4")  # Detector name and version, bumped whenever its results change
 DARKNESS_MEDIAN_PIXELS: Final = 31  # Window of the local paper level that darkness is measured against
 DARKNESS_BLUR_SIGMA: Final = 2.0  # Blur of the darkness map, which smooths camera noise and widens ECC's reach
 PAPER_LEVEL_DILATE_PIXELS: Final = 101  # Window of the local maximum taken as the paper level when finding occluders
@@ -27,6 +26,8 @@ OCCLUDER_CONTRAST: Final = 30  # Levels below the paper level that mark an occlu
 OCCLUDER_OPENING_PIXELS: Final = 25  # Opening that removes strokes, so only wide dark blobs stay occluders
 MIN_OCCLUDER_SHARE: Final = 0.01  # Smallest occluder as a share of the canvas
 OCCLUDER_GROW_PIXELS: Final = 10  # Margin added around each occluder, which covers its shadow and soft edge
+SHADOW_MIN_EDGE_PIXELS: Final = 28  # A dark blob whose edge fades over this many pixels is a cast shadow, not a hand
+EDGE_SMOOTHING_SIGMA: Final = 1.5  # Blur before measuring an edge's steepness, so pixel noise does not count as edge
 ECC_ITERATIONS: Final = 100
 ECC_EPSILON: Final = 1e-5
 ECC_GAUSSIAN_PIXELS: Final = 5  # Gaussian filter size ECC applies to both darkness maps
@@ -314,6 +315,36 @@ def make_darkness_map(gray: np.ndarray) -> np.ndarray:
     return cv2.GaussianBlur(darkness, (0, 0), DARKNESS_BLUR_SIGMA)
 
 
+def measure_edge_steepness(gray: np.ndarray) -> np.ndarray:
+    """
+    Measure brightness change per pixel after light smoothing, high across a hand's edge and low across a soft shadow's.
+    """
+    # Brightness change per pixel after light smoothing, which is high across a hand's edge and low across a soft shadow's.
+    smooth = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), EDGE_SMOOTHING_SIGMA)
+    return np.hypot(cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3)) / 8
+
+
+def is_cast_shadow(blob: np.ndarray, paper_level: np.ndarray, gray: np.ndarray, steepness: np.ndarray) -> bool:
+    """
+    Decide whether a dark blob is a soft cast shadow rather than a hand, by how gradually its edge fades.
+
+    Args:
+        blob (np.ndarray): Boolean mask of the blob.
+        paper_level (np.ndarray): Local paper brightness.
+        gray (np.ndarray): Canvas in grayscale.
+        steepness (np.ndarray): Edge steepness from measure_edge_steepness.
+
+    Returns:
+        bool: Whether the blob's edge is wide enough to be a shadow.
+    """
+    # A blob's edge width is its darkness over the steepness along its border, and a wide, gradual edge marks a shadow.
+    mask = blob.astype(np.uint8)
+    border = (cv2.dilate(mask, make_ellipse(3)) - cv2.erode(mask, make_ellipse(3))) > 0
+    darkness = float(np.median(paper_level.astype(np.int16)[blob] - gray.astype(np.int16)[blob]))
+    edge_steepness = float(np.percentile(steepness[border], 75))
+    return darkness >= SHADOW_MIN_EDGE_PIXELS * edge_steepness
+
+
 def find_occluders(gray: np.ndarray) -> np.ndarray:
     """
     Find wide dark blobs that cover the paper, such as a hand, grown by a margin.
@@ -329,11 +360,13 @@ def find_occluders(gray: np.ndarray) -> np.ndarray:
     paper_level = cv2.GaussianBlur(cv2.dilate(gray, window), (0, 0), PAPER_LEVEL_BLUR_SIGMA)
     dark = ((paper_level.astype(np.int16) - gray.astype(np.int16)) > OCCLUDER_CONTRAST).astype(np.uint8)
 
-    # Open away thin strokes, keep blobs over the minimum share of the canvas, and grow them by the margin.
+    # Open away thin strokes, keep blobs over the minimum share of the canvas that are not soft cast shadows, and grow them.
     opened = cv2.morphologyEx(dark, cv2.MORPH_OPEN, make_ellipse(OCCLUDER_OPENING_PIXELS // 2))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(opened)
     min_area = MIN_OCCLUDER_SHARE * gray.size
-    kept = [label for label in range(1, count) if stats[label, cv2.CC_STAT_AREA] > min_area]
+    large = [label for label in range(1, count) if stats[label, cv2.CC_STAT_AREA] > min_area]
+    steepness = measure_edge_steepness(gray) if large else None
+    kept = [label for label in large if not is_cast_shadow(labels == label, paper_level, gray, steepness)]
     blobs = np.isin(labels, kept).astype(np.uint8)
     return cv2.dilate(blobs, make_ellipse(OCCLUDER_GROW_PIXELS)) > 0
 
@@ -605,6 +638,8 @@ class AlignedStrokeFollowDetector(FollowDetector):
             "occluder_opening_pixels": OCCLUDER_OPENING_PIXELS,
             "min_occluder_share": MIN_OCCLUDER_SHARE,
             "occluder_grow_pixels": OCCLUDER_GROW_PIXELS,
+            "shadow_min_edge_pixels": SHADOW_MIN_EDGE_PIXELS,
+            "edge_smoothing_sigma": EDGE_SMOOTHING_SIGMA,
             "ecc_motion": "homography",
             "ecc_iterations": ECC_ITERATIONS,
             "ecc_epsilon": ECC_EPSILON,

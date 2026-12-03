@@ -10,8 +10,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Final
 
-from sketchloop.domain import BackendIdentity, Unavailable, require
-from sketchloop.stroke_suggestion import is_count
+from sketchloop.domain import BackendIdentity, Unavailable, is_count, require
 
 
 ORIGIN_NOT_RECORDED: Final = "not recorded before prompt origins were"

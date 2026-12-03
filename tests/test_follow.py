@@ -144,9 +144,9 @@ def test_alignment_failure_is_recorded(baseline_canvas: bytes) -> None:
     assert new_stroke_pixels is None, f"A failed alignment counts no new strokes, got {new_stroke_pixels}"
 
 
-def test_find_occluders_ignores_strokes() -> None:
+def test_find_occluders_ignores_strokes_and_soft_shadows() -> None:
     """
-    Thick strokes and a dense scribble are not occluders, so the drawing itself is never masked.
+    Thick strokes, a dense scribble, and a soft cast shadow are not occluders, while a sharp-edged hand of the same darkness is.
     """
     canvas = draw_canvas(True)
     cv2.rectangle(canvas, (20, 250), (120, 340), 40, 8)
@@ -155,6 +155,17 @@ def test_find_occluders_ignores_strokes() -> None:
 
     # No pixel is masked.
     assert not find_occluders(canvas).any(), "Strokes must not be taken for an occluder"
+
+    # A head's shadow darkens the paper as much as a hand but fades in over tens of pixels, so the strokes under it stay.
+    shade = np.zeros(canvas.shape, np.float32)
+    cv2.ellipse(shade, (330, 230), (110, 80), 0, 0, 360, 1.0, -1)
+    shadowed = (canvas * (1 - 0.25 * cv2.GaussianBlur(shade, (0, 0), 14))).astype(np.uint8)
+    assert not find_occluders(shadowed).any(), "A soft cast shadow must not be taken for an occluder"
+
+    # The same darkness with a sharp edge is a hand on the paper.
+    hand = canvas.copy()
+    cv2.ellipse(hand, (330, 230), (110, 80), 0, 0, 360, int(canvas[5, 5] * 0.75), -1)
+    assert find_occluders(hand)[230, 330], "A sharp-edged dark blob must stay an occluder"
 
 
 def build_part_scores(**changes: object) -> PartScores:
@@ -173,19 +184,22 @@ def build_part_scores(**changes: object) -> PartScores:
     return PartScores(**(fields | changes))
 
 
-@pytest.mark.parametrize(("build", "message"), [
-    (lambda: Alignment(converged=True, correlation=0.8, warp=None, occluded_share=0.0), "3x3 warp"),
-    (lambda: CaptureScores(suggestion=1, seconds_since_shown=1.0, new_stroke_pixels=None, parts=(build_part_scores(),),
-                           alignment=Alignment(converged=False, correlation=Unavailable("x"), warp=None, occluded_share=0.0)),
-     "did not align has no part scores"),
-    (lambda: build_part_scores(new_pixels_near=0), "precision exactly when new strokes are near"),
-], ids=["converged-without-warp", "unaligned-with-parts", "precision-without-near-strokes"])
-def test_alignment_records_refuse_invalid_values(build: Callable[[], object], message: str) -> None:
+def test_alignment_records_refuse_invalid_values(read_refusal: Callable[..., str]) -> None:
     """
     Alignment and capture score records refuse values that contradict whether ECC converged.
     """
-    with pytest.raises(InvalidRecordError, match=message):
-        build()
+    unaligned = Alignment(converged=False, correlation=Unavailable("x"), warp=None, occluded_share=0.0)
+    builds = [
+        (lambda: Alignment(converged=True, correlation=0.8, warp=None, occluded_share=0.0), "3x3 warp"),
+        (lambda: CaptureScores(suggestion=1, seconds_since_shown=1.0, new_stroke_pixels=None, parts=(build_part_scores(),),
+                               alignment=unaligned), "did not align has no part scores"),
+        (lambda: build_part_scores(new_pixels_near=0), "precision exactly when new strokes are near"),
+    ]
+
+    # Each contradicting record is refused and named.
+    for build, message in builds:
+        refusal = read_refusal(build, InvalidRecordError)
+        assert message in refusal, f"Expected {message!r}, got {refusal!r}"
 
 
 PART_LINE: Final = ((340, 230), (340, 300))  # Suggested part: a leg under the right end of the seat
@@ -399,22 +413,19 @@ def test_alignment_pixels_skip_hidden_areas_and_new_strokes() -> None:
 BOGUS_WARP: Final = ((0.535, 0.021, 127.787), (0.331, 1.462, -164.789), (-0.001, 0.002, 1.0))
 
 
-@pytest.mark.parametrize(("correlation", "baseline_to_capture", "plausible"), [
-    (0.99, np.linalg.inv(np.array(BOGUS_WARP)), False),
-    (0.99, np.vstack([make_camera_motion((3, -2), 1.0), [0, 0, 1]]), True),
-    (0.3, np.eye(3), False),
-])
-def test_implausible_warps_are_refused(correlation: float, baseline_to_capture: np.ndarray, plausible: bool) -> None:
+def test_implausible_warps_are_refused() -> None:
     """
     The recorded warp moving a canvas corner over 32 px, or a correlation under 0.4, is not a usable alignment.
     """
-    reason = find_implausible_warp(correlation, baseline_to_capture, *CANVAS_SIZE)
+    camera_motion = np.vstack([make_camera_motion((3, -2), 1.0), [0, 0, 1]])
+    bogus = find_implausible_warp(0.99, np.linalg.inv(np.array(BOGUS_WARP)), *CANVAS_SIZE)
+    weak = find_implausible_warp(0.3, np.eye(3), *CANVAS_SIZE)
+    plausible = find_implausible_warp(0.99, camera_motion, *CANVAS_SIZE)
 
-    # A plausible warp has no reason, and an implausible one names why.
-    if plausible:
-        assert reason is None, f"Expected a plausible warp, got {reason}"
-    else:
-        assert reason.reason.startswith(IMPLAUSIBLE_WARP_REASON), f"Expected an implausible warp, got {reason}"
+    # A plausible camera motion has no reason, and a bogus warp or a weak correlation names why it is implausible.
+    assert plausible is None, f"Expected a plausible warp, got {plausible}"
+    assert bogus.reason.startswith(IMPLAUSIBLE_WARP_REASON), f"Expected the bogus warp refused, got {bogus}"
+    assert weak.reason.startswith(IMPLAUSIBLE_WARP_REASON), f"Expected the weak correlation refused, got {weak}"
 
 
 def test_scaled_capture_is_recorded_as_not_converged(baseline_canvas: bytes) -> None:
@@ -490,14 +501,9 @@ def replace_part(part: PartScores, **changes: object) -> PartScores:
     return PartScores(**(fields | changes))
 
 
-@pytest.mark.parametrize(("part_results", "result"), [
-    ((FollowResult.FOLLOWED, FollowResult.NOT_FOLLOWED, FollowResult.UNDETERMINED), FollowResult.FOLLOWED),
-    ((FollowResult.UNDETERMINED, FollowResult.NOT_FOLLOWED), FollowResult.NOT_FOLLOWED),
-    ((FollowResult.UNDETERMINED, FollowResult.UNDETERMINED), FollowResult.UNDETERMINED),
-])
-def test_suggestion_result_combines_its_parts(part_results: tuple[FollowResult, ...], result: FollowResult) -> None:
+def decide_parts(part_results: tuple[FollowResult, ...]) -> FollowDecision:
     """
-    A suggestion is followed when any part is, otherwise not followed when any part is not, otherwise undetermined.
+    Decide a suggestion over a window where each capture shows only one part, scored to give that part's wanted result.
     """
     coverages = {FollowResult.FOLLOWED: 0.9, FollowResult.NOT_FOLLOWED: 0.0, FollowResult.UNDETERMINED: 0.9}
     occlusion = {FollowResult.UNDETERMINED: 0.9}
@@ -510,21 +516,35 @@ def test_suggestion_result_combines_its_parts(part_results: tuple[FollowResult, 
         hidden[capture - 3] = visible
         window.append((capture, CaptureScores(suggestion=1, seconds_since_shown=2.0, alignment=scores.alignment,
                                               new_stroke_pixels=300, parts=tuple(hidden))))
-    decision = decide_follow(window, len(part_results), PROVISIONAL_RULE, ALIGNED_STROKES_METHOD)
+    return decide_follow(window, len(part_results), PROVISIONAL_RULE, ALIGNED_STROKES_METHOD)
+
+
+def test_suggestion_result_combines_its_parts() -> None:
+    """
+    A suggestion is followed when any part is, otherwise not followed when any part is not, otherwise undetermined, and
+    one without parts is undetermined.
+    """
+    cases = [
+        ((FollowResult.FOLLOWED, FollowResult.NOT_FOLLOWED, FollowResult.UNDETERMINED), FollowResult.FOLLOWED),
+        ((FollowResult.UNDETERMINED, FollowResult.NOT_FOLLOWED), FollowResult.NOT_FOLLOWED),
+        ((FollowResult.UNDETERMINED, FollowResult.UNDETERMINED), FollowResult.UNDETERMINED),
+    ]
 
     # Each part gets its own result, and the suggestion's result combines them.
-    assert tuple(part.result for part in decision.parts) == part_results, f"Unexpected part results {decision.parts}"
-    assert decision.result == result, f"Expected {result}, got {decision.result}"
+    for part_results, result in cases:
+        decision = decide_parts(part_results)
+        assert tuple(part.result for part in decision.parts) == part_results, f"Unexpected part results {decision.parts}"
+        assert decision.result == result, f"Expected {result} for {part_results}, got {decision.result}"
 
-
-def test_suggestion_without_parts_is_undetermined() -> None:
-    """
-    A suggestion with no parts has nothing to follow, so it is undetermined with its own reason.
-    """
+    # A suggestion with no parts has nothing to follow, so it is undetermined with its own reason.
     decision = decide_follow([(3, score_window_capture(part_count=0))], 0, PROVISIONAL_RULE, ALIGNED_STROKES_METHOD)
-
-    # No part decisions, an undetermined result, and the reason.
     assert (decision.result, decision.parts, decision.reason) == (FollowResult.UNDETERMINED, (), NO_PARTS_REASON), f"{decision}"
+
+    # A suggestion recorded as not followed while one of its parts was followed is refused.
+    followed_part = PartDecision(part=0, result=FollowResult.FOLLOWED, deciding_capture=3, reason=None)
+    with pytest.raises(InvalidRecordError, match="must combine its parts into followed"):
+        FollowDecision(method="aligned-strokes", method_version="2", rule=PROVISIONAL_RULE, result=FollowResult.NOT_FOLLOWED,
+                       parts=(followed_part,))
 
 
 def test_decide_follow_recomputes_with_another_rule() -> None:
@@ -545,13 +565,3 @@ def test_decide_follow_recomputes_with_another_rule() -> None:
     assert decide_follow(window, 1, loose_tolerance, ALIGNED_STROKES_METHOD).result == FollowResult.FOLLOWED, "24 px must work"
     with pytest.raises(ValueError, match="tolerance of 12 px was not measured"):
         decide_follow(window, 1, FollowRule(coverage_tolerance_pixels=12), ALIGNED_STROKES_METHOD)
-
-
-def test_decision_refuses_a_result_that_contradicts_its_parts() -> None:
-    """
-    A suggestion recorded as not followed while one of its parts was followed is refused.
-    """
-    followed_part = PartDecision(part=0, result=FollowResult.FOLLOWED, deciding_capture=3, reason=None)
-    with pytest.raises(InvalidRecordError, match="must combine its parts into followed"):
-        FollowDecision(method="aligned-strokes", method_version="2", rule=PROVISIONAL_RULE, result=FollowResult.NOT_FOLLOWED,
-                       parts=(followed_part,))

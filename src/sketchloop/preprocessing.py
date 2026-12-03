@@ -5,6 +5,7 @@ Sketch preprocessing that straightens, crops, normalizes, and resizes a photogra
 import cv2
 import hashlib
 import numpy as np
+import threading
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -45,8 +46,18 @@ FRAME_EDGE_PIXELS: Final = 3
 
 # Bare file names of the paper-frame canvas and its strokes, placed by the caller.
 CANVAS_FILE: Final = "canvas.png"
+SHADING_LINE_PIXELS: Final = 21  # Lines up to this thick are closed over when the paper's lighting is estimated
+SHADING_BLUR_SIGMA: Final = 2.0  # Light smoothing of the paper lighting, which keeps a shadow's edge sharp
+SHADING_PAPER_LEVEL: Final = 250  # Gray level evenly lit paper is shown at
+SHADING_WHITE_CUTOFF: Final = 228  # Flattened tones at least this light are paper and shown plain white
 CANVAS_STROKES_FILE: Final = "strokes.png"
 CANVAS_FILLED_FILE: Final = "canvas-filled.png"
+
+# A held sheet moves only for a detection this far off, as a share of the frame's long side or in degrees of tilt, that
+# lasts this many consecutive frames, about 2 s of the 0.5 s preview, so hands, shadows, and exposure do not move it.
+SHEET_SHIFT_TOLERANCE_RATIO: Final = 0.02
+SHEET_TILT_TOLERANCE_DEGREES: Final = 2.0
+SHEET_SWITCH_FRAMES: Final = 4
 
 # OpenCV rotation codes by clockwise angle in degrees.
 ROTATE_CODES: Final = {
@@ -84,15 +95,29 @@ class PreprocessedSketch:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class SheetGeometry:
+    """
+    Where the sheet lies in an upright frame: its corners, or its tilt and box when some corners were hidden.
+    """
+    frame_width: int  # Width of the upright frame the sheet was found in
+    frame_height: int  # Height of the upright frame the sheet was found in
+    rotation: int  # Clockwise degrees that turned the frame upright
+    corners: tuple[tuple[float, float], ...] | None  # Sheet corners from the top left clockwise, or None when some were hidden
+    tilt_degrees: float  # Clockwise tilt of the sheet, which is turned back only when its corners were hidden
+    crop: tuple[int, int, int, int] | None  # Left, top, width, and height of the sheet in the turned frame, None with corners
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class PaperCanvas:
     """
     A rectified grayscale paper image with its filled-area mask and preprocessing steps.
     """
     image: ImageRef  # Grayscale paper frame at the canvas size, path "canvas.png" until the caller places it
     payload: bytes  # PNG bytes of the image
-    steps: tuple[PreprocessingStep, ...]  # grayscale, rotate, isolate_paper, crop_to_paper when used, resize_to_canvas
+    steps: tuple[PreprocessingStep, ...]  # grayscale, rotate, isolate_paper, crop_to_paper when used, fit_to_canvas
     filled: ImageRef  # Mode L mask at the canvas size, 255 where the canvas was filled in rather than seen on the paper
     filled_payload: bytes  # PNG bytes of the filled mask
+    geometry: SheetGeometry | None = None  # Sheet geometry the canvas was cut by, or None for a canvas not made from a frame
 
 
 def odd_kernel_size(reference_pixels: int, scale: float) -> int:
@@ -195,6 +220,37 @@ def order_corners(points: np.ndarray) -> tuple[np.ndarray, float]:
     return points[order].astype(np.float32), tilt
 
 
+def warp_by_corners(gray: np.ndarray, source: np.ndarray, tilt: float) -> tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]:
+    """
+    Warp the paper onto a rectangle sized by the longer of each pair of opposite edges.
+
+    Args:
+        gray (np.ndarray): Grayscale image.
+        source (np.ndarray): Paper corners from the top left clockwise.
+        tilt (float): Clockwise tilt of the sheet in degrees, recorded with the parameters.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]: The warped paper, the perspective transform, and the
+            parameters used.
+    """
+    # Size the output by the longer of each pair of opposite edges, then warp the paper onto it.
+    top_left, top_right, bottom_right, bottom_left = source
+    out_width = round(max(np.linalg.norm(top_right - top_left), np.linalg.norm(bottom_right - bottom_left)))
+    out_height = round(max(np.linalg.norm(bottom_left - top_left), np.linalg.norm(bottom_right - top_right)))
+    target = np.array([[0, 0], [out_width - 1, 0], [out_width - 1, out_height - 1], [0, out_height - 1]], dtype=np.float32)
+    transform = cv2.getPerspectiveTransform(source, target)
+    warped = cv2.warpPerspective(gray, transform, (out_width, out_height))
+    corner_text = " ".join(f"{round(float(x))},{round(float(y))}" for x, y in source)
+    params: dict[str, ControlValue] = {
+        "corners_found": True,
+        "corners": corner_text,
+        "tilt_degrees": round(tilt, 1),
+        "width": out_width,
+        "height": out_height,
+    }
+    return warped, transform, params
+
+
 def correct_perspective(gray: np.ndarray) -> tuple[np.ndarray, dict[str, ControlValue]]:
     """
     Warp the largest light four-cornered region (the paper) to a rectangle, or keep the image if none is found.
@@ -210,21 +266,7 @@ def correct_perspective(gray: np.ndarray) -> tuple[np.ndarray, dict[str, Control
     if corners is None:
         return gray, {"corners_found": False, "width": width, "height": height}
 
-    # Size the output by the longer of each pair of opposite edges, then warp the paper onto it.
-    source, tilt = order_corners(corners)
-    top_left, top_right, bottom_right, bottom_left = source
-    out_width = round(max(np.linalg.norm(top_right - top_left), np.linalg.norm(bottom_right - bottom_left)))
-    out_height = round(max(np.linalg.norm(bottom_left - top_left), np.linalg.norm(bottom_right - top_right)))
-    target = np.array([[0, 0], [out_width - 1, 0], [out_width - 1, out_height - 1], [0, out_height - 1]], dtype=np.float32)
-    warped = cv2.warpPerspective(gray, cv2.getPerspectiveTransform(source, target), (out_width, out_height))
-    corner_text = " ".join(f"{round(float(x))},{round(float(y))}" for x, y in source)
-    params: dict[str, ControlValue] = {
-        "corners_found": True,
-        "corners": corner_text,
-        "tilt_degrees": round(tilt, 1),
-        "width": out_width,
-        "height": out_height,
-    }
+    warped, _, params = warp_by_corners(gray, *order_corners(corners))
     return warped, params
 
 
@@ -254,22 +296,22 @@ def find_paper_mask(image: np.ndarray, scale: float) -> np.ndarray:
     return paper_mask
 
 
-def straighten_tilt(gray: np.ndarray, scale: float, tilt_from_hull: bool = False) -> tuple[np.ndarray, float]:
+def measure_sheet_tilt(gray: np.ndarray, scale: float, tilt_from_hull: bool) -> float:
     """
-    Turn the image so the largest bright region's edges are level, for a tilted sheet whose corners are not all visible.
+    Measure the sheet's tilt from its visible edges, skipping edges where the frame cuts it, and leave a level sheet.
 
     Args:
         gray (np.ndarray): Grayscale image.
         scale (float): Ratio of the image's long side to the reference long side.
-        tilt_from_hull (bool, optional): Measure the edges of the region's convex hull, which bridges intrusions such as a
-            hand. Defaults to False.
+        tilt_from_hull (bool): Measure from the outline's convex hull, so a hand reaching in from the frame edge
+            cannot turn the sheet.
 
     Returns:
-        tuple[np.ndarray, float]: The straightened image, enlarged to keep every pixel, and the tilt it removed in degrees.
+        float: Clockwise tilt in degrees, 0 for no paper or a tilt below the minimum.
     """
     contours = cv2.findContours(find_paper_mask(gray, scale), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
     if not contours:
-        return gray, 0.0
+        return 0.0
 
     # Measure the tilt from the paper's own edges, skipping edges where the frame cuts the sheet, and leave a level sheet.
     # The convex hull bridges a hand or arm reaching in from the frame edge, whose sides would otherwise read as the sheet's.
@@ -280,44 +322,61 @@ def straighten_tilt(gray: np.ndarray, scale: float, tilt_from_hull: bool = False
     on_frame = is_on_frame_edge(outline, width, height)
     inner_edges = list_outline_edges(outline)[~(on_frame & np.roll(on_frame, -1))]
     tilt = measure_tilt_degrees(inner_edges) if len(inner_edges) else 0.0
-    if abs(tilt) < MIN_TILT_DEGREES:
-        return gray, 0.0
+    return tilt if abs(tilt) >= MIN_TILT_DEGREES else 0.0
+
+
+def turn_by_tilt(gray: np.ndarray, tilt: float) -> np.ndarray:
+    """
+    Turn the image back by the tilt on a canvas large enough to keep every pixel, filling new corners dark.
+
+    Args:
+        gray (np.ndarray): Grayscale image.
+        tilt (float): Clockwise tilt in degrees to remove.
+
+    Returns:
+        np.ndarray: The turned image, or the image itself for no tilt.
+    """
+    if tilt == 0.0:
+        return gray
 
     # Turn back by the tilt on a canvas large enough for the turned image, filling new corners dark like a table.
+    height, width = gray.shape
     rotation = cv2.getRotationMatrix2D((width / 2, height / 2), tilt, 1.0)
     cos, sin = abs(rotation[0, 0]), abs(rotation[0, 1])
     new_width, new_height = round(width * cos + height * sin), round(width * sin + height * cos)
     rotation[:, 2] += [(new_width - width) / 2, (new_height - height) / 2]
-    straightened = cv2.warpAffine(gray, rotation, (new_width, new_height), flags=cv2.INTER_LINEAR, borderValue=0)
-    return straightened, round(tilt, 1)
+    return cv2.warpAffine(gray, rotation, (new_width, new_height), flags=cv2.INTER_LINEAR, borderValue=0)
 
 
-def isolate_paper(gray: np.ndarray, scale: float, keep_warped_sheet: bool = False,
-                  tilt_from_hull: bool = False) -> tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]:
+def straighten_tilt(gray: np.ndarray, scale: float) -> tuple[np.ndarray, float]:
     """
-    Straighten the paper by its corners or, when some are hidden, by its edges, then whiten everything outside its outline.
+    Turn the image so the largest bright region's edges are level, for a tilted sheet whose corners are not all visible.
 
     Args:
         gray (np.ndarray): Grayscale image.
         scale (float): Ratio of the image's long side to the reference long side.
-        keep_warped_sheet (bool, optional): Take a sheet warped by its corners whole. Defaults to False.
-        tilt_from_hull (bool, optional): Level a sheet without corners by its outline's convex hull. Defaults to False.
 
     Returns:
-        tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]: The paper-only image, the paper mask, and the parameters used.
+        tuple[np.ndarray, float]: The straightened image, enlarged to keep every pixel, and the tilt it removed in degrees.
     """
-    flattened, params = correct_perspective(gray)
+    tilt = measure_sheet_tilt(gray, scale, tilt_from_hull=False)
+    return turn_by_tilt(gray, tilt), round(tilt, 1)
 
-    # Straighten a tilted sheet whose corners are not all visible, using its visible edges.
-    if not params["corners_found"]:
-        flattened, tilt = straighten_tilt(flattened, scale, tilt_from_hull)
-        params |= {"tilt_degrees": tilt, "width": flattened.shape[1], "height": flattened.shape[0]}
-        params |= {"tilt_outline": "convex_hull"} if tilt_from_hull else {}
 
-    # A sheet warped by its corners fills the image, so when asked, take it whole rather than its brightest region.
-    whole_sheet = keep_warped_sheet and bool(params["corners_found"])
-    outline = np.full_like(flattened, 255) if whole_sheet else find_paper_mask(flattened, scale)
+def whiten_outside_paper(flattened: np.ndarray, outline: np.ndarray,
+                         scale: float) -> tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]:
+    """
+    Shrink the paper outline away from its edge and whiten everything outside it.
 
+    Args:
+        flattened (np.ndarray): Straightened grayscale image.
+        outline (np.ndarray): Paper mask, 255 inside the paper.
+        scale (float): Ratio of the image's long side to the reference long side.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]: The paper-only image, the shrunk paper mask, and the
+            parameters used.
+    """
     # Shrink the outline, also from the frame edge, so the paper's own edge is not mistaken for a stroke.
     erode_size = odd_kernel_size(PAPER_ERODE_PIXELS, scale)
     kernel = np.ones((erode_size, erode_size), np.uint8)
@@ -329,8 +388,30 @@ def isolate_paper(gray: np.ndarray, scale: float, keep_warped_sheet: bool = Fals
     # Whiten everything outside the paper.
     paper_only = np.where(paper_mask > 0, flattened, 255).astype(np.uint8)
     paper_share = round(np.count_nonzero(paper_mask) / paper_mask.size, 3)
-    params |= {"paper_found": paper_found, "erode_pixels": erode_size, "paper_share": paper_share}
+    params: dict[str, ControlValue] = {"paper_found": paper_found, "erode_pixels": erode_size, "paper_share": paper_share}
     return paper_only, paper_mask, params
+
+
+def isolate_paper(gray: np.ndarray, scale: float) -> tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]:
+    """
+    Straighten the paper by its corners or, when some are hidden, by its edges, then whiten everything outside its outline.
+
+    Args:
+        gray (np.ndarray): Grayscale image.
+        scale (float): Ratio of the image's long side to the reference long side.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]: The paper-only image, the paper mask, and the parameters used.
+    """
+    flattened, params = correct_perspective(gray)
+
+    # Straighten a tilted sheet whose corners are not all visible, using its visible edges.
+    if not params["corners_found"]:
+        flattened, tilt = straighten_tilt(flattened, scale)
+        params |= {"tilt_degrees": tilt, "width": flattened.shape[1], "height": flattened.shape[0]}
+
+    paper_only, paper_mask, paper_params = whiten_outside_paper(flattened, find_paper_mask(flattened, scale), scale)
+    return paper_only, paper_mask, params | paper_params
 
 
 def is_within_reach(box: np.ndarray, anchor: np.ndarray, reach: int) -> bool:
@@ -633,58 +714,279 @@ def fill_outside_paper(paper_only: np.ndarray, paper_mask: np.ndarray, blur_size
     return np.where(outside, cv2.medianBlur(extended, blur_size), paper_only).astype(np.uint8)
 
 
-def crop_to_paper(paper_only: np.ndarray, paper_mask: np.ndarray) -> tuple[np.ndarray, dict[str, ControlValue]]:
+def crop_to_paper(paper_only: np.ndarray, box: tuple[int, int, int, int]) -> tuple[np.ndarray, dict[str, ControlValue]]:
     """
-    Crop to the paper mask's bounding rectangle and record the crop.
+    Crop to the sheet's box and record the crop.
 
     Args:
         paper_only (np.ndarray): Image with nonpaper regions masked.
-        paper_mask (np.ndarray): Mask identifying the physical paper.
+        box (tuple[int, int, int, int]): Left, top, width, and height of the sheet.
 
     Returns:
         tuple[np.ndarray, dict[str, ControlValue]]: Cropped pixels and recorded crop rectangle.
     """
-    left, top, width, height = cv2.boundingRect(paper_mask)
+    left, top, width, height = box
     params: dict[str, ControlValue] = {"x": left, "y": top, "width": width, "height": height}
     return paper_only[top:top + height, left:left + width], params
 
 
-def resize_to_canvas(image: np.ndarray, width: int, height: int) -> tuple[np.ndarray, dict[str, ControlValue]]:
+def fit_to_canvas(image: np.ndarray, width: int, height: int, fill: int) -> tuple[np.ndarray, dict[str, ControlValue]]:
     """
-    Resize the grayscale image and record the source and target dimensions.
+    Scale the sheet into the canvas without stretching it, centered, with the fill value around it.
 
     Args:
-        image (np.ndarray): Grayscale pixels to encode or resize.
-        width (int): Image width in pixels.
-        height (int): Image height in pixels.
+        image (np.ndarray): Grayscale sheet.
+        width (int): Canvas width in pixels.
+        height (int): Canvas height in pixels.
+        fill (int): Gray level around the fitted sheet.
 
     Returns:
-        tuple[np.ndarray, dict[str, ControlValue]]: Resized pixels and recorded source and target dimensions.
+        tuple[np.ndarray, dict[str, ControlValue]]: The canvas and the parameters used.
     """
     source_height, source_width = image.shape
-    resized = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+    scale = min(width / source_width, height / source_height)
+    fitted_width, fitted_height = max(1, round(source_width * scale)), max(1, round(source_height * scale))
+    canvas = np.full((height, width), fill, dtype=np.uint8)
+    left, top = (width - fitted_width) // 2, (height - fitted_height) // 2
+    canvas[top:top + fitted_height, left:left + fitted_width] = cv2.resize(image, (fitted_width, fitted_height),
+                                                                         interpolation=cv2.INTER_AREA)
     params: dict[str, ControlValue] = {
         "source_width": source_width,
         "source_height": source_height,
         "width": width,
         "height": height,
+        "fitted_box": f"{left},{top},{fitted_width},{fitted_height}",
         "interpolation": "area",
     }
-    return resized, params
+    return canvas, params
 
 
-def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int) -> PaperCanvas:
+def list_sheet_points(geometry: SheetGeometry) -> np.ndarray:
+    """
+    List the sheet's corners, or its box's top left and bottom right corners when it has none.
+
+    Args:
+        geometry (SheetGeometry): Sheet to describe.
+
+    Returns:
+        np.ndarray: Points as x and y pixels.
+    """
+    # The sheet's corners, or its box's top left and bottom right corners.
+    if geometry.corners is not None:
+        return np.array(geometry.corners, dtype=np.float64)
+
+    left, top, width, height = geometry.crop
+    return np.array([(left, top), (left + width, top + height)], dtype=np.float64)
+
+
+def describe_frame(geometry: SheetGeometry) -> tuple[int, int, int]:
+    """
+    Return the frame width, height, and rotation a sheet was found in.
+    """
+    return geometry.frame_width, geometry.frame_height, geometry.rotation
+
+
+def is_same_frame(held: SheetGeometry, detected: SheetGeometry) -> bool:
+    """
+    Return whether two sheets were found in frames of the same size and rotation.
+    """
+    return describe_frame(held) == describe_frame(detected)
+
+
+def is_same_sheet(held: SheetGeometry, detected: SheetGeometry) -> bool:
+    """
+    Decide whether a detection is the held sheet: the same frame and kind, with tilt and points within tolerance.
+
+    Args:
+        held (SheetGeometry): Sheet held so far.
+        detected (SheetGeometry): Sheet found in the new frame.
+
+    Returns:
+        bool: Whether the detection matches the held sheet.
+    """
+    # The same frame and kind of sheet, with the tilt and every corner or box corner within the tolerances.
+    if not is_same_frame(held, detected) or (held.corners is None) != (detected.corners is None):
+        return False
+
+    if abs(held.tilt_degrees - detected.tilt_degrees) > SHEET_TILT_TOLERANCE_DEGREES:
+        return False
+
+    shift_pixels = SHEET_SHIFT_TOLERANCE_RATIO * max(held.frame_width, held.frame_height)
+    return float(np.abs(list_sheet_points(held) - list_sheet_points(detected)).max()) <= shift_pixels
+
+
+class SheetStabilizer:
+    """
+    Hold one sheet position across frames, so a still setup gives a still canvas until the sheet really moves.
+    """
+    def __init__(self) -> None:
+        """
+        Start with no held sheet and no move in progress.
+        """
+        self._lock = threading.Lock()
+        self._held: SheetGeometry | None = None  # Sheet every canvas is cut by until a lasting move
+        self._moved: SheetGeometry | None = None  # Latest of the consecutive detections away from the held sheet
+        self._moved_frames = 0  # Number of consecutive detections the move has lasted
+
+    def reset(self) -> None:
+        """
+        Forget the held sheet and any move in progress.
+        """
+        with self._lock:
+            self._held, self._moved, self._moved_frames = None, None, 0
+
+    def _adopt(self, detected: SheetGeometry) -> SheetGeometry:
+        """
+        Hold the detected sheet, forget any move in progress, and return it.
+        """
+        self._held, self._moved, self._moved_frames = detected, None, 0
+        return detected
+
+    def hold(self, detected: SheetGeometry) -> SheetGeometry:
+        """
+        Return the sheet to cut the canvas by, keeping the held one until a detection away from it lasts several frames.
+
+        Args:
+            detected (SheetGeometry): Sheet found in the new frame.
+
+        Returns:
+            SheetGeometry: The held sheet, or the detection once adopted.
+        """
+        with self._lock:
+            # Adopt the first sheet at once, and one found in a frame of another size or rotation.
+            held = self._held
+            if held is None or not is_same_frame(held, detected):
+                return self._adopt(detected)
+
+            # Keep the held sheet for a close detection, or one without the corners the held sheet has, as when a hand
+            # covers a corner, and forget any move in progress.
+            if is_same_sheet(held, detected) or (held.corners is not None and detected.corners is None):
+                self._moved, self._moved_frames = None, 0
+                return held
+
+            # Count consecutive detections of one move without averaging them, and adopt the latest once the move lasts.
+            continues = self._moved is not None and is_same_sheet(self._moved, detected)
+            self._moved, self._moved_frames = detected, self._moved_frames + 1 if continues else 1
+            return self._adopt(detected) if self._moved_frames >= SHEET_SWITCH_FRAMES else held
+
+
+def find_sheet_geometry(rotated: np.ndarray, rotation: int,
+                        scale: float) -> tuple[SheetGeometry, tuple[np.ndarray, np.ndarray] | None]:
+    """
+    Find the sheet by its corners, or else level it by its outline's convex hull and box it by its shrunk outline.
+
+    Args:
+        rotated (np.ndarray): Upright grayscale frame.
+        rotation (int): Clockwise degrees that turned the frame upright.
+        scale (float): Ratio of the image's long side to the reference long side.
+
+    Returns:
+        tuple[SheetGeometry, tuple[np.ndarray, np.ndarray] | None]: The sheet, and the turned frame with its paper
+            outline for reuse when the sheet has no corners.
+    """
+    # Take the sheet's corners when all are visible, with the tilt they show.
+    height, width = rotated.shape
+    corners = find_paper_corners(rotated)
+    if corners is not None:
+        ordered, tilt = order_corners(corners)
+        points = tuple((float(x), float(y)) for x, y in ordered)
+        geometry = SheetGeometry(frame_width=width, frame_height=height, rotation=rotation, corners=points, tilt_degrees=tilt,
+                                 crop=None)
+        return geometry, None
+
+    # Otherwise level the sheet by its outline's convex hull, so a hand reaching in from the frame edge cannot turn it, and
+    # box it by its shrunk outline, returning the turned frame and outline for reuse.
+    tilt = measure_sheet_tilt(rotated, scale, tilt_from_hull=True)
+    turned = turn_by_tilt(rotated, tilt)
+    outline = find_paper_mask(turned, scale)
+    crop = cv2.boundingRect(whiten_outside_paper(turned, outline, scale)[1])
+    geometry = SheetGeometry(frame_width=width, frame_height=height, rotation=rotation, corners=None, tilt_degrees=tilt,
+                             crop=crop)
+    return geometry, (turned, outline)
+
+
+def place_sheet(rotated: np.ndarray, geometry: SheetGeometry, detected: SheetGeometry,
+                detected_sheet: tuple[np.ndarray, np.ndarray] | None,
+                scale: float) -> tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]:
+    """
+    Straighten the frame by the sheet to cut by, warping by corners or turning by tilt, with the paper outline.
+
+    Args:
+        rotated (np.ndarray): Upright grayscale frame.
+        geometry (SheetGeometry): Sheet to cut the canvas by, held or detected.
+        detected (SheetGeometry): Sheet found in this frame.
+        detected_sheet (tuple[np.ndarray, np.ndarray] | None): This frame's turned frame and outline, or None.
+        scale (float): Ratio of the image's long side to the reference long side.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]: The straightened frame, its paper outline, and the
+            parameters used.
+    """
+    # Warp a sheet with corners by them and keep it whole, unless this frame's own corners were hidden, as by a hand over
+    # one, when the frame's own paper outline marks what it did not see.
+    if geometry.corners is not None:
+        corners = np.array(geometry.corners, dtype=np.float32)
+        flattened, transform, params = warp_by_corners(rotated, corners, geometry.tilt_degrees)
+        whole_sheet = detected.corners is not None
+        outline = np.full_like(flattened, 255)
+        if not whole_sheet:
+            size = (flattened.shape[1], flattened.shape[0])
+            outline = cv2.warpPerspective(find_paper_mask(rotated, scale), transform, size, flags=cv2.INTER_NEAREST)
+
+        return flattened, outline, params | {"whole_warped_sheet": whole_sheet}
+
+    # Turn a sheet without corners by its tilt, reusing this frame's own turned frame and outline when the tilt matches.
+    if detected_sheet is not None and detected.tilt_degrees == geometry.tilt_degrees:
+        turned, outline = detected_sheet
+    else:
+        turned = turn_by_tilt(rotated, geometry.tilt_degrees)
+        outline = find_paper_mask(turned, scale)
+    params: dict[str, ControlValue] = {
+        "corners_found": False,
+        "tilt_degrees": round(geometry.tilt_degrees, 1),
+        "width": turned.shape[1],
+        "height": turned.shape[0],
+        "tilt_outline": "convex_hull",
+        "whole_warped_sheet": False,
+    }
+    return turned, outline, params
+
+
+def flatten_shading(gray: np.ndarray) -> np.ndarray:
+    """
+    Even out lighting for display, so shadows and uneven light turn white while pencil lines keep their darkness.
+
+    Args:
+        gray (np.ndarray): Grayscale image.
+
+    Returns:
+        np.ndarray: The image with the lit paper divided out and near-paper tones turned white.
+    """
+    # Estimate the lit paper by closing over the pencil lines, which keeps a shadow's edge sharp, and divide by it, which cancels
+    # the shadow on both sides of its edge.
+    lines = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (SHADING_LINE_PIXELS, SHADING_LINE_PIXELS))
+    paper = cv2.GaussianBlur(cv2.morphologyEx(gray, cv2.MORPH_CLOSE, lines), (0, 0), SHADING_BLUR_SIGMA)
+    flattened = np.clip(gray.astype(np.float32) / np.maximum(paper, 1) * SHADING_PAPER_LEVEL, 0, 255)
+
+    # Turn near-paper tones fully white, which removes the faint grain the division leaves and that shimmers between frames.
+    return np.where(flattened >= SHADING_WHITE_CUTOFF, SHADING_PAPER_LEVEL, flattened).astype(np.uint8)
+
+
+def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int,
+                      stabilizer: SheetStabilizer | None = None) -> PaperCanvas:
     """
     Straighten and resize the physical sheet into a fixed grayscale canvas.
 
     Args:
         payload (bytes): Encoded image bytes.
         rotation (int): Clockwise rotation in degrees.
-        width (int): Image width in pixels.
-        height (int): Image height in pixels.
+        width (int): Canvas width in pixels.
+        height (int): Canvas height in pixels.
+        stabilizer (SheetStabilizer | None, optional): Holds the sheet the canvas is cut by across frames, or None
+            to cut by this frame's own sheet. Defaults to None.
 
     Returns:
-        PaperCanvas: Rectified canvas, filled-area mask, and preprocessing metadata.
+        PaperCanvas: Rectified canvas, filled-area mask, preprocessing metadata, and the sheet used.
     """
     if rotation not in ROTATE_CODES:
         raise ValueError(f"Rotation {rotation} is not supported. Use 0, 90, 180, or 270 degrees clockwise.")
@@ -699,38 +1001,44 @@ def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int) ->
         PreprocessingStep(name="rotate", params={"degrees_clockwise": rotation}),
     ]
 
-    # Keep the whole sheet, warped by its corners when all are visible, without dropping any stroke on it. Without corners,
-    # level it by its outline's convex hull, so a hand reaching in from the frame edge cannot turn the canvas.
+    # Find this frame's sheet, then cut the canvas by the stabilizer's held sheet when one is given, so a still setup gives a
+    # still canvas while hands, shadows, and exposure move the frame's own detection.
     pixel_scale = max(rotated.shape) / REFERENCE_LONG_SIDE_PIXELS
-    paper_only, paper_mask, paper_params = isolate_paper(rotated, pixel_scale, keep_warped_sheet=True, tilt_from_hull=True)
+    detected, detected_sheet = find_sheet_geometry(rotated, rotation, pixel_scale)
+    geometry = stabilizer.hold(detected) if stabilizer is not None else detected
+    flattened, outline, sheet_params = place_sheet(rotated, geometry, detected, detected_sheet, pixel_scale)
+    paper_only, paper_mask, paper_params = whiten_outside_paper(flattened, outline, pixel_scale)
 
     # Fill outside the sheet with the paper's own level, since a white border makes the paper beside it look like strokes.
     # The filled area, such as a hand reaching in from the frame edge, is kept as a mask, so it is known to be unseen.
     blur_size = odd_kernel_size(PAPER_BLUR_PIXELS, pixel_scale)
     filled = np.where(paper_mask == 0, 255, 0).astype(np.uint8)
     paper_only = fill_outside_paper(paper_only, paper_mask, blur_size)
-    whole_sheet = bool(paper_params["corners_found"])
-    paper_params |= {"whole_warped_sheet": whole_sheet, "outside_fill": "nearest_paper", "outside_blur_pixels": blur_size}
-    steps.append(PreprocessingStep(name="isolate_paper", params=paper_params))
+    fill_params = {"outside_fill": "nearest_paper", "outside_blur_pixels": blur_size}
+    sheet_source = {"sheet_geometry": "detected" if geometry is detected else "held"}
+    steps.append(PreprocessingStep(name="isolate_paper", params=sheet_params | paper_params | fill_params | sheet_source))
 
-    # Without corners the sheet is not warped, so cut it out by the paper's box instead.
-    if not paper_params["corners_found"]:
-        paper_only, crop_params = crop_to_paper(paper_only, paper_mask)
+    # Without corners the sheet is not warped, so cut it out by the sheet's box instead.
+    if geometry.crop is not None:
+        paper_only, crop_params = crop_to_paper(paper_only, geometry.crop)
         left, top = crop_params["x"], crop_params["y"]
         filled = filled[top:top + paper_only.shape[0], left:left + paper_only.shape[1]]
         steps.append(PreprocessingStep(name="crop_to_paper", params=crop_params))
 
-    # Stretch to the fixed canvas, so every capture of a drawing shares one frame.
-    resized, resize_params = resize_to_canvas(paper_only, width, height)
-    steps.append(PreprocessingStep(name="resize_to_canvas", params=resize_params))
+    # Fit the sheet into the fixed canvas without stretching it, so the drawing keeps its proportions, with the paper's own
+    # level around it, so the border reads as neither a stroke nor a shadow.
+    paper_level = int(np.median(paper_only))
+    resized, resize_params = fit_to_canvas(paper_only, width, height, paper_level)
+    steps.append(PreprocessingStep(name="fit_to_canvas", params=resize_params))
     image, canvas_payload = encode_grayscale_png(resized, CANVAS_FILE, "Paper canvas cannot be encoded as PNG. Capture again.")
 
     # A canvas pixel that is even partly filled is marked, since part of it was not seen.
-    filled_canvas = np.where(resize_to_canvas(filled, width, height)[0] > 0, 255, 0).astype(np.uint8)
+    # The border around the fitted sheet was not seen either, so it is marked filled too.
+    filled_canvas = np.where(fit_to_canvas(filled, width, height, 255)[0] > 0, 255, 0).astype(np.uint8)
     message = "Paper canvas mask cannot be encoded as PNG. Capture again."
     filled_image, filled_payload = encode_grayscale_png(filled_canvas, CANVAS_FILLED_FILE, message)
     return PaperCanvas(image=image, payload=canvas_payload, steps=tuple(steps), filled=filled_image,
-                       filled_payload=filled_payload)
+                       filled_payload=filled_payload, geometry=geometry)
 
 
 def extract_canvas_strokes(canvas_payload: bytes) -> PreprocessedSketch:
