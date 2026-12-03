@@ -20,13 +20,42 @@
 /* A tall sketch view filled with the canvas, keeping its shape. */
 #study-sketch-view { min-height: 560px; }
 #study-sketch-view img { width: 100%; height: 100%; object-fit: contain; }
-#ai-help { gap: 12px; }
-#suggest-prompt, #suggest-strokes { min-height: 56px; font-size: 1.1rem; }
-#experimenter-status, #system { color: var(--body-text-color-subdued); }
 
-/* A failed save or a stopped webcam, shown to the experimenter until it works again. ui.py sets the class. */
+/* The lasso layer ui.js puts over the sketch image in an open drawing with AI. */
+#study-sketch-view .lasso-layer { position: absolute; z-index: 5; cursor: crosshair; touch-action: none; }
+#experimenter-status { color: var(--body-text-color-subdued); }
+
+/* A start field locked during a drawing, gray but readable, showing the open drawing's name. ui.py sets the class. */
+#experimenter .locked-field :is(input, textarea) { color: var(--body-text-color-subdued);
+                                                   background: var(--background-fill-secondary); cursor: default; }
+#experimenter .locked-field :is(input, textarea)::placeholder { color: var(--body-text-color-subdued); opacity: 1; }
+
+/* A locked condition keeps the open drawing's choice marked, in the same gray. */
+#experimenter .locked-field label:has(input[type="radio"]) { color: var(--body-text-color-subdued) !important; cursor: default !important;
+                                                            background: var(--background-fill-secondary) !important;
+                                                            border-color: var(--border-color-primary) !important; }
+#experimenter .locked-field label.selected { color: var(--body-text-color) !important; font-weight: 600; }
+#experimenter .locked-field input[type="radio"] { opacity: 1 !important; cursor: default !important; }
+#experimenter .locked-field input[type="radio"]:checked { background-color: var(--body-text-color-subdued) !important;
+                                                          border-color: var(--body-text-color-subdued) !important; }
+#participant-status { font-size: 1.1rem; }
+
+/* The ready count and a thin bar for the suggestion being made, which keeps its space while hidden so nothing moves. */
+#candidate-progress > div { padding: 0 !important; }
+#candidate-progress .candidate-progress { display: flex; flex-direction: column; gap: 6px; font-size: 0.95rem;
+                                          color: var(--body-text-color-subdued); }
+#candidate-progress progress { appearance: none; -webkit-appearance: none; width: 100%; height: 4px; border: none;
+                               border-radius: 2px; overflow: hidden; background: var(--background-fill-secondary);
+                               color: var(--body-text-color-subdued); }
+#candidate-progress progress::-webkit-progress-bar { background: var(--background-fill-secondary); }
+#candidate-progress progress::-webkit-progress-value { background: var(--body-text-color-subdued); }
+#candidate-progress progress::-moz-progress-bar { background: var(--body-text-color-subdued); }
+#candidate-progress progress.idle { visibility: hidden; }
+
+/* The experimenter's alert, calm for readiness or a cleared problem and red for a current one. ui.py sets the class. */
 #capture-notice { padding: 8px 16px; border-radius: var(--block-radius); background: var(--background-fill-secondary);
-                  color: var(--error-text-color); }
+                  color: var(--body-text-color-subdued); }
+#capture-notice.needs-check { color: var(--error-text-color); }
 #experimenter.needs-check { border-left: 6px solid var(--error-border-color); }
 
 /* Theme-matched packaged icons beside the page title. */
@@ -39,24 +68,7 @@
 .dark #logo .logo-light { display: none; }
 .dark #logo .logo-dark { display: block; }
 
-/* Read-only configuration chips wrap within the sidebar, with a green highlight for the active value. */
-.system-settings { border-top: 1px solid var(--border-color-primary); margin-top: 8px; padding-top: 18px; }
-.system-settings h3 { margin: 0 0 14px; font-size: 14px; font-weight: 650; color: var(--body-text-color); }
-.settings-group { margin-bottom: 12px; padding: 12px; border: 1px solid var(--border-color-primary);
-                  border-radius: 12px; background: var(--background-fill-secondary); }
-.settings-group h4 { margin: 0 0 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
-                    color: var(--body-text-color-subdued); }
-.setting-row { display: grid; grid-template-columns: 66px minmax(0, 1fr); gap: 8px; align-items: center; margin-top: 8px; }
-.setting-key { font-size: 12px; line-height: 1.3; color: var(--body-text-color-subdued); }
-.setting-values { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.setting-value { display: inline-flex; align-items: center; justify-content: center; text-align: center;
-                 min-height: 30px; padding: 6px 12px; box-sizing: border-box;
-                 border: 1px solid var(--border-color-primary); border-radius: 5px;
-                 font-size: 11px; line-height: 1; overflow-wrap: anywhere; }
-.setting-value.selected { background: #dcfce7; border-color: #16a34a; color: #14532d; font-weight: 650; }
-.setting-label { display: block; text-align: center; line-height: 1.2; }
-#system .setting-value.selected .setting-label { color: #14532d !important; }
-.setting-range { font-size: 11px; color: var(--body-text-color-subdued); }
+/* A stand-in warning tells the experimenter that a test component replaces a real one. */
 .settings-warning { font-size: 12px; padding: 8px 10px; border-left: 3px solid #d97706; border-radius: 4px;
                     background: var(--background-fill-secondary); color: var(--body-text-color); }
 
@@ -72,7 +84,6 @@
                                        background-clip: padding-box; border-radius: 8px; }
 #experimenter::-webkit-scrollbar-thumb:hover { background-color: var(--body-text-color-subdued); }
 #experimenter > * { flex-shrink: 0; min-width: 0; max-width: 100%; box-sizing: border-box; }
-#system, .system-settings, .settings-group, .setting-values { min-width: 0; max-width: 100%; box-sizing: border-box; }
 
 /* A stacked sidebar retains a usable height on smaller screens. */
 @media (max-width: 899px) {
@@ -83,9 +94,6 @@
 #experimenter { gap: 18px; }
 #experimenter .form { display: flex; flex-direction: column; gap: 18px; }
 #experimenter-status { margin-top: 4px; }
-#system { margin-top: 4px; padding-inline: 0 !important; }
-#system > div { padding-inline: 0 !important; }
-.system-settings { margin-top: 0; padding-top: 16px; }
 
 /* Keep the theme selector in the header, using the same palette and clear keyboard focus in either mode. */
 #page-title { flex: 1 1 auto !important; min-width: 0 !important; }
@@ -98,9 +106,6 @@
                                             color: var(--button-primary-text-color); }
 .theme-options button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 
-/* Override nested theme text rules so selected settings retain contrast in light and dark modes. */
-.dark #system .setting-value.selected { background: #14532d; border-color: #4ade80; color: #dcfce7; }
-.dark #system .setting-value.selected .setting-label { color: #dcfce7 !important; }
 @media (max-width: 480px) {
     #header { gap: 8px; }
     #header h1 { font-size: 1.5rem; }
@@ -111,5 +116,27 @@
 #rotation { flex: 0 0 auto !important; width: 9rem !important; min-width: 0 !important;
             align-self: flex-start !important; margin-left: 0 !important; margin-right: auto !important; }
 
-/* The saved starting prompt stays readable while visually distinct from editable guidance. */
-#experimenter .locked-prompt textarea { color: var(--body-text-color-subdued); background: var(--background-fill-secondary); }
+
+/* Reset and pause suggestions share one row, half each, even where the sidebar stacks its other content. */
+#experimenter .row:has(#reset-suggestions) { flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px; }
+#experimenter .row:has(#reset-suggestions) > button { flex: 1 1 0 !important; min-width: 0 !important; }
+
+/* Action buttons hold one centered line each. As blocks rather than flex boxes, their leading symbol can be styled. */
+:is(#another-suggestion, #reset-suggestions, #pause-suggestions, #finish-drawing) {
+    display: block; padding: 0 12px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Gradio still hides a button with its hidden class, which the display above would otherwise override. */
+:is(#another-suggestion, #reset-suggestions, #pause-suggestions, #finish-drawing).hidden { display: none; }
+/* The symbol is a little larger than the text, so narrow ones such as pause still read, with an even gap after it. */
+:is(#another-suggestion, #reset-suggestions, #pause-suggestions, #finish-drawing)::first-letter { font-size: 1.15em;
+                                                                                                margin-right: 0.1em; }
+
+/* The participant's main action is the largest, Finish is a clear stop, and Reset and Pause stay quiet. */
+#another-suggestion { height: 48px; line-height: 46px; font-size: 1.05rem; font-weight: 600; }
+#finish-drawing { height: 44px; line-height: 42px; font-size: 1rem; font-weight: 600; }
+:is(#reset-suggestions, #pause-suggestions) { height: 38px; line-height: 36px; padding: 0 6px; font-size: 0.9rem;
+                                              font-weight: 500; border-radius: var(--button-medium-radius); }
+
+/* Before a lasso, Another Suggestion stays readable but flat and gray, so it reads as not yet available. */
+#another-suggestion:disabled { opacity: 1; filter: none; background: var(--background-fill-secondary);
+                               border-color: var(--border-color-primary); color: var(--body-text-color-subdued);
+                               box-shadow: none; }
