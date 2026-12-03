@@ -1,0 +1,330 @@
+"""
+Tests of the candidate runner: its jobs, pool upkeep, deferred reveals, failures, and closing, stepped with a fake clock.
+"""
+
+import cv2
+import numpy as np
+import pytest
+import threading
+
+from collections.abc import Callable
+from typing import Final
+
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_pool import DropReason, JobKind, PoolPolicy
+from sketchloop.candidate_runner import CandidateRunner, LiveFrame, RunnerState, count_moved_stroke_pixels
+from sketchloop.candidates import CandidateGenerator, build_instruction
+from sketchloop.capture import CapturedSketch, encode_frame
+from sketchloop.domain import SketchSource
+from sketchloop.drawing import GuidedDrawing
+from sketchloop.experiments import CandidateEventKind, LassoStatus, MemoryStore, RevealRequest
+from sketchloop.follow import AlignedStrokeFollowDetector
+from sketchloop.preprocessing import make_paper_canvas
+from sketchloop.reveal import RevealParams
+
+
+LOWER_LASSO: Final = ((170, 225), (330, 225), (330, 340), (170, 340))  # Below the sheet's rectangle, where the fake adds a ring
+PartDrawer = Callable[[np.ndarray, bytes], np.ndarray]
+
+
+class FakeClock:
+    """
+    Test clock for the runner that moves only when the test advances it.
+    """
+
+    def __init__(self) -> None:
+        """
+        Start the clock at zero.
+        """
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """
+        Return the current time.
+        """
+        return self.now
+
+
+def start_runner(generator: CandidateGenerator, take_frame: Callable[[], LiveFrame | None] | None = None,
+                 policy: PoolPolicy = PoolPolicy()) -> tuple[GuidedDrawing, CandidateRunner, FakeClock]:
+    """
+    Start a hidden-candidate drawing in memory and its runner with a fake clock, seeds counting from 0, and optional frames.
+    """
+    drawing = GuidedDrawing(MemoryStore(), "session", 1, generator, canvas_width=512, canvas_height=360,
+                            save_interval_seconds=2.0, initial_prompt="a car", pool_policy=policy)
+    clock = FakeClock()
+    seeds = iter(range(1000))
+    runner = CandidateRunner(generator, drawing, policy, RevealParams(), AlignedStrokeFollowDetector(), clock=clock,
+                             draw_seed=lambda: next(seeds), take_frame=take_frame or (lambda: None))
+    return drawing, runner, clock
+
+
+def wait_in_lasso(drawing: GuidedDrawing, runner: CandidateRunner, captured: CapturedSketch,
+                  reveal: Callable[..., object] | None = None) -> int:
+    """
+    Draw a lasso below the rectangle, try the pool, and let the lasso wait when nothing was revealed, returning its number.
+    """
+    capture, canvas = drawing.take_reveal_capture(captured, source=SketchSource.UPLOAD, rotation=0)
+    lasso = drawing.record_lasso(LOWER_LASSO, capture.number).number
+    shown = drawing.reveal(lasso, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
+                           candidates=runner.snapshot())
+    if shown is None:
+        runner.wait_for_lasso(lasso, capture.number, canvas)
+
+    return lasso
+
+
+def observe_for_two_seconds(runner: CandidateRunner, clock: FakeClock, captured: CapturedSketch) -> None:
+    """
+    Observe the capture's paper canvas five times, half a second apart, which settles it.
+    """
+    canvas = make_paper_canvas(captured.payload, 0, 512, 360)
+    for _ in range(5):
+        runner.observe(canvas)
+        clock.now += 0.5
+
+
+def observe_once(runner: CandidateRunner, captured: CapturedSketch) -> None:
+    """
+    Observe the capture's paper canvas once, which lets a runner waiting for strokes take jobs.
+    """
+    runner.observe(make_paper_canvas(captured.payload, 0, 512, 360))
+
+
+def list_events(drawing: GuidedDrawing) -> list[tuple[CandidateEventKind, JobKind | None, DropReason | None]]:
+    """
+    List the drawing's candidate events by kind, job, and drop reason.
+    """
+    return [(event.kind, event.job, event.reason) for event in drawing.record.candidate_events]
+
+
+def test_runner_keeps_the_pool_full_and_replaces_stale_candidates(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
+                                                                  blank_capture: CapturedSketch) -> None:
+    """
+    No job runs before strokes, stale candidates stay until newer ones replace them, misaligned first, and a Guidance edit
+    refreshes the pool.
+    """
+    drawing, runner, clock = start_runner(FakeCandidateGenerator(), policy=PoolPolicy(pool_size=2))
+    before_frames = [runner.step(), runner.step()]
+    observe_for_two_seconds(runner, clock, blank_capture)
+    blank_page = [runner.step(), runner.step()]
+    before_strokes = drawing.record.candidate_events
+    observe_for_two_seconds(runner, clock, sheet_capture)
+    sheet_batch = [runner.step(), runner.step(), runner.step()]
+    pool = runner.snapshot()
+
+    # No candidate came from no frame or a blank page, and the first frame with strokes started the batch.
+    assert before_frames == blank_page == [False, False], f"Expected no job before strokes, got {before_frames}, {blank_page}"
+    assert before_strokes == (), f"Expected no candidate before strokes, got {before_strokes}"
+    assert sheet_batch == [True, True, False], f"Expected the rectangle's batch, got steps {sheet_batch}"
+    source_seconds = pool[0].source_seconds
+    assert abs(source_seconds - 4.5) < 0.5, f"The source must be the canvas settled at 4.5 s, got {source_seconds}"
+
+    # A long new line far from the rectangle leaves its candidates misaligned, so each stays until a new one replaces it.
+    extended = sheet_frame.copy()
+    cv2.line(extended, (90, 80), (90, 400), (30, 30, 30), 4)
+    image, payload = encode_frame(extended)
+    observe_for_two_seconds(runner, clock, CapturedSketch(image=image, payload=payload, capture_seconds=0.01))
+    line_batch = [runner.step(), runner.step(), runner.step()]
+    generated = (CandidateEventKind.GENERATED, JobKind.BATCH, None)
+    misaligned = (CandidateEventKind.DROPPED, JobKind.BATCH, DropReason.MISALIGNED)
+    expected = [generated, generated, generated, misaligned, generated, misaligned]
+    assert line_batch == [True, True, False], f"Expected the line's batch, got steps {line_batch}"
+    assert list_events(drawing) == expected, f"Unexpected events {list_events(drawing)}"
+    idle = runner.describe()
+    assert drawing.record.candidates == () and (idle.state, idle.job_kind) == (RunnerState.IDLE, None), f"Got {idle}"
+
+    # A Guidance edit drops nothing at once, and once it settles its candidates replace the older version's one by one.
+    version = drawing.save_guidance_prompt("two round wheels")
+    runner.adopt_prompt(version, "two round wheels")
+    clock.now += PoolPolicy().prompt_settle_seconds
+    refreshed = [runner.step(), runner.step(), runner.step()]
+    pool = runner.snapshot()
+    old_prompt = (CandidateEventKind.DROPPED, JobKind.BATCH, DropReason.OLD_PROMPT)
+    assert refreshed == [True, True, False] and list_events(drawing)[-4:] == [generated, old_prompt] * 2, "Expected two swaps"
+
+    # The new candidates name the Initial prompt as the subject and the Guidance prompt as the part to add.
+    instructions = {candidate.result.effective.prompt for candidate in pool}
+    assert [candidate.prompt_version for candidate in pool] == [2, 2], f"Expected version-2 candidates, got {pool}"
+    assert instructions == {build_instruction("a car", "two round wheels")}, f"Unexpected instructions {instructions}"
+
+
+def test_runner_reveals_for_a_waiting_lasso_and_drops_its_pool_on_close(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
+                                                                       draw_part_on_sheet: PartDrawer) -> None:
+    """
+    A lasso with nothing usable gets a candidate made for it, revealed on the newest frame on arrival, and closing drops the pool.
+    """
+    stroke = np.zeros((360, 512), dtype=np.uint8)
+    cv2.line(stroke, (190, 322), (300, 322), 255, 3)
+    drawn = draw_part_on_sheet(sheet_frame, cv2.imencode(".png", stroke)[1].tobytes())
+    image, payload = encode_frame(drawn)
+    newest = LiveFrame(captured=CapturedSketch(image=image, payload=payload, capture_seconds=0.01), source=SketchSource.UPLOAD,
+                       rotation=0, frame_age_seconds=None)
+    frames: list[LiveFrame] = []
+    drawing, runner, clock = start_runner(FakeCandidateGenerator(), take_frame=lambda: frames[-1] if frames else None)
+    lasso = wait_in_lasso(drawing, runner, sheet_capture)
+    preparing = drawing.record.lassos[0].status
+    observe_once(runner, sheet_capture)
+    frames.append(newest)
+    clock.now += 1.0
+    runner.step()
+    runner.step()
+    runner.step()
+    later = drawing.record_capture(newest.captured, source=SketchSource.UPLOAD, rotation=0)
+    dropped = runner.close()
+    record = drawing.finish(None)
+
+    # The empty pool had nothing for the lasso, so it waited, and the candidate made for it was revealed first.
+    reveal = record.reveals[0]
+    assert (lasso, preparing, record.lassos[0].status) == (1, LassoStatus.PENDING, LassoStatus.REVEALED), "Expected a wait"
+    assert reveal.shown_at > reveal.requested_at, f"A deferred reveal is shown after its lasso, got {reveal}"
+    assert [candidate.job for candidate in record.candidates] == [JobKind.LASSO], "Expected only the lasso's candidate saved"
+
+    # The piece's baseline is a capture of the newest frame, so the stroke drawn while the lasso waited is not new for it.
+    assert (reveal.request, record.lassos[0].capture, reveal.baseline_capture) == (RevealRequest.LASSO, 1, 2), f"Got {reveal}"
+    new_stroke_pixels = later.reveal_scores[0].new_stroke_pixels
+    assert new_stroke_pixels < 40, f"A stroke drawn during the wait must not count as new, got {new_stroke_pixels} px"
+
+    # Closing drops every pooled candidate as finished, which the finish saved with the generated events.
+    assert [event.reason for event in dropped] == [DropReason.FINISHED] * 3, f"Unexpected close events {dropped}"
+    kinds = [event.kind for event in record.candidate_events]
+    assert kinds == [CandidateEventKind.GENERATED] * 3, f"Close events reach the record through the controller, got {kinds}"
+    assert runner.close() == () and not runner.step(), "A closed runner must do nothing"
+
+
+def test_runner_leaves_a_lasso_replaced_during_its_deferred_reveal(sheet_capture: CapturedSketch,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A newer lasso drawn while a deferred reveal runs keeps the older one cancelled and waits for its own candidate.
+    """
+    drawing, runner, clock = start_runner(FakeCandidateGenerator())
+    wait_in_lasso(drawing, runner, sheet_capture)
+    observe_once(runner, sheet_capture)
+    reveal = drawing.reveal
+
+    def draw_second_lasso_first(lasso: int, **options: object) -> object:
+        """
+        Record a second lasso that waits, as the page would while the runner reveals for the first, then reveal.
+        """
+        monkeypatch.setattr(drawing, "reveal", reveal)
+        capture, canvas = drawing.take_reveal_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
+        second = drawing.record_lasso(LOWER_LASSO, capture.number).number
+        runner.wait_for_lasso(second, capture.number, canvas)
+        return reveal(lasso, **options)
+
+    monkeypatch.setattr(drawing, "reveal", draw_second_lasso_first)
+    clock.now += 1.0
+    runner.step()
+    between = ([lasso.status for lasso in drawing.record.lassos], runner.describe().waiting_lasso)
+    runner.step()
+    statuses = [lasso.status for lasso in drawing.record.lassos]
+
+    # The first lasso stayed cancelled, and the second kept waiting until its own job revealed a piece in it.
+    assert between == ([LassoStatus.CANCELLED, LassoStatus.PENDING], 2), f"Unexpected state after the first job {between}"
+    assert statuses == [LassoStatus.CANCELLED, LassoStatus.REVEALED], f"Unexpected lasso statuses {statuses}"
+    revealed = [reveal.lasso for reveal in drawing.record.reveals]
+    assert revealed == [2], f"Only lasso 2 may be revealed, got pieces in lassos {revealed}"
+
+
+def test_runner_failures_make_it_unavailable_and_fail_the_waiting_lasso(sheet_capture: CapturedSketch) -> None:
+    """
+    Failed jobs are events, wait the retry delay, and after three in a row the runner is unavailable and the lasso failed.
+    """
+    drawing, runner, clock = start_runner(FakeCandidateGenerator(fail_on_seeds=frozenset(range(1000))))
+    observe_once(runner, sheet_capture)
+    first = runner.step()
+    during_delay = runner.step()
+    clock.now = 5.0
+    runner.step()
+    wait_in_lasso(drawing, runner, sheet_capture)
+    clock.now = 10.0
+    runner.step()
+    status = runner.describe()
+
+    # Each failure is an event with its error, and none is retried before the delay.
+    assert (first, during_delay) == (True, False), f"Expected a failed job, then a pause, got {first}, {during_delay}"
+    failed = [event for event in drawing.record.candidate_events if event.kind == CandidateEventKind.FAILED]
+    jobs = [event.job for event in failed]
+    assert jobs == [JobKind.BATCH, JobKind.BATCH, JobKind.LASSO], f"Expected three failed jobs, got {jobs}"
+    expected = "CandidateGenerationError: The fake candidate generator fails on seed 0 by request."
+    assert failed[0].message == expected, f"Unexpected message {failed[0].message}"
+
+    # The runner reports why it is unavailable, and the waiting lasso failed.
+    assert status.state == RunnerState.UNAVAILABLE and "fails on seed 2" in status.problem, f"Unexpected status {status}"
+    assert drawing.record.lassos[0].status == LassoStatus.FAILED, f"Expected a failed lasso, got {drawing.record.lassos}"
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["closed", "open"])
+def test_runner_discards_a_result_that_arrives_after_close(closed: bool, sheet_capture: CapturedSketch,
+                                                           gated_candidate_generator: FakeCandidateGenerator) -> None:
+    """
+    A generation still running when the runner closes finishes without adding a candidate or an event.
+    """
+    generator = gated_candidate_generator
+    drawing, runner, _ = start_runner(generator)
+    observe_once(runner, sheet_capture)
+    stepping = threading.Thread(target=runner.step)
+    stepping.start()
+    try:
+        assert generator.started.wait(10), "The generation must start"
+        generating = runner.describe()
+        dropped = runner.close() if closed else ()
+    finally:
+        generator.release.set()
+        stepping.join(10)
+
+    # The runner said it was generating a Start batch candidate, and only an open runner keeps the result.
+    assert (generating.state, generating.job_kind) == (RunnerState.GENERATING, JobKind.BATCH), f"Got {generating}"
+    assert dropped == (), f"Unexpected drops {dropped}"
+    kept = (len(runner.snapshot()), len(drawing.record.candidate_events))
+    assert kept == ((0, 0) if closed else (1, 1)), f"Expected {'nothing' if closed else 'one candidate'} kept, got {kept}"
+
+
+def test_runner_reports_a_fault_after_generation_and_takes_the_next_job(sheet_capture: CapturedSketch,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    An error after a candidate was generated ends the job as failed, shows the problem, and the next job still runs.
+    """
+    drawing, runner, clock = start_runner(FakeCandidateGenerator())
+    log = drawing.log_candidate_events
+    faults = [RuntimeError("The event log broke.")]
+
+    def break_once(events: object) -> None:
+        """
+        Raise the fault on the first call, then log as usual.
+        """
+        if faults:
+            raise faults.pop()
+
+        log(events)
+
+    monkeypatch.setattr(drawing, "log_candidate_events", break_once)
+    observe_once(runner, sheet_capture)
+    faulted = runner.step()
+    status = runner.describe()
+    clock.now += PoolPolicy().retry_delay_seconds
+    recovered = runner.step()
+    after = runner.describe()
+
+    # The runner stopped generating and named the fault, instead of reporting a job that never ends.
+    assert faulted and (status.state, status.job_kind) == (RunnerState.IDLE, None), f"Unexpected status {status}"
+    assert status.problem == "RuntimeError: The event log broke.", f"The fault must be reported, got {status.problem}"
+
+    # After the retry delay the next job ran, and its candidate cleared the problem.
+    kinds = [event.kind for event in drawing.record.candidate_events]
+    assert recovered and kinds == [CandidateEventKind.GENERATED], f"Expected the next job generated, got {kinds}"
+    assert after.problem is None, f"A generated candidate must clear the fault, got {after.problem}"
+
+
+def test_moved_stroke_pixels_ignore_flicker_and_count_new_lines() -> None:
+    """
+    A line shifted by 1 px counts almost nothing, while a new 50 px line counts its pixels.
+    """
+    previous = np.zeros((100, 200), dtype=np.uint8)
+    cv2.line(previous, (20, 50), (120, 50), 255, 2)
+    shifted, extended = np.roll(previous, 1, axis=0), previous.copy()
+    cv2.line(extended, (140, 20), (190, 20), 255, 2)
+
+    # Flicker at a stroke's edge is not drawing, and a new line is.
+    assert count_moved_stroke_pixels(previous, shifted) <= 5, f"A 1 px shift must count about 0, got {count_moved_stroke_pixels(previous, shifted)}"  # noqa: E501
+    assert count_moved_stroke_pixels(previous, extended) >= 50, f"A new line must count, got {count_moved_stroke_pixels(previous, extended)}"  # noqa: E501
