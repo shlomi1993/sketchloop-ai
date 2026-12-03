@@ -73,22 +73,24 @@ The installer creates or reuses `sketchloop-ai-venv`, installs the package with 
 sketchloop start
 ```
 
-This opens a local page, usually at <http://127.0.0.1:7860>, with the fake backend and the fake stroke suggester. They make clearly labeled noise images and test shapes, so you can explore the whole workflow in seconds before downloading anything.
+This opens a local page, usually at <http://127.0.0.1:7860>, with the fake backend and the fake candidate generator. They make clearly labeled noise images and test shapes, so you can explore the whole workflow in seconds before downloading anything.
 
 ### 3. Use the real models
 
 ```sh
-python scripts/download_models.py
-sketchloop start --backend diffusers --stroke-suggester controlnet
+python scripts/download_models.py --models sd15
+sketchloop start --backend diffusers
 ```
 
-The download script fetches about 7 GB into the git-ignored `models/` folder and skips files already present. It fetches a CLIP evaluator's weights only when the settings file names that evaluator or you ask for it, as in `python scripts/download_models.py --evaluator clip-b32 --evaluator clip-l14`. To keep your own choices, copy [examples/sketchloop.toml](examples/sketchloop.toml) to `sketchloop.toml`, and launch with `sketchloop start --config sketchloop.toml`. For the user study, `sketchloop start --config study.toml` uses the committed [study.toml](study.toml), as described in [the study guide](docs/STUDY-GUIDE.md).
+By default the download script fetches only the models the settings need. The built-in defaults use stand-ins and need none, so the command above names `sd15`. `--models` accepts `sd15`, `t2i-adapter`, `florence`, `clip-b32`, and `clip-l14`, places them in the git-ignored `models/` folder, and skips files already present. To keep your own choices, copy [examples/sketchloop.toml](examples/sketchloop.toml) to `sketchloop.toml`, and launch with `sketchloop start --config sketchloop.toml`. For the user study, `sketchloop start --config study.toml` uses the committed [study.toml](study.toml), as described in [the study guide](docs/STUDY-GUIDE.md).
+
+Lasso suggestions on the study page are hidden Stable Diffusion 1.5 images made from the sketch and the prompts by the same image backend, so `python scripts/download_models.py --config study.toml` fetches everything the study needs.
 
 ## Using the browser page
 
-Run `sketchloop`, which is short for `sketchloop start`. The page is served on 127.0.0.1 only, with no share link and Gradio analytics off. Use Light or Dark in the header to change the whole page. The browser remembers your choice and uses the system preference until you choose.
+Run `sketchloop`, which is short for `sketchloop start`. The page's Source, Sketch orientation, Clockwise rotation, Experiment name, Condition, and Initial prompt start from the `[ui]` settings or the matching `start` flags. When the experiment name, condition, and Initial prompt are all given, the drawing opens at launch. For a quick try, `sketchloop start --config study.toml --experiment debug --condition ai --initial-prompt "a wooden chair, side view" --temporary-runs` opens a With AI drawing at once and deletes its files when the server stops. The page is served on 127.0.0.1 only, with no share link and Gradio analytics off. Use Light or Dark in the header to change the whole page. The browser remembers your choice and uses the system preference until you choose.
 
-The page is for guided drawing. The experimenter types an experiment name such as `participant1_car`, chooses With AI or Without AI, and presses Start. The name becomes the session folder, as in `runs/participant1_car/`. While the drawing is open, the page saves the sketch every 2 s. With AI, **Suggest next strokes** appears, and suggested parts show in color over the live sketch. Each suggestion is checked against what is drawn next and recorded as followed, not followed, or undetermined, part by part. The participant never sees these decisions, and `sketchloop dev show` prints them. Image generation stays available from the command line with `sketchloop dev run`.
+The page is for guided drawing. The experimenter types an experiment name such as `participant1_car`, chooses With AI or Without AI, and presses Start. The name becomes the session folder, as in `runs/participant1_car/`. While the drawing is open, the page saves the sketch every 2 s. With AI, suggestion candidates are generated in the background, and the participant circles an area on the screen with the mouse to reveal a candidate's new lines there, in color over the live sketch. Each revealed piece is checked against what is drawn next and recorded as followed, not followed, or undetermined. The participant never sees these decisions, and `sketchloop dev show` prints them. Image generation stays available from the command line with `sketchloop dev run`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -97,18 +99,17 @@ The page is for guided drawing. The experimenter types an experiment name such a
 | `--precision` | `float16` on a GPU, `float32` on CPU | Diffusers precision, and the CPU cannot use float16 |
 | `--capture-interval` | 0.5 | Seconds between the webcam frames the page keeps |
 | `--runs-dir` | `runs` | Where sessions are saved |
-| `--stroke-suggester` | `fake` | `fake` or `controlnet` behind Suggest next strokes |
 | `--config` | None | Explicit settings file |
 
-**The page:** the command prints a warning for each stand-in, the fake stroke suggester, since a study needs real suggestions. `sketchloop start --config study.toml` chooses the real stroke model, and [the study guide](docs/STUDY-GUIDE.md) has the full procedure.
+**The page:** the command prints a warning for each stand-in, the fake candidate generator, since a study needs real suggestions. `sketchloop start --config study.toml` chooses the real candidate model, and [the study guide](docs/STUDY-GUIDE.md) has the full procedure.
 
-- **Participant view:** the sketch view, Initial prompt, Guidance prompt, and a status line worded the same in both conditions. "Suggest next strokes" appears only while a drawing with AI is open, in a column that keeps its space without them, so nothing moves between conditions. Image generation is not part of study mode.
-- **Experimenter panel:** at the bottom, holding the experiment name, the condition (With AI or Without AI, no default), Start, Finish, and the camera controls. It is open when the page loads, because the webcam only starts once its panel has been shown, and Start closes it. Start needs a name and a condition and clears both, so nothing carries over to the next experiment.
-- **Prompts:** enter an optional Initial prompt before Start. It remains visible and becomes gray and read-only during drawing. Guidance prompt appears after Start and stays editable during drawing. Suggestions use both fields.
-- **Finish:** press once to save the final frame and guidance. If the camera or saving fails, the drawing stays open so you can retry.
-- **Check needed:** when saving fails or the webcam stops sending frames during a drawing, the panel's label turns to "Experimenter: check needed" with a colored edge, the cause shows inside the panel, and the terminal prints one line, then another when it works again. The participant sees no alarm.
+- **Participant view:** the sketch view, the Prompt, and a status line shown in both conditions. In an open drawing with AI, the status line says how to circle an area on the screen with the mouse, counts the seconds while a suggestion is prepared, and **Another suggestion** replaces the latest circle's piece. Clicking a piece hides it. Image generation is not part of study mode.
+- **Experimenter panel:** on the right, holding the experiment name, the condition (With AI or Without AI, no default), the Prompt, Start, Finish, and an alert line, with the camera and its settings below the sketch. Start needs a name and a condition and clears both, so nothing carries over to the next experiment.
+- **Prompt:** one Prompt, typed before Start and editable during the drawing in both conditions. Every edit is saved, and the box is empty again after Finish.
+- **Finish:** press once to save the final frame and Prompt. If the camera or saving fails, the drawing stays open so you can retry.
+- **Alert:** the panel says whether the suggestion model is starting or ready. When saving fails, the webcam stops sending frames during a drawing, or the model fails, the panel gets a colored edge, the cause shows in red, and the terminal prints one line, then another when it works again. A cleared problem stays as a gray line until the next Start. The participant sees no alarm.
 - **One tab:** use Start and Finish in the participant's tab, since each tab keeps its own prompt. Other tabs follow the drawing's state within a few seconds.
-- **Records:** each drawing records its condition, frozen Initial prompt, latest saved Guidance prompt, and the combined input for each stroke suggestion. The final guidance is also kept in the existing final prompt field. Older prompt-suggestion records remain readable.
+- **Records:** each drawing records its condition, every Prompt version, and each circle, revealed piece, hidden piece, and follow decision, with the final Prompt in the final prompt field. Older drawings with stroke and prompt suggestions remain readable.
 
 ### Export the study drawings
 
@@ -202,7 +203,7 @@ sketchloop start --config sketchloop.toml      # reads your settings
 sketchloop start --config study.toml             # reads study.toml instead
 ```
 
-`--config PATH` works with `dev run`, `start`, `dev rerun`, `dev benchmark`, and `study`. No file is discovered automatically. Without `--config`, the built-in defaults use the fake backend and the fake stroke suggester, which need no model.
+`--config PATH` works with `dev run`, `start`, `dev rerun`, `dev benchmark`, and `study`. No file is discovered automatically. Without `--config`, the built-in defaults use the fake backend and the fake candidate generator, which need no model.
 
 - **Scope:** the file chooses the backend, mode, and precision, the image source for `dev run`, the preprocessor, the evaluator, the store and its runs folder, and the default candidates and seed for `dev run` and `start`.
 - **Paths:** a relative `runs_dir` or `[models] dir` is relative to the file's folder. Run `scripts/download_models.py` with the same file, so it downloads where the backend looks.
@@ -210,7 +211,7 @@ sketchloop start --config study.toml             # reads study.toml instead
 - **Rerun:** `rerun` takes only the store and models folder from the file, and everything else from the recorded round. It scores with the evaluator the round recorded, and uses the file's evaluator only when the recorded one cannot be recreated, saying so.
 - **Legacy prompt settings:** `[prompt_suggester]` remains readable for older configurations and library callers. The page has no prompt suggestion feature and does not construct or warm up Florence-2.
 - **Study export:** `[storage] export_dir` is where the study export creates its folders, `data/study-exports` by default and relative to the file.
-- **Guided sketching:** `[stroke_suggester]` names the next-stroke suggester, `fake`, the default, which draws test shapes, or `controlnet`, which redraws the paper canvas as a line drawing with the downloaded SD 1.5, scribble ControlNet, and LCM-LoRA weights and keeps up to four new parts, and `[drawing]` sets the paper canvas size, 512x360 by default, and the seconds between saved captures, 2 by default. A canvas side must be a multiple of 8 from 256 to 1024.
+- **Guided sketching:** `[candidates]` names the hidden-candidate generator, `fake`, the default, which draws test shapes, `sd-image`, which makes full SD 1.5 images through the `[generator]` backend as the study does, or `controlnet`, which draws SD 1.5 line drawings, and sets the candidate pool, and `[drawing]` sets the paper canvas size, 512x360 by default, and the seconds between saved captures, 2 by default. A canvas side must be a multiple of 8 from 256 to 1024.
 - **Evaluator:** `none`, the default, gives no scores. `clip-b32` (CLIP ViT-B/32, about 0.6 GB) and `clip-l14` (CLIP ViT-L/14, about 1.7 GB) score each candidate by the cosine similarity between its image and the prompt, from -1 to 1. They load from the models folder before the first round's scoring, which adds a few seconds to that round's model load time. The score says how well the image matches the words, not how good the design is, and each round records the CLIP model and revision that produced it.
 
 ## Using it as a library

@@ -4,11 +4,12 @@ This guide explains how to run the user study. Five participants each draw four 
 
 ## Before the study
 
-1. Download the models once with `python scripts/download_models.py`.
-2. Mount the webcam above the desk, facing down at an A4 sheet in landscape.
+1. Download the models once with `python scripts/download_models.py --config study.toml`.
+2. Mount the webcam above the desk, facing down at an A4 sheet in landscape. Tape the sheet down rather than using a clipboard, and keep pens, clips, and other objects off the sheet, because the system aligns suggestions to every dark mark it sees on the paper.
 3. Give each participant a code such as `p1`. Never type real names into the system.
 4. Alternate between participants which condition comes first.
-5. Run a pilot with one AI drawing and one no-AI drawing.
+5. Connect an external mouse. Participants circle areas on the screen with it, which is hard on a trackpad.
+6. Run a pilot with one AI drawing and one no-AI drawing.
 
 ## Start the page
 
@@ -16,17 +17,25 @@ This guide explains how to run the user study. Five participants each draw four 
 sketchloop start --config study.toml
 ```
 
-Wait until the terminal says next-stroke suggestions are ready, about 30 s. Fix any yellow warning before you start.
+Wait until the terminal prints the page address, which can take a little while. Open it if the browser did not. Fix any yellow warning before you start. The Experimenter panel says when the suggestion model is ready, and an AI drawing should start only after that.
 
 ## Each drawing
 
 1. Give the participant a fresh sheet and tell them the task.
 2. Open the Experimenter panel and check that the camera shows the whole sheet.
-3. Enter a name such as `p1_car_ai`, choose With AI or Without AI, enter an optional Initial prompt, and press Start.
-4. Initial prompt stays visible and locked. The participant draws and can edit Guidance prompt. In the AI condition they can ask for suggestions using both prompts.
-5. When they are done, press Finish once to save the final frame and guidance. A failed capture or save leaves the drawing open for retry.
+3. Enter a name such as `p1_car_ai` and choose With AI or Without AI. Ask the participant what they will draw, type their answer in their own words as the Initial prompt, such as "a car, side view", and press Start. The Initial prompt is required, so Start refuses an empty one. It turns gray and read-only while the drawing is open. Both prompt boxes are empty after every Finish, so nothing carries over to the next participant.
+4. The participant draws. In an AI drawing they may type an optional Guidance prompt that names a part to add, such as "two round wheels", which steers the suggestions made after a short pause in typing. A drawing without AI has no Guidance box. Before their first AI drawing, read them the script below.
+5. When they are done, press Finish once to save the final frame and the Guidance prompt. A failed capture or save leaves the drawing open for retry.
 
-Use one browser tab only. Reloading the page is safe. If an amber "check needed" alert appears, fix the camera before continuing.
+Use one browser tab only, and close tabs left from earlier sessions, since every start of the server opens a new one and extra tabs slow the sketch and the lasso. The Experimenter panel warns when more than one tab is open. Reloading the page is safe. If a red alert appears in the Experimenter panel, fix its cause before continuing. Once it clears, a gray line names it until the next Start.
+
+## Lasso script for AI drawings
+
+Read this to the participant before their first AI drawing, and show it once with the mouse on a blank sheet:
+
+> While you draw, you can ask for a suggestion. With the mouse, circle an area on the screen, never on the paper. The circle stays dashed on the screen while a suggestion is prepared, which can take about half a minute, so keep drawing meanwhile. Suggested lines then appear inside the circle. You can copy them onto your paper, change them, or ignore them. Click a suggestion on the screen to see a different one for the same area, or right-click it to hide it.
+>
+> If you want help with a particular part, type it in the Guidance box, such as "two round wheels". Name the part you want added rather than a style. Suggestions follow it about half a minute later, and you can change it or leave it empty at any time.
 
 ## After the study
 
@@ -36,4 +45,4 @@ Use one browser tab only. Reloading the page is safe. If an amber "check needed"
 
 ## Sketch orientation
 
-Before starting a drawing, choose Landscape or Portrait beside the camera controls. This swaps the configured canvas side lengths, such as 512×360 and 360×512, and does not turn the camera. Clockwise rotation remains a separate control. Orientation is locked until the drawing finishes, and each drawing retains its recorded dimensions. The first suggestion after changing orientation can take longer because the model was warmed up at the startup size.
+Before starting a drawing, choose Landscape or Portrait beside the camera controls. This swaps the configured canvas side lengths, such as 512×360 and 360×512, and does not turn the camera. Clockwise rotation remains a separate control. Orientation is locked until the drawing finishes, and each drawing retains its recorded dimensions.
