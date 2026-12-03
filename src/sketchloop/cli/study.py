@@ -18,9 +18,9 @@ from sketchloop.cli.show import CONDITION_WORDS, format_duration
 from sketchloop.domain import Unavailable
 from sketchloop.experiments import (DRAWINGS_FOLDER, KEY_FILE, DrawingEnd, DrawingRecord, ExportError, ExportStatus,
                                     FoundStudyDrawings, PromptOrigin, PromptOriginKind, PromptSuggestionStatus, SavedSession,
-                                    StudyExport, SuggestionStatus, decide_suggestion, export_study_drawings, find_study_drawings,
-                                    plan_export_entry)
-from sketchloop.follow import PROVISIONAL_RULE, FollowResult
+                                    StudyExport, SuggestionStatus, WindowEnd, decide_reveal, decide_suggestion,
+                                    export_study_drawings, find_study_drawings, plan_export_entry)
+from sketchloop.follow import PROVISIONAL_RULE, FollowResult, FollowRule
 
 
 HANDOVER_NOTE: Final = "Hand over only the drawings folder. key.csv and export.json link codes to experiments and stay on this machine."  # noqa: E501
@@ -29,9 +29,10 @@ OUTSIDE_GIT_NOTE: Final = "The export folder is outside a Git working tree, so w
 COMPUTED_MARK: Final = "*"
 COMPUTED_NOTE: Final = "* includes a result computed by summary from an open window, not recorded."
 RESULTS_COLUMN: Final = "Followed/\nnot/\nundetermined"
+REVEAL_RESULTS_COLUMN: Final = "Reveals\nfollowed/\nnot/\nundetermined"
 SUMMARY_COLUMNS: Final = ("Experiment", "Drawing", "Condition", "State", "Length", "Captures", "Strokes\nshown/\nfailed",
-                          RESULTS_COLUMN, "Prompt\nsuggestions", "Prompts\ntyped/\nsuggested/\nedited", "Final\nprompt",
-                          "Final\ndrawing")
+                          RESULTS_COLUMN, "Lassos/\nreveals/\ndismissed", REVEAL_RESULTS_COLUMN, "Prompt\nsuggestions",
+                          "Prompts\ntyped/\nsuggested/\nedited", "Final\nprompt", "Final\ndrawing")
 STATE_WORDS: Final[dict[DrawingEnd | None, str]] = {
     None: "not finished",
     DrawingEnd.FINISHED: "finished",
@@ -154,6 +155,13 @@ def export_study(args: argparse.Namespace, console: Console) -> None:
     print_export(export_study_drawings(settings.storage.runs_dir, output, match=args.match), console)
 
 
+def find_rule(record: DrawingRecord) -> FollowRule | None:
+    """
+    Return the drawing's recorded follow rule, the provisional rule for an older scored drawing, or None.
+    """
+    return record.rule if record.rule is not None else PROVISIONAL_RULE if record.follow_detector else None
+
+
 def count_results(record: DrawingRecord) -> tuple[Counter[FollowResult], bool]:
     """
     Count recorded or computed suggestion decisions for a drawing.
@@ -165,8 +173,7 @@ def count_results(record: DrawingRecord) -> tuple[Counter[FollowResult], bool]:
         tuple[Counter[FollowResult], bool]: Counts by follow result and whether any decision was computed.
     """
     # Count recorded decisions, and decide an open window from its scores as show does, saying it was computed.
-    rule = record.rule if record.rule is not None else PROVISIONAL_RULE if record.follow_detector else None
-    results, computed = Counter(), False
+    rule, results, computed = find_rule(record), Counter(), False
     for suggestion in record.suggestions:
         if suggestion.status != SuggestionStatus.SHOWN:
             continue
@@ -180,6 +187,14 @@ def count_results(record: DrawingRecord) -> tuple[Counter[FollowResult], bool]:
     return results, computed
 
 
+def format_results(results: Counter[FollowResult], computed: bool) -> str:
+    """
+    Join the counts of each follow result with slashes, marked when any decision was computed.
+    """
+    counts = "/".join(str(results[result]) for result in FollowResult)
+    return f"{counts}{COMPUTED_MARK}" if computed else counts
+
+
 def describe_results(record: DrawingRecord) -> str:
     """
     Format follow-result counts and mark computed decisions.
@@ -190,9 +205,34 @@ def describe_results(record: DrawingRecord) -> str:
     Returns:
         str: Follow-result counts with a marker when computed.
     """
-    results, computed = count_results(record)
-    counts = "/".join(str(results[result]) for result in FollowResult)
-    return f"{counts}{COMPUTED_MARK}" if computed else counts
+    return format_results(*count_results(record))
+
+
+def describe_reveals(record: DrawingRecord) -> tuple[str, str]:
+    """
+    Count a drawing's lassos, reveals, and dismissals, and its reveals' follow results, as show decides them.
+
+    Args:
+        record (DrawingRecord): Drawing to summarize.
+
+    Returns:
+        tuple[str, str]: Lasso, reveal, and dismissal counts, and the follow-result counts, or "not recorded" for both.
+    """
+    # A drawing saved before hidden candidates has no lassos or reveals.
+    if record.reveals is None:
+        return "not recorded", "not recorded"
+
+    # Count lassos, reveals, and dismissals, and decide an open window from its scores as show does.
+    dismissed = sum(reveal.window is not None and reveal.window.end == WindowEnd.DISMISSED for reveal in record.reveals)
+    rule, results, computed = find_rule(record), Counter(), False
+    for reveal in record.reveals:
+        decision = reveal.decision
+        if decision is None and rule is not None:
+            decision, computed = decide_reveal(record, reveal, rule), True
+        if decision is not None:
+            results[decision.result] += 1
+
+    return f"{len(record.lassos)}/{len(record.reveals)}/{dismissed}", format_results(results, computed)
 
 
 def describe_prompt_suggestions(record: DrawingRecord) -> str:
@@ -267,8 +307,9 @@ def build_summary_row(saved: SavedSession, record: DrawingRecord, has_final_draw
     statuses = Counter(suggestion.status for suggestion in record.suggestions)
     strokes = f"{statuses[SuggestionStatus.SHOWN]}/{statuses[SuggestionStatus.FAILED]}"
     return [saved.session.name, str(record.number), CONDITION_WORDS[record.study.condition], STATE_WORDS[record.end], length,
-            str(len(record.captures)), strokes, describe_results(record), describe_prompt_suggestions(record),
-            describe_prompt_origins(record), describe_final_prompt_origin(record), "yes" if has_final_drawing else "no"]
+            str(len(record.captures)), strokes, describe_results(record), *describe_reveals(record),
+            describe_prompt_suggestions(record), describe_prompt_origins(record), describe_final_prompt_origin(record),
+            "yes" if has_final_drawing else "no"]
 
 
 def print_summary(found: FoundStudyDrawings, console: Console) -> None:
@@ -297,7 +338,8 @@ def print_summary(found: FoundStudyDrawings, console: Console) -> None:
     console.print(table)
 
     # Explain computed results, then say why each final drawing is missing.
-    if any(row[SUMMARY_COLUMNS.index(RESULTS_COLUMN)].endswith(COMPUTED_MARK) for row in rows):
+    results_columns = [SUMMARY_COLUMNS.index(column) for column in (RESULTS_COLUMN, REVEAL_RESULTS_COLUMN)]
+    if any(row[column].endswith(COMPUTED_MARK) for row in rows for column in results_columns):
         console.print(COMPUTED_NOTE)
     for line in missing:
         console.print(line, style="yellow", markup=False, soft_wrap=True)

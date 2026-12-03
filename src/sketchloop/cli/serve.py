@@ -3,37 +3,29 @@ The ui subcommand, which creates the backend once and serves the browser page on
 """
 
 import argparse
+import faulthandler
 import os
-import threading
-import time
+import shutil
+import signal
+import tempfile
+
+from dataclasses import replace
+from pathlib import Path
 
 from rich.console import Console
 
 from sketchloop.app import AppController
 from sketchloop.cli.common import make_configured_generator
-from sketchloop.components import make_evaluator, make_preprocessor, make_store, make_stroke_suggester
+from sketchloop.components import (make_candidate_generator, make_evaluator, make_pool_policy, make_preprocessor,
+                                   make_reveal_params, make_store)
 from sketchloop.domain import SketchLoopError
-from sketchloop.settings import Settings
-from sketchloop.stroke_suggestion import StrokeSuggester
-
-
-def warm_up_stroke_suggester(suggester: StrokeSuggester, width: int, height: int, console: Console) -> None:
-    """
-    Load and warm up the next-stroke suggester at the canvas size in the background, printing how long it took or why it failed.
-    """
-    started = time.perf_counter()
-    try:
-        suggester.load(width, height)
-    except SketchLoopError as error:
-        console.print(f"Next-stroke suggestions are unavailable: {error}", style="yellow", markup=False, soft_wrap=True)
-        return
-
-    console.print(f"Next-stroke suggestions are ready after {time.perf_counter() - started:.1f} s.", markup=False)
+from sketchloop.experiments import StudyCondition
+from sketchloop.settings import Settings, UiSettings
 
 
 def make_controller(settings: Settings, console: Console) -> AppController:
     """
-    Create the backend, suggester, and controller once, and refuse a default candidate count the backend cannot produce.
+    Create the backend, candidate generator, and controller once, refusing a candidate count the backend cannot produce.
 
     Args:
         settings (Settings): Effective settings.
@@ -45,16 +37,14 @@ def make_controller(settings: Settings, console: Console) -> AppController:
     store = make_store(settings.storage)
     generator, setup_seconds = make_configured_generator(settings, console)
 
-    # Warm up the configured next-stroke suggester at the canvas size, so the first press does not wait for the model.
     drawing = settings.drawing
-    stroke_suggester = make_stroke_suggester(settings)
-    warm_up_arguments = (stroke_suggester, drawing.canvas_width, drawing.canvas_height, console)
-    threading.Thread(target=warm_up_stroke_suggester, args=warm_up_arguments, daemon=True).start()
     controller = AppController(generator, store, make_evaluator(settings),
-                               preprocessor=make_preprocessor(settings.preprocessing),
-                               generator_setup_seconds=setup_seconds, stroke_suggester=stroke_suggester,
+                               preprocessor=make_preprocessor(settings.preprocessing), generator_setup_seconds=setup_seconds,
                                canvas_size=(drawing.canvas_width, drawing.canvas_height),
-                               save_interval_seconds=drawing.save_interval_seconds)
+                               save_interval_seconds=drawing.save_interval_seconds,
+                               candidate_generator=make_candidate_generator(settings),
+                               pool_policy=make_pool_policy(settings.candidates),
+                               reveal_params=make_reveal_params(settings.candidates))
     limit, candidates = controller.max_candidates, settings.ui.candidates
     if candidates > limit:
         raise SketchLoopError(f"{candidates} candidates exceed the limit of {limit}. Lower --candidates or ui.candidates.")
@@ -69,6 +59,27 @@ def announce_study_mode(controller: AppController, console: Console) -> None:
     console.print("Serving the study page: participants see the sketch, the prompt, and AI help only in the AI condition.")
     for warning in controller.list_stand_in_warnings(include_prompt_suggester=False):
         console.print(warning, style="yellow", markup=False, soft_wrap=True)
+
+
+def open_configured_drawing(controller: AppController, page_settings: UiSettings, console: Console) -> None:
+    """
+    Open a study drawing at launch when the experiment name, condition, and Initial prompt are all set, and do nothing
+    otherwise, since a partial set only fills the page's fields.
+
+    Args:
+        controller (AppController): Controller that opens the drawing.
+        page_settings (UiSettings): Page settings with the experiment name, condition, and Initial prompt.
+        console (Console): Console used for output.
+
+    Returns:
+        None: No return value.
+    """
+    experiment, condition, initial_prompt = page_settings.experiment, page_settings.condition, page_settings.initial_prompt
+    if experiment is None or condition is None or initial_prompt is None:
+        return
+
+    controller.start_drawing(experiment, StudyCondition(condition), initial_prompt=initial_prompt)
+    console.print(f"Drawing {experiment!r} is open with condition {condition} and the Initial prompt {initial_prompt!r}.")
 
 
 def launch_ui(args: argparse.Namespace, console: Console) -> None:
@@ -86,9 +97,36 @@ def launch_ui(args: argparse.Namespace, console: Console) -> None:
     # Import Gradio only for this command, so the other commands start without loading it.
     from sketchloop.ui import launch_app
 
+    # Print every thread's stack on SIGUSR1, so a page stuck on a blocked handler can be diagnosed without stopping it.
+    # A captured stderr without a file descriptor, as under tests, cannot take the dump, so it is skipped there.
+    try:
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+    # With temporary runs, keep every record in a folder deleted at exit, so trying the page never adds to the runs folder.
     settings = args.settings
+    temporary_dir = Path(tempfile.mkdtemp(prefix="sketchloop-runs-")) if settings.debug.temporary_runs else None
+    if temporary_dir is not None:
+        settings = replace(settings, storage=replace(settings.storage, runs_dir=temporary_dir))
+        console.print("Runs are saved in a temporary folder that is deleted when the server stops.")
+
+    # Start the candidate generator in the background, so its model loads while the page opens.
     controller = make_controller(settings, console)
+    controller.start_candidate_generator()
 
     # Tell the experimenter which stand-ins are in use before the page opens.
     announce_study_mode(controller, console)
-    launch_app(controller, capture_interval_seconds=settings.ui.capture_interval_seconds)
+
+    # Start in the orientation asked for, before any drawing opens.
+    controller.set_canvas_orientation(settings.ui.orientation)
+
+    # Open the configured drawing, which the page shows as started, then serve until the person stops the server, and
+    # stop any runner and the candidate generator's worker even when the drawing cannot open.
+    try:
+        open_configured_drawing(controller, settings.ui, console)
+        launch_app(controller, page_settings=settings.ui, show_hidden_images=settings.debug.show_hidden_images)
+    finally:
+        controller.close()
+        if temporary_dir is not None:
+            shutil.rmtree(temporary_dir, ignore_errors=True)

@@ -12,15 +12,11 @@ from pathlib import Path
 from typing import Final
 
 from sketchloop.backends.diffusers import GenerationMode, TorchPrecision
-from sketchloop.components import (
-    FAKE_BACKEND,
-    GENERATORS,
-    NO_RUN_SKETCH_MESSAGE,
-    STROKE_SUGGESTERS,
-    check_component_names,
-)
+from sketchloop.components import FAKE_BACKEND, GENERATORS, NO_RUN_SKETCH_MESSAGE, check_component_names
 from sketchloop.domain import Rotation
-from sketchloop.settings import Settings, SettingsError, find_settings_file, load_settings, override_settings
+from sketchloop.experiments import EXPERIMENT_NAME_RULE, StudyCondition, is_experiment_name
+from sketchloop.settings import (ORIENTATIONS, PAGE_SOURCES, Settings, SettingsError, check_candidate_settings,
+                                 find_settings_file, load_settings, override_settings)
 
 
 CONFIG_HELP: Final = "settings file to read explicitly. Omitted means built-in defaults"
@@ -67,7 +63,15 @@ FLAG_SETTINGS: Final[dict[str, dict[str, str]]] = {
         "backend": "generator.backend",
         "mode": "generator.diffusers.mode",
         "precision": "generator.diffusers.precision",
-        "stroke_suggester": "stroke_suggester.name",
+        "source": "ui.source",
+        "autostart_record": "ui.autostart_record",
+        "orientation": "ui.orientation",
+        "rotation": "ui.rotation",
+        "experiment": "ui.experiment",
+        "condition": "ui.condition",
+        "initial_prompt": "ui.initial_prompt",
+        "show_hidden_images": "debug.show_hidden_images",
+        "temporary_runs": "debug.temporary_runs",
     },
     Command.RERUN: {"runs_dir": "storage.runs_dir"},
     Command.STUDY: {"runs_dir": "storage.runs_dir"},
@@ -125,6 +129,26 @@ def parse_positive_seconds(text: str) -> float:
     return seconds
 
 
+def parse_experiment_name(text: str) -> str:
+    """
+    Read an experiment name that follows the naming rules, so a bad name fails before any model loads.
+    """
+    if not is_experiment_name(text):
+        raise argparse.ArgumentTypeError(EXPERIMENT_NAME_RULE)
+
+    return text
+
+
+def parse_prompt(text: str) -> str:
+    """
+    Read a prompt that is not blank, since a blank Initial prompt cannot start a drawing.
+    """
+    if not text.strip():
+        raise argparse.ArgumentTypeError("must not be blank")
+
+    return text
+
+
 def check_run_flags(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """
     Reject run or benchmark flags that contradict each other, before any settings file is read.
@@ -172,6 +196,9 @@ def check_settings(args: argparse.Namespace, settings: Settings, label: str) -> 
         settings (Settings): Settings after the flags were applied.
         label (str): Settings file name used in messages.
     """
+    # Candidate settings must agree with each other and with the frame interval, which a flag can change.
+    check_candidate_settings(settings, label)
+
     # Only the real backends have modes and precisions, while values in the file's [generator.diffusers] are simply unused.
     for option in ("mode", "precision"):
         if option in args and settings.generator.backend == FAKE_BACKEND:
@@ -239,8 +266,16 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ui_parser.add_argument("--backend", choices=list(GENERATORS), default=unset, help="generation backend to use. Defaults to fake")  # noqa: E501
     ui_parser.add_argument("--mode", type=GenerationMode, choices=list(GenerationMode), default=unset, help="mode of a real backend. Defaults to fast on CPU and quality on a GPU")  # noqa: E501
     ui_parser.add_argument("--precision", type=TorchPrecision, choices=list(TorchPrecision), default=unset, help="precision of a real backend. Defaults to float16 on a GPU and float32 on CPU")  # noqa: E501
-    ui_parser.add_argument("--stroke-suggester", choices=list(STROKE_SUGGESTERS), default=unset, help="next-stroke suggester behind Suggest next strokes. Defaults to fake")  # noqa: E501
     ui_parser.add_argument("--config", type=Path, help=CONFIG_HELP)
+    ui_parser.add_argument("--source", choices=list(PAGE_SOURCES), default=unset, help="sketch source the page starts with. Defaults to webcam")  # noqa: E501
+    ui_parser.add_argument("--autostart-record", action=argparse.BooleanOptionalAction, default=unset, help="start the webcam stream by itself when the webcam source is shown. Defaults to on")  # noqa: E501
+    ui_parser.add_argument("--orientation", choices=list(ORIENTATIONS), default=unset, help="sketch orientation the page starts with. Defaults to Landscape")  # noqa: E501
+    ui_parser.add_argument("--rotation", type=int, choices=list(Rotation), default=unset, help="degrees the page starts turning the sketch clockwise. Defaults to 180 for the webcam and 0 for a file")  # noqa: E501
+    ui_parser.add_argument("--experiment", type=parse_experiment_name, default=unset, help="experiment name the page starts with. With --condition and --initial-prompt, the drawing opens at launch")  # noqa: E501
+    ui_parser.add_argument("--condition", choices=list(StudyCondition), default=unset, help="study condition the page starts with. Defaults to no choice")  # noqa: E501
+    ui_parser.add_argument("--initial-prompt", type=parse_prompt, default=unset, help="Initial prompt the page starts with. Defaults to empty")  # noqa: E501
+    ui_parser.add_argument("--show-hidden-images", action=argparse.BooleanOptionalAction, default=unset, help="show the open drawing's hidden candidate images below the experimenter controls. Defaults to off")  # noqa: E501
+    ui_parser.add_argument("--temporary-runs", action=argparse.BooleanOptionalAction, default=unset, help="save runs in a temporary folder that is deleted when the server stops. Defaults to off")  # noqa: E501
 
     # Export the study's final drawings under random codes, or summarize its drawings.
     study_parser = commands.add_parser(Command.STUDY, help="export or summarize the study drawings", description="Export the final study drawings for blinded rating, or summarize them.")  # noqa: E501

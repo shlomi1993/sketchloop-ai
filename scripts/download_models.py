@@ -14,7 +14,15 @@ from sketchloop.suggestion import FLORENCE_MODEL
 
 
 BYTES_PER_GIGABYTE = 1e9
-DOWNLOAD_SOURCES = (*MODEL_SOURCES, T2I_ADAPTER_MODEL, FLORENCE_MODEL)
+
+# Hub repositories by model name.
+HUB_MODELS = {
+    "sd15": MODEL_SOURCES,
+    "t2i-adapter": (T2I_ADAPTER_MODEL,),
+    "florence": (FLORENCE_MODEL,),
+    **{name: (model,) for name, model in EVALUATOR_MODELS.items()},
+}
+MODEL_NAMES = tuple(HUB_MODELS)
 
 # Converted names that differ from the pickled file's, since transformers loads model.safetensors.
 CONVERTED_NAMES = {"pytorch_model.bin": "model.safetensors"}
@@ -71,15 +79,37 @@ def find_settings(config: Path | None) -> Settings:
     return settings
 
 
-def list_download_sources(settings: Settings, evaluator_names: list[str]) -> tuple[ModelSource, ...]:
-    # Add the evaluator the settings name and the requested ones, once each, since evaluator weights are large.
-    wanted = dict.fromkeys(name for name in (settings.evaluator.name, *evaluator_names) if name in EVALUATOR_MODELS)
-    return (*DOWNLOAD_SOURCES, *(EVALUATOR_MODELS[name] for name in wanted))
+def list_required_models(settings: Settings) -> list[str]:
+    """
+    Name the models the settings' image backend, evaluator, and candidate generator need, none for stand-ins.
+
+    Args:
+        settings (Settings): Settings that choose the components.
+
+    Returns:
+        list[str]: Model names, such as sd15 or t2i-adapter, in download order.
+    """
+    # The image backend, evaluator, and candidate generator the settings choose need weights, and stand-ins need none.
+    names = []
+    if settings.generator.backend in ("diffusers", "t2i-adapter") or settings.candidates.generator == "controlnet":
+        names.append("sd15")
+    if settings.generator.backend == "t2i-adapter":
+        names.append("t2i-adapter")
+    if settings.evaluator.name in EVALUATOR_MODELS:
+        names.append(settings.evaluator.name)
+    return names
+
+
+def list_download_sources(model_names: list[str]) -> tuple[ModelSource, ...]:
+    """
+    List the hub repositories of the named models, in order.
+    """
+    return tuple(source for name in model_names for source in HUB_MODELS.get(name, ()))
 
 
 def main(argv: list[str] | None = None) -> int:
     """
-    Download the generation and prompt suggestion models, and the requested evaluators', at their pinned revisions.
+    Download the models the settings need, or those named with --models, at their pinned revisions.
 
     Args:
         argv (list[str] | None, optional): Command-line arguments. Defaults to the process arguments.
@@ -87,9 +117,9 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         int: Process exit code, 0 when every model is present.
     """
-    parser = argparse.ArgumentParser(description="Download the generation, prompt suggestion, and chosen evaluator models into the models.dir folder, skipping files already present.")  # noqa: E501
+    parser = argparse.ArgumentParser(description="Download model weights into the models.dir folder, skipping files already present.")  # noqa: E501
     parser.add_argument("--config", type=Path, help="settings file to read explicitly. Omitted means built-in defaults")  # noqa: E501
-    parser.add_argument("--evaluator", action="append", default=[], choices=list(EVALUATOR_MODELS), help="also download this evaluator's model, and repeat the option for more. The evaluator the settings file names is always downloaded")  # noqa: E501
+    parser.add_argument("--models", nargs="+", choices=MODEL_NAMES, metavar="NAME", help=f"models to download, from {', '.join(MODEL_NAMES)}. Defaults to the models the settings need: sd15 for the diffusers backend, sd15 and t2i-adapter for t2i-adapter, the CLIP evaluator named, and sd15 for the controlnet candidate generator")  # noqa: E501
     args = parser.parse_args(argv)
 
     # Import the download library only after parsing, so --help works before installation.
@@ -107,11 +137,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     models_dir = settings.models.dir
+    model_names = list(dict.fromkeys(args.models)) if args.models else list_required_models(settings)
+    if not model_names:
+        print("These settings need no model weights. Name models with --models to download some anyway.")
+        return 0
+
+    print(f"Models: {', '.join(model_names)}", flush=True)
 
     # Download each repository, where files whose recorded metadata already matches are skipped.
     total_bytes = 0
     downloaded_bytes = 0
-    for source in list_download_sources(settings, args.evaluator):
+    for source in list_download_sources(model_names):
         folder = models_dir / source.folder
         print(f"Downloading {source.repo_id} to {folder.as_posix()}.", flush=True)
         before_bytes = folder_bytes(folder) if folder.is_dir() else 0

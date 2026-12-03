@@ -1,5 +1,5 @@
 """
-Tests of the model download script's source lists, evaluator option, and one-time conversion of pickled weights to safetensors.
+Tests of the model download script's default and named models, and one-time conversion of pickled weights to safetensors.
 """
 
 import huggingface_hub
@@ -9,10 +9,11 @@ import torch
 from pathlib import Path
 from safetensors.torch import load_file
 
-from download_models import DOWNLOAD_SOURCES, convert_pickled_weights
+from download_models import convert_pickled_weights
 from download_models import main as download_main
-from sketchloop.backends.t2i_adapter import T2I_ADAPTER_MODEL
+from sketchloop.backends.diffusers import MODEL_SOURCES
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL
+from sketchloop.suggestion import FLORENCE_MODEL
 
 
 def test_convert_pickled_weights(tmp_path: Path) -> None:
@@ -44,12 +45,10 @@ def test_convert_pickled_weights(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("isolated_cwd")
-def test_download_evaluators_on_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_download_defaults_to_required_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """
-    Evaluator weights are fetched only for the evaluator the settings name and those passed with --evaluator, once each.
+    By default only the models the settings need are fetched, and --models replaces that list with the named ones.
     """
-    settings_evaluator, expected = "clip-b32", [CLIP_B32_MODEL, CLIP_L14_MODEL]
-    flags = ["--evaluator", "clip-l14", "--evaluator", "clip-b32"]
     requested: list[tuple[str, str, Path]] = []
 
     def record_download(repo_id: str, *, revision: str, local_dir: Path, allow_patterns: tuple[str, ...]) -> None:
@@ -60,18 +59,27 @@ def test_download_evaluators_on_request(tmp_path: Path, monkeypatch: pytest.Monk
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", record_download)
     config = tmp_path / "sketchloop.toml"
-    settings_lines = ["[models]", 'dir = "models"', "[evaluator]", f'name = "{settings_evaluator}"']
+    settings_lines = ["[models]", 'dir = "models"', "[generator]", 'backend = "diffusers"', "[evaluator]", 'name = "clip-b32"']
     config.write_text("\n".join(settings_lines), encoding="utf-8")
-    exit_code = download_main(["--config", str(config), *flags])
 
-    # The generation, adapter, and suggestion models always download, followed by exactly the requested evaluators.
+    # The diffusers backend and the named evaluator need SD 1.5 and CLIP ViT-B/32, each at its pin under the models folder.
+    assert download_main(["--config", str(config)]) == 0, "The default download must succeed"
+    expected = [(model.repo_id, model.revision, tmp_path / "models" / model.folder) for model in (*MODEL_SOURCES, CLIP_B32_MODEL)]
+    assert requested == expected, f"Expected only the required models {expected}, got {requested}"
+
+    # Named models replace the default, so neither SD 1.5 nor the settings' evaluator is fetched.
+    requested.clear()
+    assert download_main(["--config", str(config), "--models", "clip-l14", "florence"]) == 0, "The named download must succeed"
     repo_ids = [repo_id for repo_id, revision, local_dir in requested]
-    expected_ids = [source.repo_id for source in (*DOWNLOAD_SOURCES, *expected)]
-    assert exit_code == 0, f"The download must succeed, got exit code {exit_code}"
-    assert repo_ids == expected_ids, f"Expected downloads {expected_ids}, got {repo_ids}"
-    assert T2I_ADAPTER_MODEL in DOWNLOAD_SOURCES, "The adapter weights must be downloaded"
+    assert repo_ids == [CLIP_L14_MODEL.repo_id, FLORENCE_MODEL.repo_id], f"Expected only the named models, got {repo_ids}"
 
-    # Each evaluator lands in its own folder under the configured models folder at its pinned revision.
-    evaluator_downloads = requested[len(DOWNLOAD_SOURCES):]
-    expected_downloads = [(model.repo_id, model.revision, tmp_path / "models" / model.folder) for model in expected]
-    assert evaluator_downloads == expected_downloads, f"Expected {expected_downloads}, got {evaluator_downloads}"
+    # Settings with only stand-ins need nothing, and the run says so instead of downloading.
+    requested.clear()
+    config.write_text("[models]\ndir = \"models\"", encoding="utf-8")
+    assert download_main(["--config", str(config)]) == 0 and not requested, f"Stand-ins need no weights, got {requested}"
+
+    # The ControlNet candidate generator needs SD 1.5 even with the fake image backend.
+    config.write_text("[models]\ndir = \"models\"\n[candidates]\ngenerator = \"controlnet\"", encoding="utf-8")
+    assert download_main(["--config", str(config)]) == 0, "The ControlNet candidate download must succeed"
+    repo_ids = [repo_id for repo_id, revision, local_dir in requested]
+    assert repo_ids == [model.repo_id for model in MODEL_SOURCES], f"Expected SD 1.5 for controlnet candidates, got {repo_ids}"

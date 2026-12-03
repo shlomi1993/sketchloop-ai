@@ -11,13 +11,19 @@ from pathlib import Path
 from typing import Final, TypeVar, get_args
 
 from sketchloop.domain import Rotation, SketchLoopError
-from sketchloop.stroke_suggestion import CANVAS_GRID_PIXELS
+from sketchloop.experiments import EXPERIMENT_NAME_RULE, StudyCondition, is_experiment_name
+from sketchloop.experiments.drawings import CANVAS_GRID_PIXELS
 
 
 Record = TypeVar("Record")  # A settings dataclass, replaced by a copy of the same type
 
 # Smallest accepted value of each integer key that has one.
 MINIMUMS: Final[dict[str, int]] = {
+    "candidates.batch_size": 1,
+    "candidates.change_threshold_pixels": 1,
+    "candidates.lasso_wait_candidates": 1,
+    "candidates.min_reveal_pixels": 1,
+    "candidates.pool_size": 1,
     "capture.camera_index": 0,
     "run.candidates": 1,
     "run.seed": 0,
@@ -31,6 +37,27 @@ CANVAS_SIDE_RANGE_PIXELS: Final = (256, 1024)
 
 # Captures are saved less often than webcam frames arrive, which is every 0.5 s by default.
 MIN_SAVE_INTERVAL_SECONDS: Final = 0.5
+
+# Number keys that must be finite and greater than 0, and the largest candidate pool.
+POSITIVE_KEYS: Final = (
+    "ui.capture_interval_seconds",
+    "candidates.settle_seconds",
+    "candidates.max_alignment_cost_pixels",
+)
+MAX_POOL_SIZE: Final = 20
+
+# Page source and orientation choices, as the settings file and the start flags write them.
+PAGE_SOURCES: Final = ("webcam", "file")
+ORIENTATIONS: Final = ("Landscape", "Portrait")
+
+# Accepted values of each key that takes one of a fixed set.
+CHOICES: Final[dict[str, tuple[object, ...]]] = {
+    "preprocessing.rotation": tuple(Rotation),
+    "ui.rotation": tuple(Rotation),
+    "ui.source": PAGE_SOURCES,
+    "ui.orientation": ORIENTATIONS,
+    "ui.condition": tuple(StudyCondition),
+}
 
 
 class SettingsError(SketchLoopError, ValueError):
@@ -119,23 +146,39 @@ class UiSettings:
     candidates: int = 1  # Default candidates per round on the page
     seed: int | None = None  # Default base seed, None for random
     capture_interval_seconds: float = 0.5  # Seconds between kept webcam frames
+    source: str = "webcam"  # Sketch source the page starts with, webcam or file
+    autostart_record: bool = True  # Start the webcam stream by itself when the webcam source is shown
+    orientation: str = "Landscape"  # Sketch orientation the page starts with, Landscape or Portrait
+    rotation: int | None = None  # Clockwise degrees the page starts with, None for 180 on the webcam and 0 for a file
+    experiment: str | None = None  # Experiment name the page starts with, None for an empty field
+    condition: str | None = None  # Study condition the page starts with, ai or no_ai, None for no choice
+    initial_prompt: str | None = None  # Initial prompt the page starts with, None for an empty field
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ControlNetSuggesterSettings:
+class DebugSettings:
     """
-    Options of the ControlNet next-stroke suggester.
+    Options for developing the system, off in a study.
     """
-    precision: str | None = None  # float16 or float32, None for float16 on a GPU and float32 on CPU
+    temporary_runs: bool = False  # Save runs in a temporary folder that is deleted when the server stops
+    show_hidden_images: bool = False  # Show the open drawing's hidden candidate images below the experimenter controls
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StrokeSuggesterSettings:
+class CandidateSettings:
     """
-    The next-stroke suggester and its options.
+    The hidden-candidate generator and the rules of its pool and reveals.
     """
-    name: str = "fake"  # Registry name of the next-stroke suggester
-    controlnet: ControlNetSuggesterSettings = ControlNetSuggesterSettings()  # Options of the ControlNet suggester
+    generator: str = "fake"  # Registry name of the hidden-candidate generator
+    pool_size: int = 10  # Most candidates kept, from 1 to 20
+    batch_size: int = 2  # Candidates queued by each batch trigger, from 1 to pool_size
+    change_threshold_pixels: int = 400  # New stroke pixels since the last batch's source that start a new batch
+    settle_seconds: float = 1.75  # Quiet time that counts as settled, at least ui.capture_interval_seconds
+    prompt_settle_seconds: float = 1.5  # Time after the last Guidance edit before it is used, at least 0
+    max_alignment_cost_pixels: float = 4.0  # Candidates that align worse than this are not revealed and are replaced first
+    lasso_wait_candidates: int = 2  # Candidates made for a waiting lasso before it gives up
+    min_reveal_pixels: int = 150  # Fewest new-line pixels inside a lasso that are shown, at least 1
+    require_attachment: bool = True  # Show only new lines that connect to the sketch, or any lines inside the lasso
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -169,9 +212,10 @@ class Settings:
     storage: StorageSettings = StorageSettings()  # Experiment store and its folder
     run: RunSettings = RunSettings()  # Defaults for image-generation rounds
     ui: UiSettings = UiSettings()  # Defaults for the browser interface
-    stroke_suggester: StrokeSuggesterSettings = StrokeSuggesterSettings()  # Next-stroke suggester and its options
     drawing: DrawingSettings = DrawingSettings()  # Paper canvas and capture interval of guided sketching
     prompt_suggester: PromptSuggesterSettings = PromptSuggesterSettings()  # Prompt suggester behind "Suggest a prompt"
+    candidates: CandidateSettings = CandidateSettings()  # Hidden-candidate generator and its pool
+    debug: DebugSettings = DebugSettings()  # Development options, off in a study
 
 
 def join_choices(choices: Sequence[object]) -> str:
@@ -239,11 +283,23 @@ def check_range(key: str, value: object, label: str) -> None:
     if key in MINIMUMS and value < MINIMUMS[key]:
         raise SettingsError(f"{label}: {key} must be at least {MINIMUMS[key]}, got {value}.")
 
-    if key == "preprocessing.rotation" and value not in tuple(Rotation):
-        raise SettingsError(f"{label}: {key} must be one of {join_choices(tuple(Rotation))}, got {value}.")
+    if key in CHOICES and value not in CHOICES[key]:
+        raise SettingsError(f"{label}: {key} must be one of {join_choices(CHOICES[key])}, got {format_toml_value(value)}.")
 
-    if key == "ui.capture_interval_seconds" and not (value > 0 and math.isfinite(value)):
+    if key == "ui.experiment" and not is_experiment_name(value):
+        raise SettingsError(f"{label}: {key} is not a valid name. {EXPERIMENT_NAME_RULE}")
+
+    if key == "ui.initial_prompt" and not value.strip():
+        raise SettingsError(f"{label}: {key} must not be blank. Leave it out for an empty field.")
+
+    if key in POSITIVE_KEYS and not (value > 0 and math.isfinite(value)):
         raise SettingsError(f"{label}: {key} must be greater than 0, got {value}.")
+
+    if key == "candidates.pool_size" and value > MAX_POOL_SIZE:
+        raise SettingsError(f"{label}: {key} must be at most {MAX_POOL_SIZE}, got {value}.")
+
+    if key == "candidates.prompt_settle_seconds" and not (value >= 0 and math.isfinite(value)):
+        raise SettingsError(f"{label}: {key} must be at least 0, got {value}.")
 
     smallest, largest = CANVAS_SIDE_RANGE_PIXELS
     grid = CANVAS_GRID_PIXELS
@@ -252,6 +308,26 @@ def check_range(key: str, value: object, label: str) -> None:
 
     if key == "drawing.save_interval_seconds" and not (value > MIN_SAVE_INTERVAL_SECONDS and math.isfinite(value)):
         raise SettingsError(f"{label}: {key} must be greater than {MIN_SAVE_INTERVAL_SECONDS}, got {value}.")
+
+
+def check_candidate_settings(settings: Settings, label: str) -> None:
+    """
+    Refuse a batch larger than the pool, or a settle time shorter than one frame interval.
+
+    Args:
+        settings (Settings): Settings to check.
+        label (str): Settings file name used in messages.
+
+    Returns:
+        None: No return value.
+    """
+    # A batch fits in the pool, and settling needs at least two kept frames, so it lasts at least one frame interval.
+    candidates, interval = settings.candidates, settings.ui.capture_interval_seconds
+    if candidates.batch_size > candidates.pool_size:
+        raise SettingsError(f"{label}: candidates.batch_size must be at most candidates.pool_size ({candidates.pool_size}), got {candidates.batch_size}.")  # noqa: E501
+
+    if candidates.settle_seconds < interval:
+        raise SettingsError(f"{label}: candidates.settle_seconds must be at least ui.capture_interval_seconds ({interval}), got {candidates.settle_seconds}.")  # noqa: E501
 
 
 def convert_value(key: str, value: object, value_type: type, folder: Path, label: str) -> object:

@@ -7,12 +7,19 @@ import re
 import shutil
 import subprocess
 
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from rich.console import Console
 
+from sketchloop.backends.fake import FakeGenerator
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_pool import PooledCandidate
+from sketchloop.capture import CapturedSketch
 from sketchloop.cli import main
 from sketchloop.cli.study import GIT_MISSING_NOTE, HANDOVER_NOTE, OUTSIDE_GIT_NOTE, check_ignored_by_git
-from sketchloop.experiments import KEY_FILE, ExportError
+from sketchloop.domain import SketchSource
+from sketchloop.experiments import KEY_FILE, DrawingStudy, ExportError, FolderStore, RevealRequest, StudyCondition
+from sketchloop.session import SketchSession
 
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
@@ -104,26 +111,42 @@ def test_git_check_refuses_a_folder_git_does_not_ignore(tmp_path: Path, monkeypa
     assert GIT_MISSING_NOTE in console.export_text(), "Expected the missing-Git note"
 
 
-def test_summary_prints_one_row_per_study_drawing(study_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
-                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+def reveal_open_candidate(runs_dir: Path, captured: CapturedSketch, pool: Sequence[PooledCandidate]) -> None:
+    """
+    Save an open hidden-candidate study drawing named p0_car whose one fake piece is revealed in a lasso and still open.
+    """
+    session = SketchSession(FakeGenerator(), FolderStore(runs_dir), name="p0_car")
+    drawing = session.start_drawing(FakeCandidateGenerator(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0,
+                                    initial_prompt="a car", study=DrawingStudy(condition=StudyCondition.AI))
+    capture, canvas = drawing.take_reveal_capture(captured, source=SketchSource.UPLOAD, rotation=0)
+    lasso = drawing.record_lasso(((170, 225), (330, 225), (330, 340), (170, 340)), capture.number)
+    drawing.reveal(lasso.number, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas, candidates=pool)
+
+
+def test_summary_prints_one_row_per_study_drawing(
+        study_runs: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+        sheet_capture: CapturedSketch, make_pool: Callable[[CapturedSketch, Sequence[int]], list[PooledCandidate]]) -> None:
     """
     summary prints one row per study drawing, marks computed results, names missing drawings, and says when none match.
     """
     monkeypatch.setenv("COLUMNS", "220")
+    reveal_open_candidate(study_runs, sheet_capture, make_pool(sheet_capture, (5,)))
     exit_code, output = run_study(["summary", "--runs-dir", str(study_runs)], capsys)
 
     # Each study drawing has one row, and p1's row has its condition, counts, prompt origins, and final drawing.
     assert exit_code == 0, f"Expected success, got {exit_code}: {output}"
     rows = re.findall(r"(p\d_car) 1 with", output)
-    assert rows == ["p1_car", "p2_car", "p3_car", "p4_car", "p6_car", "p7_car", "p8_car"], f"Unexpected rows {rows}"
-    first_row = r"p1_car 1 with AI finished \d+ s 2 1/0 0/0/1 1 0/1/0 edited yes"
+    assert rows == ["p0_car", "p1_car", "p2_car", "p3_car", "p4_car", "p6_car", "p7_car", "p8_car"], f"Unexpected rows {rows}"
+    first_row = r"p1_car 1 with AI finished \d+ s 3 1/0 1/0/0 not recorded not recorded 1 0/1/0 edited yes"
     assert re.search(first_row, output), f"Unexpected p1_car row in {output}"
-    second_row = r"p2_car 1 without AI finished \d+ s 1 0/0 0/0/0 0 0/0/0 typed yes"
+    second_row = r"p2_car 1 without AI finished \d+ s 1 0/0 0/0/0 0/0/0 0/0/0 0 0/0/0 typed yes"
     assert re.search(second_row, output), f"Unexpected p2_car row in {output}"
 
-    # The open drawing's window is decided by summary and marked, and missing final drawings and skipped sessions are named.
-    open_row = r"p3_car 1 with AI not finished - 1 1/0 \d/\d/\d\* 0 1/0/0 - no"
+    # Open stroke and reveal windows are decided by summary and marked, and missing final drawings and skipped sessions are named.
+    open_row = r"p3_car 1 with AI not finished - 2 1/0 1/0/0\* not recorded not recorded 1 0/1/0 - no"
     assert re.search(open_row, output), f"Unexpected p3_car row in {output}"
+    reveal_row = r"p0_car 1 with AI not finished - 1 0/0 0/0/0 1/1/0 0/0/1\* 0 0/0/0 - no"
+    assert re.search(reveal_row, output), f"Unexpected p0_car row in {output}"
     assert "* includes a result computed by summary from an open window, not recorded." in output, f"Missing note in {output}"
     assert "p4_car drawing 1 has no final drawing: finished without a final frame" in output, f"Missing reason in {output}"
     assert "Skipped p9_broken" in output and "Passed over 3 runs-folder entries" in output, f"Missing notes in {output}"

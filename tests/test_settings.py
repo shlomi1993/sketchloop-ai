@@ -2,12 +2,12 @@
 Tests of the settings file loader: values, relative folders, and refused mistakes.
 """
 
-import pytest
-import re
-
+from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
-from sketchloop.settings import SettingsError, load_settings
+from sketchloop.settings import (CandidateSettings, Settings, SettingsError, UiSettings, check_candidate_settings,
+                                 load_settings)
 
 
 def test_file_values_resolve_against_the_file(tmp_path: Path) -> None:
@@ -16,9 +16,9 @@ def test_file_values_resolve_against_the_file(tmp_path: Path) -> None:
     """
     config = tmp_path / "config" / "sketchloop.toml"
     config.parent.mkdir()
-    lines = ["[models]", 'dir = "weights"', "[stroke_suggester.controlnet]", 'precision = "float32"', "[drawing]",
-             "canvas_width = 1024", "canvas_height = 256", "save_interval_seconds = 3", "[storage]",
-             'export_dir = "exports"', "[prompt_suggester]", 'name = "florence"', ""]
+    lines = ["[models]", 'dir = "weights"', "[drawing]", "canvas_width = 1024", "canvas_height = 256",
+             "save_interval_seconds = 3", "[storage]", 'export_dir = "exports"', "[prompt_suggester]", 'name = "florence"',
+             "[candidates]", "pool_size = 8", "settle_seconds = 2", ""]
     config.write_text("\n".join(lines), encoding="utf-8")
     settings = load_settings(config)
 
@@ -30,22 +30,54 @@ def test_file_values_resolve_against_the_file(tmp_path: Path) -> None:
     drawing = (settings.drawing.canvas_width, settings.drawing.canvas_height, settings.drawing.save_interval_seconds)
     assert drawing == (1024, 256, 3.0), f"Expected the file's drawing values, got {drawing}"
     assert isinstance(settings.drawing.save_interval_seconds, float), "The interval must be held as a float"
-    chosen = (settings.stroke_suggester.controlnet.precision, settings.prompt_suggester.name)
-    assert chosen == ("float32", "florence"), f"Unexpected suggester values {chosen}"
+    assert settings.prompt_suggester.name == "florence", f"Unexpected prompt suggester {settings.prompt_suggester.name}"
+    candidates = settings.candidates
+    assert (candidates.generator, candidates.pool_size, candidates.settle_seconds) == ("fake", 8, 2.0), f"Got {candidates}"
 
 
-@pytest.mark.parametrize(("text", "message"), [
+# Settings file texts with one mistake each, a canvas off the latent grid, a too-short save interval, a task key, a removed
+# section or key, a value out of range, or a bad page value, and the message that refuses it.
+FILE_MISTAKES: Final = (
     ("[drawing]\ncanvas_width = 500\n", "drawing.canvas_width must be a multiple of 8 from 256 to 1024, got 500."),
     ("[drawing]\nsave_interval_seconds = 0.5\n", "drawing.save_interval_seconds must be greater than 0.5, got 0.5."),
-    ('[stroke_suggester]\ngoal = "a car"\n', "unknown key stroke_suggester.goal. Keys in [stroke_suggester]: name, controlnet."),
+    ('[candidates]\ngoal = "a car"\n', "unknown key candidates.goal. Keys in [candidates]: generator, pool_size,"),
+    ('[stroke_suggester]\nname = "controlnet"\n', "sketchloop.toml: unknown section [stroke_suggester]. Use generator, "),
     ('[generator.diffusers]\nmodels_dir = "models"\n',
      "unknown key generator.diffusers.models_dir. Keys in [generator.diffusers]: mode, precision."),
-], ids=["width-500", "interval-0.5", "goal-key", "removed-models-dir"])
-def test_settings_mistakes_refused(tmp_path: Path, text: str, message: str) -> None:
+    ("[candidates]\npool_size = 21\n", "candidates.pool_size must be at most 20, got 21."),
+    ("[candidates]\nlasso_wait_candidates = 0\n", "candidates.lasso_wait_candidates must be at least 1, got 0."),
+    ("[candidates]\nmax_alignment_cost_pixels = 0\n", "candidates.max_alignment_cost_pixels must be greater than 0, got 0."),
+    ("[candidates]\nprompt_settle_seconds = -1\n", "candidates.prompt_settle_seconds must be at least 0, got -1."),
+    ('[ui]\nsource = "camera"\n', 'ui.source must be one of webcam or file, got "camera".'),
+    ("[ui]\nrotation = 45\n", "ui.rotation must be one of 0, 90, 180, or 270, got 45."),
+    ('[ui]\ncondition = "no-ai"\n', 'ui.condition must be one of ai or no_ai, got "no-ai".'),
+    ('[ui]\nexperiment = "my car"\n', "ui.experiment is not a valid name. Experiment name must be 1 to 64 letters"),
+    ('[ui]\ninitial_prompt = " "\n', "ui.initial_prompt must not be blank. Leave it out for an empty field."),
+)
+
+
+def test_settings_mistakes_refused(tmp_path: Path, read_refusal: Callable[..., str]) -> None:
     """
-    A canvas off the latent grid, a too-short save interval, a task key, a text boolean, or a removed key is refused.
+    Each mistake in a settings file is refused with its one-line message, and so are candidate keys that contradict others.
     """
     config = tmp_path / "sketchloop.toml"
-    config.write_text(text, encoding="utf-8")
-    with pytest.raises(SettingsError, match=re.escape(message)):
-        load_settings(config)
+
+    # Each file mistake is refused on load and named in the message.
+    for text, message in FILE_MISTAKES:
+        config.write_text(text, encoding="utf-8")
+        refusal = read_refusal(lambda: load_settings(config), SettingsError)
+        assert message in refusal, f"Expected {message!r} for {text!r}, got {refusal!r}"
+
+    # A batch larger than the pool, or a settle time shorter than the frame interval, is refused with both keys.
+    contradictions = [
+        (Settings(candidates=CandidateSettings(pool_size=2, batch_size=3)),
+         "candidates.batch_size must be at most candidates.pool_size (2), got 3."),
+        (Settings(candidates=CandidateSettings(settle_seconds=0.4)),
+         "candidates.settle_seconds must be at least ui.capture_interval_seconds (0.5), got 0.4."),
+    ]
+    for settings, message in contradictions:
+        refusal = read_refusal(lambda: check_candidate_settings(settings, "sketchloop.toml"), SettingsError)
+        assert message in refusal, f"Expected {message!r}, got {refusal!r}"
+
+    # The defaults, and a settle time equal to the frame interval, are accepted.
+    check_candidate_settings(Settings(ui=UiSettings(capture_interval_seconds=1.75)), "sketchloop.toml")

@@ -4,6 +4,7 @@ The show subcommand, which prints a saved session's records and lists missing or
 
 import argparse
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from rich.console import Console
@@ -13,10 +14,10 @@ from typing import Final
 from sketchloop.app import describe_selection
 from sketchloop.cli.common import format_machine, format_timings
 from sketchloop.domain import Unavailable
-from sketchloop.experiments import (SESSION_FILE, BenchmarkSummary, DrawingRecord, ExperimentRecordError, PromptOrigin,
-                                    PromptSuggestionRecord, RerunComparison, RoundRecord, SavedSession, StudyCondition,
-                                    SuggestionRecord, SuggestionStage, compare_rounds, decide_suggestion, format_value,
-                                    load_session, summarize_benchmark)
+from sketchloop.experiments import (SESSION_FILE, BenchmarkSummary, CandidateEventKind, DrawingRecord, ExperimentRecordError,
+                                    PromptOrigin, PromptSuggestionRecord, RerunComparison, RevealRecord, RevealRequest,
+                                    RoundRecord, SavedSession, StudyCondition, SuggestionRecord, SuggestionStage, compare_rounds,
+                                    decide_reveal, decide_suggestion, format_value, load_session, summarize_benchmark)
 from sketchloop.follow import PROVISIONAL_RULE, FollowDecision, FollowResult, FollowRule
 
 
@@ -25,6 +26,8 @@ OLDER_TIMINGS_NOTE: Final = "Recorded by an older sketchloop: generation may inc
 P95_RELIABLE_ROUNDS: Final = 20
 COMPUTED_NOTE: Final = "computed by show, not recorded"
 FAKE_SUGGESTER_WARNING: Final = "FAKE SUGGESTER: these parts are test shapes, not suggestions from a real model."
+FAKE_CANDIDATES_WARNING: Final = "FAKE CANDIDATES: these pieces are test shapes, not output from a real model."
+CANDIDATES_NOT_RECORDED: Final = "Candidates, lassos, and reveals: not recorded"
 CONDITION_WORDS: Final[dict[str, str]] = {StudyCondition.AI: "with AI", StudyCondition.NO_AI: "without AI"}
 
 
@@ -229,9 +232,16 @@ def describe_part_results(decision: FollowDecision) -> str:
     return ", ".join(f"part {part.part + 1} {result}" for part, result in zip(decision.parts, results, strict=True))
 
 
-def describe_window(record: DrawingRecord, suggestion: SuggestionRecord) -> str:
+def describe_window(record: DrawingRecord, suggestion: SuggestionRecord | RevealRecord) -> str:
     """
-    Describe a suggestion's window: its length and captures, and what ended it, or that it is still open.
+    Describe a suggestion's or reveal's window: its length and captures, and what ended it, or that it is still open.
+
+    Args:
+        record (DrawingRecord): Drawing holding the captures.
+        suggestion (SuggestionRecord | RevealRecord): Suggestion or reveal whose window to describe.
+
+    Returns:
+        str: One phrase about the window.
     """
     window = suggestion.window
     if window is None:
@@ -278,6 +288,163 @@ def print_suggestion(record: DrawingRecord, suggestion: SuggestionRecord, rule: 
     console.print(f"  {outcome}. {describe_window(record, suggestion)}.", markup=False, soft_wrap=True)
 
 
+def format_stage_timings(timings_seconds: Mapping[str, float]) -> str:
+    """
+    Format stage timings as a comma-separated list, or say there are none.
+    """
+    return ", ".join(f"{stage.replace('_', ' ')} {seconds:.2f} s" for stage, seconds in timings_seconds.items()) or "no timings"
+
+
+def format_share(value: float | Unavailable | None) -> str:
+    """
+    Format a share with two decimals, or as an unavailable or missing value.
+    """
+    return f"{value:.2f}" if isinstance(value, int | float) else format_value(value)
+
+
+def print_prompt_versions(record: DrawingRecord, console: Console) -> None:
+    """
+    Print the Initial prompt when it differs, then each Prompt version with when it was first and last edited.
+
+    Args:
+        record (DrawingRecord): Drawing to print.
+        console (Console): Console to print to.
+
+    Returns:
+        None: No return value.
+    """
+    # A drawing saved before single-Prompt drawings has no versions.
+    if record.prompt_versions is None:
+        console.print("Prompt versions: not recorded")
+        return
+
+    # Single-Prompt drawings start their versions with the Initial prompt, and later drawings with an empty Guidance prompt.
+    label = "Prompt"
+    if record.initial_prompt is not None and record.initial_prompt != record.prompt_versions[0].text:
+        console.print(f"Initial prompt: {quote_prompt(record.initial_prompt)}", markup=False, soft_wrap=True)
+        label = "Guidance"
+
+    # Give each version's text with when it was first and last edited, as offsets from the start.
+    for version in record.prompt_versions:
+        edited = format_offset(version.first_edit_seconds)
+        if version.last_edit_seconds != version.first_edit_seconds:
+            edited += f" to {format_offset(version.last_edit_seconds)}"
+        console.print(f"{label} version {version.number} at {edited}: {quote_prompt(version.text)}", markup=False, soft_wrap=True)
+
+
+def print_candidate_counts(record: DrawingRecord, console: Console) -> None:
+    """
+    Print the revealed candidates and event counts with drop reasons, then each revealed candidate and each failure.
+
+    Args:
+        record (DrawingRecord): Drawing to print.
+        console (Console): Console to print to.
+
+    Returns:
+        None: No return value.
+    """
+    # Count the revealed candidates and every generation event, with why candidates were dropped.
+    events = record.candidate_events or ()
+    kinds = Counter(event.kind for event in events)
+    reasons = Counter(event.reason.replace("_", " ") for event in events if event.reason is not None)
+    counts = [f"{len(record.candidates)} revealed", *(f"{kinds[kind]} {kind.replace('_', ' ')}" for kind in CandidateEventKind)]
+    counts += [f"drop reasons {', '.join(f'{reason} {count}' for reason, count in reasons.items())}"] if reasons else []
+    console.print(f"Candidates: {', '.join(counts)}", markup=False, soft_wrap=True)
+
+    # Name each revealed candidate's job, Prompt version, seed, and timings, then each failure with its message.
+    for candidate in record.candidates:
+        details = f"{candidate.job.replace('_', ' ')} job, Prompt version {candidate.prompt_version}, seed {candidate.seed}"
+        ready = f"ready at {format_offset(candidate.generated_seconds)}"
+        console.print(f"Candidate {candidate.number} {ready}: {details}, {format_stage_timings(candidate.timings_seconds)}",
+                      markup=False, soft_wrap=True)
+    for event in (event for event in events if event.kind == CandidateEventKind.FAILED):
+        failure = f"Candidate failed at {format_offset(event.seconds_since_start)}: {format_value(event.message)}"
+        console.print(failure, style="red", markup=False, soft_wrap=True)
+
+
+def describe_reveal_decision(record: DrawingRecord, reveal: RevealRecord, decision: FollowDecision) -> str:
+    """
+    Explain a reveal's decision by its undetermined reason, or by its deciding capture's scores against the rule.
+
+    Args:
+        record (DrawingRecord): Drawing holding the scored captures.
+        reveal (RevealRecord): Decided reveal.
+        decision (FollowDecision): Its recorded or computed decision.
+
+    Returns:
+        str: One phrase explaining the decision.
+    """
+    # An undetermined piece gives its reason, and a decided one its deciding capture's scores against the rule's thresholds.
+    piece, rule = decision.parts[0], decision.rule
+    if piece.reason is not None or piece.deciding_capture is None:
+        return piece.reason or "no usable capture"
+
+    capture = record.captures[piece.deciding_capture - 1]
+    scores = next(item for item in capture.reveal_scores if item.suggestion == reveal.number).parts[0]
+    coverage, precision = rule.coverage_tolerance_pixels, rule.precision_tolerance_pixels
+    coverage_text = f"coverage_{coverage} {format_share(scores.coverage.get(coverage))} against {rule.min_coverage}"
+    precision_text = f"precision_{precision} {format_share(scores.precision.get(precision))} against {rule.min_precision}"
+    return f"capture {capture.number} {coverage_text}, {precision_text}"
+
+
+def print_reveal(record: DrawingRecord, reveal: RevealRecord, rule: FollowRule | None, console: Console) -> None:
+    """
+    Print one reveal in two lines: where and how it was shown with its timings, then its result and window.
+
+    Args:
+        record (DrawingRecord): Drawing holding the reveal.
+        reveal (RevealRecord): Reveal to print.
+        rule (FollowRule | None): Rule to decide an open window with, or None to leave it undecided.
+        console (Console): Console to print to.
+
+    Returns:
+        None: No return value.
+    """
+    # Say where the piece was revealed, how it ranked, its size, how long after the request it appeared, and its stage timings.
+    offset = format_offset((reveal.shown_at - record.started_at).total_seconds())
+    waited_seconds = (reveal.shown_at - reveal.requested_at).total_seconds()
+    request = f"lasso {reveal.lasso}" if reveal.request == RevealRequest.LASSO else f"another suggestion in lasso {reveal.lasso}"
+    counts = f"{reveal.usable_candidates} usable, {reveal.aligned_candidates} aligned, {reveal.pool_candidates} in the pool"
+    details = [request, f"candidate {reveal.candidate}", f"rank {reveal.rank} of {counts}", f"{reveal.pixel_count} pixels"]
+    details += [f"shown {waited_seconds:.2f} s after the request", format_stage_timings(reveal.timings_seconds)]
+    console.print(f"Reveal {reveal.number} at {offset}: {', '.join(details)}", markup=False, soft_wrap=True)
+
+    # Print the recorded decision, or decide an open window from its scores, saying so.
+    decision, note = reveal.decision, ""
+    if decision is None and rule is not None:
+        decision, note = decide_reveal(record, reveal, rule), f", {COMPUTED_NOTE}"
+    outcome = "not scored"
+    if decision is not None:
+        outcome = f"{decision.result.replace('_', ' ')}{note}: {describe_reveal_decision(record, reveal, decision)}"
+    console.print(f"  {outcome}. {describe_window(record, reveal)}.", markup=False, soft_wrap=True)
+
+
+def print_hidden_candidates(record: DrawingRecord, rule: FollowRule | None, console: Console) -> None:
+    """
+    Print a drawing's candidate counts, lassos, and reveals, or say that it recorded none.
+
+    Args:
+        record (DrawingRecord): Drawing to print.
+        rule (FollowRule | None): Rule to decide open windows with, or None.
+        console (Console): Console to print to.
+
+    Returns:
+        None: No return value.
+    """
+    # A drawing saved before hidden candidates has no candidates, lassos, or reveals.
+    if record.reveals is None:
+        console.print(CANDIDATES_NOT_RECORDED)
+        return
+
+    # Give the counts, then each lasso with its capture and status, then each reveal.
+    print_candidate_counts(record, console)
+    for lasso in record.lassos:
+        details = f"capture {lasso.capture}, {len(lasso.points)} points, {lasso.status.replace('_', ' ')}"
+        console.print(f"Lasso {lasso.number} at {format_offset(lasso.seconds_since_start)}: {details}", markup=False)
+    for reveal in record.reveals:
+        print_reveal(record, reveal, rule, console)
+
+
 def describe_drawing_state(record: DrawingRecord) -> str:
     """
     Say how a drawing ended and after how long, or that it is not finished.
@@ -315,9 +482,10 @@ def print_drawing_record(record: DrawingRecord, console: Console) -> None:
     summary = f"{describe_drawing_state(record)}, {len(record.captures)} captures, {canvas}{final_text}"
     console.print(f"Drawing {record.number}: {summary}", markup=False, soft_wrap=True)
 
-    # Name a study drawing's condition, and the final prompt of an ended drawing.
+    # Name a study drawing's condition, its Prompt versions, and the final prompt of an ended drawing.
     if record.study is not None:
         console.print(f"Condition: {CONDITION_WORDS[record.study.condition]}")
+    print_prompt_versions(record, console)
     if record.end is not None:
         console.print(f"Final prompt: {describe_final_prompt(record)}", markup=False, soft_wrap=True)
     if not record.suggestions_enabled:
@@ -334,6 +502,16 @@ def print_drawing_record(record: DrawingRecord, console: Console) -> None:
     if any(result.suggester.is_fake for result in results):
         console.print(FAKE_SUGGESTER_WARNING, style="yellow")
 
+    # Name the candidate generator and method, and warn when the pieces came from the fake.
+    generator, candidate_method = record.candidate_generator, record.candidate_method
+    if generator is not None and candidate_method is not None:
+        model = format_value(generator.model_id)
+        method_text = f"method {candidate_method.name} {candidate_method.version}"
+        console.print(f"Candidate generator: {generator.adapter} {generator.adapter_version}, model {model}, {method_text}",
+                      markup=False, soft_wrap=True)
+    if generator is not None and generator.is_fake:
+        console.print(FAKE_CANDIDATES_WARNING, style="yellow")
+
     # Name the rule, applying the provisional one to a drawing saved before decisions were recorded.
     rule = record.rule if record.rule is not None else PROVISIONAL_RULE if method else None
     if rule is not None:
@@ -343,6 +521,7 @@ def print_drawing_record(record: DrawingRecord, console: Console) -> None:
     print_prompt_suggestions(record.prompt_suggestions, record.started_at, console)
     for suggestion in record.suggestions:
         print_suggestion(record, suggestion, rule, console)
+    print_hidden_candidates(record, rule, console)
 
 
 def print_benchmark_summary(summary: BenchmarkSummary, records: Sequence[RoundRecord], console: Console) -> None:
