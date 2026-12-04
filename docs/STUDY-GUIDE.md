@@ -30,6 +30,8 @@ Wait until the terminal prints the page address, which can take a little while. 
 
 Use one browser tab only, and close tabs left from earlier sessions, since extra tabs slow the sketch and the lasso. The Experimenter panel warns when more than one tab is open. Reloading the page within eight seconds is safe. Closing the last tab stops the server after an eight-second grace period. Finish the drawing first to save its final frame. With temporary runs enabled, stopping the server deletes those runs. If a red alert appears in the Experimenter panel, fix its cause before continuing. Once it clears, a gray line names it until the next Start.
 
+For correct drawing proportions, keep all four paper corners visible inside the camera focus area and choose the matching Portrait or Landscape orientation. The perspective correction uses the configured canvas proportions, which approximate A4 by default. For another paper format, set `drawing.canvas_width` and `drawing.canvas_height` to matching proportions. Without visible or previously detected corners, the page can level and crop the sheet but cannot remove camera foreshortening.
+
 ## Lasso script for AI drawings
 
 Read this to the participant before their first AI drawing, and show it once with the mouse on a blank sheet:

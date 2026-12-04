@@ -231,14 +231,17 @@ def order_corners(points: np.ndarray) -> tuple[np.ndarray, float]:
     return points[order].astype(np.float32), tilt
 
 
-def warp_by_corners(gray: np.ndarray, source: np.ndarray, tilt: float) -> tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]:
+def warp_by_corners(gray: np.ndarray, source: np.ndarray, tilt: float,
+                    aspect_ratio: float | None = None) -> tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]:
     """
-    Warp the paper onto a rectangle sized by the longer of each pair of opposite edges.
+    Warp the paper onto a rectangle, using known paper proportions when supplied.
 
     Args:
         gray (np.ndarray): Grayscale image.
         source (np.ndarray): Paper corners from the top left clockwise.
         tilt (float): Clockwise tilt of the sheet in degrees, recorded with the parameters.
+        aspect_ratio (float | None, optional): Physical paper width divided by height, or None to use photographed edge
+            lengths. Defaults to None.
 
     Returns:
         tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]: The warped paper, the perspective transform, and the
@@ -248,6 +251,12 @@ def warp_by_corners(gray: np.ndarray, source: np.ndarray, tilt: float) -> tuple[
     top_left, top_right, bottom_right, bottom_left = source
     out_width = round(max(np.linalg.norm(top_right - top_left), np.linalg.norm(bottom_right - bottom_left)))
     out_height = round(max(np.linalg.norm(bottom_left - top_left), np.linalg.norm(bottom_right - top_right)))
+
+    # Camera foreshortening changes edge lengths, so restore known paper proportions before fitting the canvas.
+    if aspect_ratio is not None:
+        out_width = max(out_width, round(out_height * aspect_ratio))
+        out_height = max(1, round(out_width / aspect_ratio))
+
     target = np.array([[0, 0], [out_width - 1, 0], [out_width - 1, out_height - 1], [0, out_height - 1]], dtype=np.float32)
     transform = cv2.getPerspectiveTransform(source, target)
     warped = cv2.warpPerspective(gray, transform, (out_width, out_height))
@@ -259,6 +268,9 @@ def warp_by_corners(gray: np.ndarray, source: np.ndarray, tilt: float) -> tuple[
         "width": out_width,
         "height": out_height,
     }
+    if aspect_ratio is not None:
+        params["paper_aspect_ratio"] = aspect_ratio
+
     return warped, transform, params
 
 
@@ -945,7 +957,7 @@ def find_sheet_geometry(rotated: np.ndarray, rotation: int,
 
 def place_sheet(rotated: np.ndarray, geometry: SheetGeometry, detected: SheetGeometry,
                 detected_sheet: tuple[np.ndarray, np.ndarray] | None,
-                scale: float) -> tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]:
+                scale: float, aspect_ratio: float) -> tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]:
     """
     Straighten the frame by the sheet to cut by, warping by corners or turning by tilt, with the paper outline.
 
@@ -955,6 +967,7 @@ def place_sheet(rotated: np.ndarray, geometry: SheetGeometry, detected: SheetGeo
         detected (SheetGeometry): Sheet found in this frame.
         detected_sheet (tuple[np.ndarray, np.ndarray] | None): This frame's turned frame and outline, or None.
         scale (float): Ratio of the image's long side to the reference long side.
+        aspect_ratio (float): Physical paper width divided by height, approximated by the configured canvas proportions.
 
     Returns:
         tuple[np.ndarray, np.ndarray, dict[str, ControlValue]]: The straightened frame, its paper outline, and the
@@ -964,14 +977,14 @@ def place_sheet(rotated: np.ndarray, geometry: SheetGeometry, detected: SheetGeo
     # one, when the frame's own paper outline marks what it did not see.
     if geometry.corners is not None:
         corners = np.array(geometry.corners, dtype=np.float32)
-        flattened, transform, params = warp_by_corners(rotated, corners, geometry.tilt_degrees)
+        flattened, transform, params = warp_by_corners(rotated, corners, geometry.tilt_degrees, aspect_ratio)
         whole_sheet = detected.corners is not None
         outline = np.full_like(flattened, 255)
         if not whole_sheet:
             size = (flattened.shape[1], flattened.shape[0])
             outline = cv2.warpPerspective(find_paper_mask(rotated, scale), transform, size, flags=cv2.INTER_NEAREST)
 
-        return flattened, outline, params | {"whole_warped_sheet": whole_sheet}
+        return flattened, outline, params | {"whole_warped_sheet": whole_sheet, "paper_aspect_ratio_source": "canvas"}
 
     # Turn a sheet without corners by its tilt, reusing this frame's own turned frame and outline when the tilt matches.
     if detected_sheet is not None and detected.tilt_degrees == geometry.tilt_degrees:
@@ -1071,8 +1084,8 @@ def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int,
     Args:
         payload (bytes): Encoded image bytes.
         rotation (int): Clockwise rotation in degrees.
-        width (int): Canvas width in pixels.
-        height (int): Canvas height in pixels.
+        width (int): Canvas width in pixels. Together with height, approximates the physical paper's aspect ratio.
+        height (int): Canvas height in pixels. Together with width, approximates the physical paper's aspect ratio.
         stabilizer (SheetStabilizer | None, optional): Holds the sheet the canvas is cut by across frames, or None
             to cut by this frame's own sheet. Defaults to None.
         focus_area (FocusArea | None, optional): Area of the turned frame to look for the sheet in, or None for the
@@ -1105,7 +1118,7 @@ def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int,
     # still canvas while hands, shadows, and exposure move the frame's own detection.
     detected, detected_sheet = find_sheet_geometry(rotated, rotation, pixel_scale)
     geometry = stabilizer.hold(detected) if stabilizer is not None else detected
-    flattened, outline, sheet_params = place_sheet(rotated, geometry, detected, detected_sheet, pixel_scale)
+    flattened, outline, sheet_params = place_sheet(rotated, geometry, detected, detected_sheet, pixel_scale, width / height)
     paper_only, paper_mask, paper_params = whiten_outside_paper(flattened, outline, pixel_scale)
 
     # Fill outside the sheet with the paper's own level, since a white border makes the paper beside it look like strokes.

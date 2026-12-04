@@ -198,6 +198,24 @@ def test_paper_canvas_keeps_shifted_captures_in_one_frame() -> None:
     inner[20:-20, 20:-20] = True
     assert not (filled & inner).any() and filled[0, 0] and filled[-1, -1], "Only a thin rim at the border may be filled"
 
+    # Strong foreshortening in either direction must preserve the drawn rectangle's physical proportions in both orientations.
+    camera_views = [[(120, 150), (680, 150), (650, 450), (150, 450)],
+                    [(240, 60), (560, 70), (640, 540), (160, 530)]]
+    for corners in camera_views:
+        for rotation, width, height in ((0, 512, 360), (90, 360, 512)):
+            corrected = make_paper_canvas(photograph_sheet(corners), rotation, width, height)
+            pixels = cv2.imdecode(np.frombuffer(corrected.payload, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+            _, _, components, _ = cv2.connectedComponentsWithStats((pixels < 128).astype(np.uint8))
+            drawing = components[1:][np.argmax(components[1:, cv2.CC_STAT_AREA])]
+            ratio = drawing[cv2.CC_STAT_WIDTH] / drawing[cv2.CC_STAT_HEIGHT]
+            expected = 200 / 120 if rotation == 0 else 120 / 200
+
+            # Check the recovered shape and the recorded paper ratio rather than just the canvas's outer dimensions.
+            assert abs(ratio - expected) < 0.1, f"Camera angle distorted the rectangle at rotation {rotation}: {ratio:.3f}"
+            paper = corrected.steps[2].params
+            assert paper["corners_found"], f"All paper corners must be detected, got {dict(paper)}"
+            assert paper["paper_aspect_ratio"] == width / height, f"The physical paper ratio must be recorded, got {paper}"
+
 
 def photograph_cut_sheet(with_hand: bool, with_shadow: bool = False) -> bytes:
     """
