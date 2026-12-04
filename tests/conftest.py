@@ -10,7 +10,7 @@ import pytest
 import threading
 import time
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,6 +19,7 @@ from typing import Final
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.candidate_pool import JobKind, PooledCandidate
+from sketchloop.candidate_runner import CandidateRunner
 from sketchloop.candidates import CandidateRequest, GeneratedCandidate
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import Candidate, GenerationRequest, SketchSource
@@ -36,6 +37,36 @@ from sketchloop.suggestion import TemplateSuggester
 # A finished AI study drawing saved by the removed stroke suggester: Initial and Guidance prompts, a prompt suggestion, a
 # shown suggestion whose first part was drawn, and a final prompt edited from the prompt suggestion.
 LEGACY_DRAWING: Final = Path(__file__).parent / "fixtures" / "legacy-drawing.json"
+
+
+@pytest.fixture(autouse=True)
+def stop_candidate_workers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """
+    Stop and join each test's candidate workers before native libraries shut down.
+    """
+    runners: list[CandidateRunner] = []
+    start_thread = CandidateRunner.start_thread
+
+    def track_runner(runner: CandidateRunner) -> None:
+        """
+        Track a runner before starting its real background thread.
+        """
+        runners.append(runner)
+        start_thread(runner)
+
+    # Track real workers even when a test constructs its controller directly or fails before closing it.
+    monkeypatch.setattr(CandidateRunner, "start_thread", track_runner)
+    yield
+
+    # Keep thread handles before closing runners, since close signals a stop without waiting for native work to finish.
+    workers = [thread for thread in threading.enumerate() if thread.name == "candidate-runner"]
+    for runner in runners:
+        runner.close()
+
+    # An unfinished worker must fail teardown rather than crash Python after pytest reports success.
+    for worker in workers:
+        worker.join(timeout=10)
+        assert not worker.is_alive(), f"Candidate worker {worker.name} did not stop after test cleanup"
 
 
 class ConstantEvaluator(Evaluator):
