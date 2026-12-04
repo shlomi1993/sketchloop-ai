@@ -6,6 +6,8 @@ import cv2
 import numpy as np
 import pytest
 
+from dataclasses import replace
+
 from sketchloop.capture import InvalidSketchError
 from sketchloop.preprocessing import (SHEET_SWITCH_FRAMES, SheetGeometry, SheetStabilizer, extract_canvas_strokes,
                                       make_paper_canvas, preprocess_minimally, preprocess_sketch)
@@ -329,6 +331,12 @@ def test_sheet_stabilizer_holds_a_steady_sheet_and_follows_a_lasting_move() -> N
     held = [stabilizer.hold(moved) for _ in range(SHEET_SWITCH_FRAMES)]
     expected = [first] * (SHEET_SWITCH_FRAMES - 1) + [moved]
     assert held == expected, f"Expected the move adopted after {SHEET_SWITCH_FRAMES} frames, got {held}"
+
+    # A sheet turned on the desk with its corners out of view is adopted once the turn lasts, unlike a covered corner.
+    turned = replace(make_sheet_geometry(200, with_corners=False), tilt_degrees=-30.0)
+    held = [stabilizer.hold(turned) for _ in range(SHEET_SWITCH_FRAMES)]
+    expected = [moved] * (SHEET_SWITCH_FRAMES - 1) + [turned]
+    assert held == expected, f"Expected the turned sheet adopted after {SHEET_SWITCH_FRAMES} frames, got {held}"
 
     # After a reset, the next detection is adopted at once.
     stabilizer.reset()

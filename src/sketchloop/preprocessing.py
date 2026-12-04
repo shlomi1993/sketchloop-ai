@@ -61,6 +61,7 @@ CANVAS_FILLED_FILE: Final = "canvas-filled.png"
 # lasts this many consecutive frames, about 2 s of the 0.5 s preview, so hands, shadows, and exposure do not move it.
 SHEET_SHIFT_TOLERANCE_RATIO: Final = 0.02
 SHEET_TILT_TOLERANCE_DEGREES: Final = 2.0
+SHEET_TURN_DEGREES: Final = 5.0  # A sheet without visible corners tilted this much more than the held one was turned
 SHEET_SWITCH_FRAMES: Final = 4
 
 # Left, top, width, and height of the camera frame area the sheet is looked for in, as fractions of the turned frame, and
@@ -893,9 +894,11 @@ class SheetStabilizer:
             if held is None or not is_same_frame(held, detected):
                 return self._adopt(detected)
 
-            # Keep the held sheet for a close detection, or one without the corners the held sheet has, as when a hand
-            # covers a corner, and forget any move in progress.
-            if is_same_sheet(held, detected) or (held.corners is not None and detected.corners is None):
+            # Keep the held sheet for a close detection, or for one without the corners the held sheet has but at about its
+            # tilt, as when a hand covers a corner, and forget any move in progress. A turned sheet counts as a move.
+            covered = held.corners is not None and detected.corners is None and \
+                abs(held.tilt_degrees - detected.tilt_degrees) <= SHEET_TURN_DEGREES
+            if is_same_sheet(held, detected) or covered:
                 self._moved, self._moved_frames = None, 0
                 return held
 
