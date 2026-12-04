@@ -243,3 +243,6 @@ CLAUDE.local.md
 
 # Openly licensed articles may be published (see docs/PRIVACY.md)
 !docs/articles/*.pdf
+
+# Git worktrees that agents create, which hold a full copy of the repository.
+/.claude/worktrees/
