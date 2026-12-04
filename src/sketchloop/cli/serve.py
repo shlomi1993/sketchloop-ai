@@ -84,7 +84,7 @@ def open_configured_drawing(controller: AppController, page_settings: UiSettings
 
 def launch_ui(args: argparse.Namespace, console: Console) -> None:
     """
-    Serve the browser interface on this machine with one loaded backend, until the person stops it with Ctrl+C.
+    Serve the browser interface until its last tab closes or the person presses Ctrl+C.
 
     Args:
         args (argparse.Namespace): Parsed ui options.

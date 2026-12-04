@@ -10,6 +10,8 @@ import socket
 
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_INITIAL_PROMPT_MESSAGE, AppController, CandidateStatusView,
                            DrawingView, GeneratorReadiness, RevealOutcome)
@@ -26,6 +28,58 @@ def controller(tmp_path: Path) -> AppController:
     Provide a controller with the deterministic fake backend and a runs folder under tmp_path.
     """
     return AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
+
+
+def test_last_tab_disconnect_stops_server_after_reload_grace(controller: AppController,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Shutdown waits for every tab, allows reloads, and ignores timer throttling and unknown disconnects.
+    """
+    import gradio
+
+    from sketchloop import ui
+
+    now = [0.0]
+    monkeypatch.setattr(ui.time, "monotonic", lambda: now[0])
+    page = ui.SketchPage(controller)
+    first, second = gradio.Request(session_hash="first"), gradio.Request(session_hash="second")
+
+    # No connection or an unknown disconnect must not stop startup.
+    page.forget_tab(first)
+    assert not page.should_close_server(), "Startup must wait for the first browser connection"
+    page.note_tab(first)
+    page.note_tab(second)
+    page.forget_tab(first)
+    now[0] += ui.OPEN_TAB_SECONDS + 1
+    assert page.count_open_tabs() == 0, "Silent tabs must leave the extra-tab warning count"
+    assert not page.should_close_server(), "A connected background tab must keep the server alive"
+
+    # Closing the last tab starts a grace period, and a reloaded tab cancels it.
+    page.forget_tab(second)
+    now[0] += ui.RECONNECT_WAIT_SECONDS - 1
+    assert not page.should_close_server(), "A refresh must have time to reconnect"
+    page.note_tab(first)
+    now[0] += ui.RECONNECT_WAIT_SECONDS + 1
+    assert not page.should_close_server(), "A reconnected tab must cancel shutdown"
+
+    # A repeated unload cannot extend the grace period or cause the browser opener to reopen a closed tab.
+    page.forget_tab(first)
+    closed_at = now[0]
+    now[0] += 1
+    page.forget_tab(first)
+    opened: list[str] = []
+    monkeypatch.setattr(ui.webbrowser, "open", opened.append)
+    ui.open_tab_unless_reconnected(SimpleNamespace(local_url="http://127.0.0.1:7860"), page)
+    assert opened == [], "Startup must not reopen a tab the person just closed"
+    now[0] = closed_at + ui.RECONNECT_WAIT_SECONDS
+    assert page.should_close_server(), "The server must stop after the last tab's grace period"
+
+    # The serving loop closes Gradio and cancels its pending browser opener before returning to CLI cleanup.
+    app, opener = Mock(is_running=True), Mock()
+    monkeypatch.setattr(ui.threading, "Timer", lambda *args, **kwargs: opener)
+    ui.serve_app(app, controller, page)
+    assert app.close.call_count == 1, "Serving must release Gradio's server after the last tab closes"
+    assert opener.cancel.call_count == 1, "Shutdown must cancel the delayed browser opener"
 
 
 @pytest.fixture

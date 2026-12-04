@@ -588,6 +588,9 @@ class SketchPage:
 
         # Each open tab's session and when it last sent a status tick, since extra tabs starve the browser's connections.
         self.open_tabs: dict[str, float] = {}
+        self.tab_lock = threading.Lock()
+        self.connected_tabs: set[str] = set()  # Sessions connected until Gradio reports their disconnect
+        self.last_tab_closed_at: float | None = None  # Start of the reload grace period, absent until the last tab closes
 
     def take_fresh_frame(self) -> tuple[np.ndarray, float] | None:
         """
@@ -1016,13 +1019,30 @@ class SketchPage:
         # Remember the tab's session as open, so the experimenter hears about extra tabs.
         session = getattr(request, "session_hash", None)
         if session:
-            self.open_tabs[session] = time.monotonic()
+            with self.tab_lock:
+                self.open_tabs[session] = time.monotonic()
+                self.connected_tabs.add(session)
+                self.last_tab_closed_at = None
 
     def forget_tab(self, request: gr.Request | None = None) -> None:
         """
         Forget a tab that closed or reloaded.
         """
-        self.open_tabs.pop(getattr(request, "session_hash", None) or "", None)
+        # Only a known session can begin shutdown, and another connected tab keeps the server alive.
+        session = getattr(request, "session_hash", None) or ""
+        with self.tab_lock:
+            self.open_tabs.pop(session, None)
+            if session in self.connected_tabs:
+                self.connected_tabs.remove(session)
+                if not self.connected_tabs:
+                    self.last_tab_closed_at = time.monotonic()
+
+    def should_close_server(self) -> bool:
+        """
+        Close after the last tab disconnects and the reload grace period passes.
+        """
+        with self.tab_lock:
+            return self.last_tab_closed_at is not None and time.monotonic() - self.last_tab_closed_at >= RECONNECT_WAIT_SECONDS
 
     def count_open_tabs(self) -> int:
         """
@@ -1033,10 +1053,11 @@ class SketchPage:
         """
         # Drop a tab silent for too long, which closed without the page hearing, then count the rest.
         now = time.monotonic()
-        for session, seen_at in list(self.open_tabs.items()):
-            if now - seen_at > OPEN_TAB_SECONDS:
-                self.open_tabs.pop(session, None)
-        return len(self.open_tabs)
+        with self.tab_lock:
+            for session, seen_at in list(self.open_tabs.items()):
+                if now - seen_at > OPEN_TAB_SECONDS:
+                    self.open_tabs.pop(session, None)
+            return len(self.open_tabs)
 
     def refresh_status(self, shown_help: HelpSignature | None, shown_progress: str | None,
                        request: gr.Request | None = None) -> tuple[object, ...]:
@@ -1546,7 +1567,10 @@ def open_tab_unless_reconnected(app: gr.Blocks, page: "SketchPage") -> None:
     """
     Open the page in a browser tab only when no tab from before a restart reloaded, so restarts never pile up tabs.
     """
-    if page.count_open_tabs() == 0:
+    # Do not reopen a tab the person already closed during the startup wait.
+    with page.tab_lock:
+        should_open = not page.connected_tabs and page.last_tab_closed_at is None
+    if should_open:
         webbrowser.open(app.local_url)
 
 
@@ -1573,8 +1597,18 @@ def serve_app(app: gr.Blocks, controller: AppController, page: "SketchPage") -> 
                footer_links=STUDY_FOOTER_LINKS, run_history=False, prevent_thread_lock=True)
 
     # A tab left open by the previous server reloads by itself, so open a new one only when none came back.
-    threading.Timer(RECONNECT_WAIT_SECONDS, open_tab_unless_reconnected, args=(app, page)).start()
-    app.block_thread()
+    opener = threading.Timer(RECONNECT_WAIT_SECONDS, open_tab_unless_reconnected, args=(app, page))
+    opener.start()
+
+    # Let a refresh reconnect, but release the server and return to controller cleanup after the last tab closes.
+    try:
+        while app.is_running and not page.should_close_server():
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        opener.cancel()
+        app.close()
 
 
 def launch_app(controller: AppController, *, page_settings: UiSettings = UiSettings(), show_hidden_images: bool = False) -> None:
