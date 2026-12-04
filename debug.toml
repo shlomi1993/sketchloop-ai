@@ -24,6 +24,7 @@ orientation = "portrait"
 experiment = "debug"
 condition = "ai"
 initial_prompt = "a wooden chair, side view"
+focus_area = [0.1665, 0.0512, 0.6898, 0.8434]  # fractions of the turned frame for the development camera
 
 # Development options, which study.toml leaves off.
 [debug]
