@@ -26,6 +26,9 @@ TARGET_LONG_SIDE_PIXELS: Final = 512
 MIN_PAPER_AREA_RATIO: Final = 0.2
 MAX_PAPER_AREA_RATIO: Final = 0.95
 
+# Bright areas joined to the paper by a neck narrower than twice this share of the paper's deepest inner distance are not paper.
+PAPER_NECK_RATIO: Final = 0.1
+
 # Pixel sizes tuned on a 640 px webcam frame, scaled with the image's long side.
 REFERENCE_LONG_SIDE_PIXELS: Final = 640
 OPENING_PIXELS: Final = 9
@@ -144,9 +147,10 @@ def find_paper_corners(gray: np.ndarray) -> np.ndarray | None:
     Returns:
         np.ndarray | None: The corners as a 4x2 float array, or None when the paper's corners are not all visible.
     """
-    # Take the largest outer outline of the bright region and check that it is a plausible paper size.
+    # Take the outline of the paper's bright region and check that it is a plausible paper size.
     height, width = gray.shape
-    contours = cv2.findContours(threshold_bright(gray), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+    paper_mask = find_paper_mask(gray, max(height, width) / REFERENCE_LONG_SIDE_PIXELS)
+    contours = cv2.findContours(paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
     paper = max(contours, key=cv2.contourArea, default=None)
     area_ratio = 0.0 if paper is None else cv2.contourArea(paper) / (width * height)
     if not MIN_PAPER_AREA_RATIO <= area_ratio <= MAX_PAPER_AREA_RATIO:
@@ -270,6 +274,29 @@ def correct_perspective(gray: np.ndarray) -> tuple[np.ndarray, dict[str, Control
     return warped, params
 
 
+def cut_bright_necks(region: np.ndarray) -> np.ndarray:
+    """
+    Keep the widest part of a bright region, dropping areas joined to it by a neck, such as a lit laptop or reflection.
+
+    Args:
+        region (np.ndarray): Mask that is nonzero on one connected bright region.
+
+    Returns:
+        np.ndarray: Mask that is 1 on the kept part, or the region itself when no part is wide enough.
+    """
+    # Find how deep each pixel lies in the region, and keep the largest core deeper than a share of the deepest pixel.
+    depth = cv2.distanceTransform(region, cv2.DIST_L2, 5)
+    radius = PAPER_NECK_RATIO * float(depth.max())
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((depth > radius).astype(np.uint8))
+    if count < 2:
+        return region
+
+    # Grow the core back by the same distance within the region, which restores the paper but not the areas cut off.
+    core = labels == 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    near_core = cv2.distanceTransform(np.where(core, 0, 1).astype(np.uint8), cv2.DIST_L2, 5) <= radius
+    return (near_core & (region > 0)).astype(np.uint8)
+
+
 def find_paper_mask(image: np.ndarray, scale: float) -> np.ndarray:
     """
     Fill the largest bright region without specks, which finds the paper even when an edge is outside the frame.
@@ -287,10 +314,12 @@ def find_paper_mask(image: np.ndarray, scale: float) -> np.ndarray:
     count, labels, stats, _ = cv2.connectedComponentsWithStats(bright)
     paper_mask = np.zeros_like(image)
 
-    # Fill the largest region's outline so dark strokes on the paper are not holes in it.
+    # Cut the largest region off from bright areas joined to it by a narrow neck, then fill its outline so dark strokes on
+    # the paper are not holes in it.
     if count > 1:
         paper_label = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-        contours = cv2.findContours((labels == paper_label).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+        paper = cut_bright_necks((labels == paper_label).astype(np.uint8))
+        contours = cv2.findContours(paper, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
         cv2.drawContours(paper_mask, contours, -1, 255, cv2.FILLED)
 
     return paper_mask
