@@ -126,9 +126,11 @@
     display: block; padding: 0 12px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Gradio still hides a button with its hidden class, which the display above would otherwise override. */
 :is(#another-suggestion, #reset-suggestions, #pause-suggestions, #finish-drawing).hidden { display: none; }
-/* The symbol is a little larger than the text, so narrow ones such as pause still read, with an even gap after it. */
+/* The symbol is a little larger than the text, so narrow ones such as pause still read, with an even gap after it.
+   It sits a little lower, since the symbols' own fonts draw them above the middle of the text. */
 :is(#another-suggestion, #reset-suggestions, #pause-suggestions, #finish-drawing)::first-letter { font-size: 1.15em;
-                                                                                                margin-right: 0.1em; }
+                                                                                                margin-right: 0.1em;
+                                                                                                vertical-align: -0.1em; }
 
 /* The participant's main action is the largest, Finish is a clear stop, and Reset and Pause stay quiet. */
 #another-suggestion { height: 48px; line-height: 46px; font-size: 1.05rem; font-weight: 600; }
