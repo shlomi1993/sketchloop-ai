@@ -17,6 +17,10 @@
 #webcam.rotate-180 video { transform: rotate(180deg); }
 #webcam.rotate-270 video { transform: rotate(270deg); }
 
+/* Keep Record and Stop compact in both states, without the webcam control's fixed text width and wide margins. */
+#webcam .capture-button { min-height: 32px; padding: 4px 10px; font-size: 14px; line-height: 20px; }
+#webcam .capture-button .icon-with-text { width: auto; margin: 0; gap: 6px; }
+
 /* The focus area layer over the camera view lets the pointer through to the video, where a drag sets it. */
 #webcam .focus-layer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; pointer-events: none; }
 #webcam video { cursor: crosshair; }
