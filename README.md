@@ -103,7 +103,7 @@ The page is for guided drawing. The experimenter types an experiment name such a
 
 **The page:** the command prints a warning for each stand-in, the fake candidate generator, since a study needs real suggestions. `sketchloop start --config study.toml` chooses the real candidate model, and [the study guide](docs/STUDY-GUIDE.md) has the full procedure.
 
-- **Participant view:** the sketch view, the Prompt, and a status line shown in both conditions. In an open drawing with AI, the status line says how to circle an area on the screen with the mouse, counts the seconds while a suggestion is prepared, and **Another suggestion** replaces the latest circle's piece. Clicking a piece hides it. Image generation is not part of study mode.
+- **Participant view:** the sketch view, the Prompt, and a status line shown in both conditions. In an open drawing with AI, the status line says how to circle an area on the screen with the mouse, counts the seconds while a suggestion is prepared, and **Suggest** replaces the latest circle's piece with another suggestion. Clicking a piece hides it. Image generation is not part of study mode.
 - **Experimenter panel:** on the right, holding the experiment name, the condition (With AI or Without AI, no default), the Prompt, Start, Finish, and an alert line, with the camera and its settings below the sketch. Start needs a name and a condition and clears both, so nothing carries over to the next experiment.
 - **Prompt:** one Prompt, typed before Start and editable during the drawing in both conditions. Every edit is saved, and the box is empty again after Finish.
 - **Finish:** press once to save the final frame and Prompt. If the camera or saving fails, the drawing stays open so you can retry.

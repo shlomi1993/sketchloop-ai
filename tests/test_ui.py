@@ -95,12 +95,10 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
                 make_candidate_status(lasso=1, outcome=RevealOutcome.NONE),
                 make_candidate_status(lasso=1, outcome=RevealOutcome.REVEALED, visible=1),
                 make_candidate_status(state=RunnerState.UNAVAILABLE)]
-    lines = [ui.describe_participant_status(with_ai, status, is_fake=True, waited_seconds=12.4).split("\n\n")
-             for status in statuses]
+    lines = [ui.describe_participant_status(with_ai, status, is_fake=True, waited_seconds=12.4) for status in statuses]
     expected = [ui.LASSO_HINT_STATUS, f"{ui.PREPARING_STATUS}, 12 s so far. {ui.PREPARING_WAIT}",
                 ui.NO_SUGGESTION_STATUS, f"{ui.FAKE_CANDIDATES_PREFIX} {ui.HIDE_HINT_STATUS}", ui.UNAVAILABLE_STATUS]
-    assert [line[0] for line in lines] == expected, f"Unexpected suggestion lines {lines}"
-    assert {line[1] for line in lines} == {ui.DONE_REMINDER}, "The reminder to say when done must stay below each line"
+    assert lines == expected, f"Unexpected suggestion lines {lines}"
 
     # Every text about circling names the screen and the mouse, so no participant circles on the paper experts rate.
     circling = [ui.LASSO_HINT_STATUS, ui.HIDE_HINT_STATUS, ui.NO_SUGGESTION_STATUS, ui.NO_OTHER_STATUS, ui.CIRCLE_FIRST_MESSAGE,
@@ -317,7 +315,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     # A loop too small to use is a calm status line rather than an error.
     tiny = json.dumps({"kind": "lasso", "points": [[10, 10], [12, 10], [11, 12]]})
     refused = page.handle_gesture(tiny, "webcam", None, 0, shown)[0]
-    assert refused.value == f"{LASSO_MESSAGE}\n\n{ui.DONE_REMINDER}", f"A refused loop must be a calm line, got {refused.value!r}"
+    assert refused.value == LASSO_MESSAGE, f"A refused loop must be a calm line, got {refused.value!r}"
 
     # Record the controller calls the gestures and Another suggestion make, while still running them.
     calls: list[tuple[str, dict[str, object]]] = []

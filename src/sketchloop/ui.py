@@ -59,9 +59,8 @@ GUIDED_PREVIEW_HEIGHT: Final = 440
 INITIAL_PROMPT_PLACEHOLDER: Final = "What the participant will draw, such as a car, side view"
 GUIDANCE_PROMPT_PLACEHOLDER: Final = "A part to add, such as two round wheels"
 WAITING_STATUS: Final = "Waiting for the experimenter to start."
-DRAWING_STATUS: Final = "Drawing. Tell the experimenter when you are done."
+DRAWING_STATUS: Final = "Drawing."
 FINISHED_STATUS: Final = "Finished. Thank you."
-DONE_REMINDER: Final = "Tell the experimenter when you are done."
 CONDITION_CHOICES: Final = [("With AI", StudyCondition.AI), ("Without AI", StudyCondition.NO_AI)]
 CONDITION_WORDS: Final = {StudyCondition.AI: "with AI", StudyCondition.NO_AI: "without AI"}
 CHOOSE_CONDITION_MESSAGE: Final = "Choose a condition, then start the drawing."
@@ -72,7 +71,7 @@ START_LABEL: Final = "Start drawing"
 FINISH_LABEL: Final = "\u25a0\ufe0e Finish Drawing"  # A square, like a music player's stop
 
 # Hidden candidate texts for an open drawing with AI. Each lasso text names the screen and the mouse, so no one circles on paper.
-ANOTHER_LABEL: Final = "\u2726\ufe0e Another Suggestion"  # A four-pointed sparkle for AI
+ANOTHER_LABEL: Final = "\u2726\ufe0e Suggest"  # A four-pointed sparkle for AI, showing another suggestion in the latest lasso
 LASSO_HINT_STATUS: Final = "Circle an area on the screen with the mouse to see a suggestion there."
 CIRCLE_FIRST_MESSAGE: Final = "Circle an area on the screen with the mouse first."
 PREPARING_STATUS: Final = "No suggestion image is ready yet. The circled area shows one as soon as the next image is done"
@@ -258,14 +257,6 @@ def describe_suggestion_line(candidates: CandidateStatusView, is_fake: bool, wai
     return LASSO_HINT_STATUS
 
 
-def add_done_reminder(line: str) -> str:
-    """
-    Add the reminder to say when done below a status line.
-    """
-    # Keep the reminder to say when done below any suggestion line.
-    return f"{line}\n\n{DONE_REMINDER}"
-
-
 def describe_participant_status(view: DrawingView | None, candidates: CandidateStatusView | None = None,
                                 is_fake: bool = False, waited_seconds: float = 0.0) -> str:
     """
@@ -291,7 +282,7 @@ def describe_participant_status(view: DrawingView | None, candidates: CandidateS
     if not offers_ai_help(view) or candidates is None:
         return DRAWING_STATUS
 
-    return add_done_reminder(describe_suggestion_line(candidates, is_fake, waited_seconds))
+    return describe_suggestion_line(candidates, is_fake, waited_seconds)
 
 
 def estimate_job_progress(job_seconds: float | None, typical_job_seconds: float | None) -> float | None:
@@ -1085,7 +1076,7 @@ class SketchPage:
             return status, preview, another, signature
 
         # A refusal replaces the status, and the unchanged signature lets the status timer keep it until something changes.
-        return gr.Markdown(value=add_done_reminder(calm_line), elem_classes=[]), preview, another, signature
+        return gr.Markdown(value=calm_line, elem_classes=[]), preview, another, signature
 
     def reveal_calmly(self, reveal: Callable[[Path | np.ndarray, float | None], object], choice: str, upload_path: str | None,
                       rotation_degrees: int) -> tuple[object, ...]:
@@ -1398,7 +1389,7 @@ class SketchPage:
                                   max_lines=1)
                 condition = gr.Radio(choices=CONDITION_CHOICES, value=settings.condition, label="Condition")
                 initial_prompt = gr.Textbox(value=settings.initial_prompt or "", label="Initial prompt",
-                                            placeholder=INITIAL_PROMPT_PLACEHOLDER, lines=2, elem_id="initial-prompt")
+                                            placeholder=INITIAL_PROMPT_PLACEHOLDER, lines=4, elem_id="initial-prompt")
                 start = gr.Button(label_start_button(settings.condition), interactive=False)
                 guidance_prompt = gr.Textbox(label="Guidance prompt (optional)", placeholder=GUIDANCE_PROMPT_PLACEHOLDER, lines=2,
                                              visible=False, elem_id="guidance-prompt")
