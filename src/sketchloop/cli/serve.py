@@ -119,7 +119,7 @@ def launch_ui(args: argparse.Namespace, console: Console) -> None:
     announce_study_mode(controller, console)
 
     # Start in the orientation asked for, before any drawing opens.
-    controller.set_canvas_orientation(settings.ui.orientation)
+    controller.set_canvas_orientation(settings.ui.orientation.capitalize())
 
     # Open the configured drawing, which the page shows as started, then serve until the person stops the server, and
     # stop any runner and the candidate generator's worker even when the drawing cannot open.

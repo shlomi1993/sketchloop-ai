@@ -172,7 +172,7 @@ def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path,
     sys.modules["sketchloop.ui"].launch_app = record_open_drawing
     config = tmp_path / "page.toml"
     config.write_text('[ui]\nexperiment = "debug"\ncondition = "ai"\n', encoding="utf-8")
-    page_flags = ["--orientation", "Portrait", "--show-hidden-images", "--temporary-runs"]
+    page_flags = ["--orientation", "portrait", "--show-hidden-images", "--temporary-runs"]
     exit_code = main(["start", "--backend", "fake", "--config", str(config), "--initial-prompt", "a wooden chair", *page_flags])
     partial_exit = main(["start", "--backend", "fake", "--config", str(config), "--temporary-runs"])
     (root, existed, view), (_, _, partial_view) = seen
@@ -186,7 +186,7 @@ def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path,
 
     # The page receives the effective page settings.
     page_settings = options["page_settings"]
-    assert options["show_hidden_images"] and page_settings.orientation == "Portrait", f"Bad page settings {options}"
+    assert options["show_hidden_images"] and page_settings.orientation == "portrait", f"Bad page settings {options}"
 
     # Stopping the server removes the temporary folder with every file of the drawing.
     assert not root.exists(), f"The temporary folder must be deleted when the server stops, found {root}"

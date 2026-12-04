@@ -108,11 +108,11 @@ def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
     Every page key is read from the file and replaced by its start flag, and the built-in values apply without either.
     """
     config = tmp_path / "page.toml"
-    lines = ["[ui]", 'source = "file"', "autostart_record = false", 'orientation = "Portrait"', "rotation = 90",
+    lines = ["[ui]", 'source = "file"', "autostart_record = false", 'orientation = "portrait"', "rotation = 90",
              'experiment = "p1_car"', 'condition = "no_ai"', 'initial_prompt = "a car"', "[debug]",
              "show_hidden_images = true", ""]
     config.write_text("\n".join(lines), encoding="utf-8")
-    flags = ["--source", "webcam", "--autostart-record", "--orientation", "Landscape", "--rotation", "0", "--experiment",
+    flags = ["--source", "webcam", "--autostart-record", "--orientation", "landscape", "--rotation", "0", "--experiment",
              "p2_chair", "--condition", "ai", "--initial-prompt", "a chair", "--no-show-hidden-images"]
 
     def read_page_keys(argv: list[str]) -> tuple[object, ...]:
@@ -128,9 +128,9 @@ def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
     file_keys = read_page_keys(["start", "--config", str(config)])
     flag_keys = read_page_keys(["start", "--config", str(config), *flags])
     default_keys = read_page_keys(["start"])
-    assert file_keys == ("file", False, "Portrait", 90, "p1_car", "no_ai", "a car", True), f"Bad file keys {file_keys}"
-    assert flag_keys == ("webcam", True, "Landscape", 0, "p2_chair", "ai", "a chair", False), f"Bad flag keys {flag_keys}"
-    assert default_keys == ("webcam", True, "Landscape", None, None, None, None, False), f"Bad defaults {default_keys}"
+    assert file_keys == ("file", False, "portrait", 90, "p1_car", "no_ai", "a car", True), f"Bad file keys {file_keys}"
+    assert flag_keys == ("webcam", True, "landscape", 0, "p2_chair", "ai", "a chair", False), f"Bad flag keys {flag_keys}"
+    assert default_keys == ("webcam", True, "landscape", None, None, None, None, False), f"Bad defaults {default_keys}"
 
 
 def test_cli_ui_rejects_removed_suggester_flags() -> None:

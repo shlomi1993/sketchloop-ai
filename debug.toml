@@ -20,7 +20,7 @@ require_attachment = false  # show whatever the hidden image has inside the lass
 [ui]
 source = "webcam"
 autostart_record = true
-orientation = "Portrait"
+orientation = "portrait"
 experiment = "debug"
 condition = "ai"
 initial_prompt = "a wooden chair, side view"

@@ -48,7 +48,7 @@ MAX_POOL_SIZE: Final = 20
 
 # Page source and orientation choices, as the settings file and the start flags write them.
 PAGE_SOURCES: Final = ("webcam", "file")
-ORIENTATIONS: Final = ("Landscape", "Portrait")
+ORIENTATIONS: Final = ("landscape", "portrait")
 
 # Accepted values of each key that takes one of a fixed set.
 CHOICES: Final[dict[str, tuple[object, ...]]] = {
@@ -148,7 +148,7 @@ class UiSettings:
     capture_interval_seconds: float = 0.5  # Seconds between kept webcam frames
     source: str = "webcam"  # Sketch source the page starts with, webcam or file
     autostart_record: bool = True  # Start the webcam stream by itself when the webcam source is shown
-    orientation: str = "Landscape"  # Sketch orientation the page starts with, Landscape or Portrait
+    orientation: str = "landscape"  # Sketch orientation the page starts with, landscape or portrait
     rotation: int | None = None  # Clockwise degrees the page starts with, None for 180 on the webcam and 0 for a file
     experiment: str | None = None  # Experiment name the page starts with, None for an empty field
     condition: str | None = None  # Study condition the page starts with, ai or no_ai, None for no choice

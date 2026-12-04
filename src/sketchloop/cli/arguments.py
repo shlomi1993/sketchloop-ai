@@ -269,7 +269,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ui_parser.add_argument("--config", type=Path, help=CONFIG_HELP)
     ui_parser.add_argument("--source", choices=list(PAGE_SOURCES), default=unset, help="sketch source the page starts with. Defaults to webcam")  # noqa: E501
     ui_parser.add_argument("--autostart-record", action=argparse.BooleanOptionalAction, default=unset, help="start the webcam stream by itself when the webcam source is shown. Defaults to on")  # noqa: E501
-    ui_parser.add_argument("--orientation", choices=list(ORIENTATIONS), default=unset, help="sketch orientation the page starts with. Defaults to Landscape")  # noqa: E501
+    ui_parser.add_argument("--orientation", choices=list(ORIENTATIONS), default=unset, help="sketch orientation the page starts with. Defaults to landscape")  # noqa: E501
     ui_parser.add_argument("--rotation", type=int, choices=list(Rotation), default=unset, help="degrees the page starts turning the sketch clockwise. Defaults to 180 for the webcam and 0 for a file")  # noqa: E501
     ui_parser.add_argument("--experiment", type=parse_experiment_name, default=unset, help="experiment name the page starts with. With --condition and --initial-prompt, the drawing opens at launch")  # noqa: E501
     ui_parser.add_argument("--condition", choices=list(StudyCondition), default=unset, help="study condition the page starts with. Defaults to no choice")  # noqa: E501
