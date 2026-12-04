@@ -24,7 +24,8 @@ from sketchloop.experiments import (OUTSIDE_SESSION_REASON, SETUP_NOT_MEASURED_R
                                     resolve_prompt_origin)
 from sketchloop.follow import FollowDetector
 from sketchloop.generation import GenerationOutput, Generator
-from sketchloop.preprocessing import PreprocessedSketch, PreprocessingStep, Preprocessor, SheetStabilizer, StrokePreprocessor
+from sketchloop.preprocessing import (FocusArea, PreprocessedSketch, PreprocessingStep, Preprocessor, SheetStabilizer,
+                                      StrokePreprocessor)
 from sketchloop.reveal import RevealParams
 
 
@@ -354,7 +355,7 @@ class SketchSession:
                       save_interval_seconds: float, follow_detector: FollowDetector | None = None,
                       study: DrawingStudy | None = None, initial_prompt: str = "", pool_policy: PoolPolicy | None = None,
                       reveal_params: RevealParams | None = None,
-                      sheet_stabilizer: SheetStabilizer | None = None) -> GuidedDrawing:
+                      sheet_stabilizer: SheetStabilizer | None = None, focus_area: FocusArea | None = None) -> GuidedDrawing:
         """
         Start the next drawing with a fixed canvas and its Initial prompt.
 
@@ -370,6 +371,8 @@ class SketchSession:
             reveal_params (RevealParams | None): Reveal settings or None for the default.
             sheet_stabilizer (SheetStabilizer | None): Holder of the sheet every canvas is cut by, or None to cut each
                 canvas by its own frame's sheet.
+            focus_area (FocusArea | None): Area of the turned frame every canvas looks for the sheet in, or None for the
+                whole frame.
 
         Returns:
             GuidedDrawing: Newly saved open drawing.
@@ -390,7 +393,7 @@ class SketchSession:
                                 canvas_width=canvas_width, canvas_height=canvas_height,
                                 save_interval_seconds=save_interval_seconds, follow_detector=follow_detector, study=study,
                                 initial_prompt=initial_prompt, pool_policy=pool_policy, reveal_params=reveal_params,
-                                sheet_stabilizer=sheet_stabilizer)
+                                sheet_stabilizer=sheet_stabilizer, focus_area=focus_area)
         self.drawings.append(drawing)
         return drawing
 

@@ -188,10 +188,10 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     blocks = list(app.blocks.values())
     buttons = {block.value: block for block in blocks if isinstance(block, gradio.Button)}
 
-    # Only Another suggestion, the hidden gesture button, Reset, Pause, Start, and Finish exist, and the AI controls start
-    # removed.
+    # Only Another suggestion, the hidden gesture and focus area buttons, Reset, Pause, Start, and Finish exist, and the AI
+    # controls start removed.
     expected = {ui.ANOTHER_LABEL, "Send gesture", "\u21ba\ufe0e Reset Suggestions", ui.label_generation_button(False),
-                ui.START_LABEL, ui.FINISH_LABEL}
+                ui.START_LABEL, ui.FINISH_LABEL, "Send focus area"}
     assert set(buttons) == expected, f"Unexpected study buttons {set(buttons)}"
     hidden = [buttons[ui.ANOTHER_LABEL].visible, buttons["Send gesture"].visible]
     assert hidden == [False, "hidden"], f"The AI controls must start removed and the gesture button hidden, got {hidden}"

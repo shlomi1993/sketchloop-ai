@@ -43,6 +43,7 @@ rotation = 180  # 0, 90, 180, or 270 degrees clockwise, and when omitted 180 on 
 experiment = "participant1_car"  # fills the Experiment name field, never a real name
 condition = "ai"  # ai or no_ai, fills the Condition choice
 initial_prompt = "a car, side view"  # fills the Initial prompt, and with experiment and condition opens the drawing at launch
+focus_area = [0.1, 0.05, 0.8, 0.9]  # x, y, width, height fractions of the turned camera frame to find the sheet in, and when omitted the whole frame
 
 [candidates]  # hidden candidates revealed inside a lasso on the page
 generator = "controlnet"  # controlnet, SD 1.5 line drawings over the sketch from the models folder, or fake, which draws test shapes for development

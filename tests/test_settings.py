@@ -53,6 +53,9 @@ FILE_MISTAKES: Final = (
     ('[ui]\ncondition = "no-ai"\n', 'ui.condition must be one of ai or no_ai, got "no-ai".'),
     ('[ui]\nexperiment = "my car"\n', "ui.experiment is not a valid name. Experiment name must be 1 to 64 letters"),
     ('[ui]\ninitial_prompt = " "\n', "ui.initial_prompt must not be blank. Leave it out for an empty field."),
+    ("[ui]\nfocus_area = [0, 0, 1]\n", "ui.focus_area must be four numbers x, y, width, and height, got [0, 0, 1]."),
+    ("[ui]\nfocus_area = [0.5, 0.5, 0.6, 0.2]\n",
+     "ui.focus_area must fit in the frame, with x + width and y + height at most 1, got [0.5, 0.5, 0.6, 0.2]."),
 )
 
 

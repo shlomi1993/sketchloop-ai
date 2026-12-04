@@ -58,6 +58,7 @@ INVALID_OPTIONS: Final = (
     ("run", [], "seed = 7\n", re.escape("sketchloop.toml: unknown section [seed]. Use generator, ")),
     ("start", ["--experiment", "my car"], None, r"argument --experiment: Experiment name must be 1 to 64 letters"),
     ("start", ["--initial-prompt", " "], None, r"argument --initial-prompt: must not be blank"),
+    ("start", ["--focus-area", "0.2,0,0,1"], None, r"argument --focus-area: must have x and y from 0 to below 1, and width"),
 )
 
 
@@ -109,11 +110,12 @@ def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
     """
     config = tmp_path / "page.toml"
     lines = ["[ui]", 'source = "file"', "autostart_record = false", 'orientation = "portrait"', "rotation = 90",
-             'experiment = "p1_car"', 'condition = "no_ai"', 'initial_prompt = "a car"', "[debug]",
-             "show_hidden_images = true", ""]
+             'experiment = "p1_car"', 'condition = "no_ai"', 'initial_prompt = "a car"', "focus_area = [0.1, 0.2, 0.5, 0.6]",
+             "[debug]", "show_hidden_images = true", ""]
     config.write_text("\n".join(lines), encoding="utf-8")
     flags = ["--source", "webcam", "--autostart-record", "--orientation", "landscape", "--rotation", "0", "--experiment",
-             "p2_chair", "--condition", "ai", "--initial-prompt", "a chair", "--no-show-hidden-images"]
+             "p2_chair", "--condition", "ai", "--initial-prompt", "a chair", "--focus-area", "0,0,0.5,0.5",
+             "--no-show-hidden-images"]
 
     def read_page_keys(argv: list[str]) -> tuple[object, ...]:
         """
@@ -122,15 +124,16 @@ def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
         settings = parse_args(argv).settings
         page = settings.ui
         return (page.source, page.autostart_record, page.orientation, page.rotation, page.experiment, page.condition,
-                page.initial_prompt, settings.debug.show_hidden_images)
+                page.initial_prompt, page.focus_area, settings.debug.show_hidden_images)
 
     # The file sets each key, each flag beats the file, and the defaults leave the start fields empty.
     file_keys = read_page_keys(["start", "--config", str(config)])
     flag_keys = read_page_keys(["start", "--config", str(config), *flags])
     default_keys = read_page_keys(["start"])
-    assert file_keys == ("file", False, "portrait", 90, "p1_car", "no_ai", "a car", True), f"Bad file keys {file_keys}"
-    assert flag_keys == ("webcam", True, "landscape", 0, "p2_chair", "ai", "a chair", False), f"Bad flag keys {flag_keys}"
-    assert default_keys == ("webcam", True, "landscape", None, None, None, None, False), f"Bad defaults {default_keys}"
+    file_area, flag_area = (0.1, 0.2, 0.5, 0.6), (0.0, 0.0, 0.5, 0.5)
+    assert file_keys == ("file", False, "portrait", 90, "p1_car", "no_ai", "a car", file_area, True), f"Bad file keys {file_keys}"
+    assert flag_keys == ("webcam", True, "landscape", 0, "p2_chair", "ai", "a chair", flag_area, False), f"Bad flags {flag_keys}"
+    assert default_keys == ("webcam", True, "landscape", None, None, None, None, None, False), f"Bad defaults {default_keys}"
 
 
 def test_cli_ui_rejects_removed_suggester_flags() -> None:

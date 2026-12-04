@@ -8,11 +8,12 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass, replace
 from pathlib import Path
-from typing import Final, TypeVar, get_args
+from typing import Final, TypeVar, get_args, get_origin
 
 from sketchloop.domain import Rotation, SketchLoopError
 from sketchloop.experiments import EXPERIMENT_NAME_RULE, StudyCondition, is_experiment_name
 from sketchloop.experiments.drawings import CANVAS_GRID_PIXELS
+from sketchloop.preprocessing import find_focus_area_problem
 
 
 Record = TypeVar("Record")  # A settings dataclass, replaced by a copy of the same type
@@ -153,6 +154,7 @@ class UiSettings:
     experiment: str | None = None  # Experiment name the page starts with, None for an empty field
     condition: str | None = None  # Study condition the page starts with, ai or no_ai, None for no choice
     initial_prompt: str | None = None  # Initial prompt the page starts with, None for an empty field
+    focus_area: tuple[float, float, float, float] | None = None  # Area x, y, width, height of the turned frame, None for all
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -344,6 +346,14 @@ def convert_value(key: str, value: object, value_type: type, folder: Path, label
     Returns:
         object: The value as the field holds it.
     """
+    # A focus area is a list of four fractions of the turned frame, held as a tuple.
+    if get_origin(value_type) is tuple:
+        problem = find_focus_area_problem(value) if isinstance(value, list) else "must be a list of four numbers"
+        if problem is not None:
+            raise SettingsError(f"{label}: {key} {problem}, got {format_toml_value(value)}.")
+
+        return tuple(float(number) for number in value)
+
     # Refuse the wrong kind of value, since TOML booleans are not integers and paths must not be empty.
     is_integer = isinstance(value, int) and not isinstance(value, bool)
     type_matches = {

@@ -17,6 +17,10 @@
 #webcam.rotate-180 video { transform: rotate(180deg); }
 #webcam.rotate-270 video { transform: rotate(270deg); }
 
+/* The focus area layer over the camera view lets the pointer through to the video, where a drag sets it. */
+#webcam .focus-layer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; pointer-events: none; }
+#webcam video { cursor: crosshair; }
+
 /* A tall sketch view filled with the canvas, keeping its shape. */
 #study-sketch-view { min-height: 560px; }
 #study-sketch-view img { width: 100%; height: 100%; object-fit: contain; }

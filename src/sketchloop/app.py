@@ -31,8 +31,8 @@ from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REAS
                                     SuggestionRecord, check_experiment_name, redact_paths)
 from sketchloop.follow import AlignedStrokeFollowDetector, CaptureScores, FollowDetector
 from sketchloop.generation import Generator
-from sketchloop.preprocessing import (Preprocessor, SheetStabilizer, decode_grayscale, encode_grayscale_png, flatten_shading,
-                                      make_paper_canvas)
+from sketchloop.preprocessing import (FocusArea, Preprocessor, SheetStabilizer, decode_grayscale, encode_grayscale_png,
+                                      find_focus_area_problem, flatten_shading, make_paper_canvas)
 from sketchloop.reveal import RevealParams, check_lasso
 from sketchloop.session import RoundOutcome, SketchSession
 from sketchloop.suggestion import (PromptSuggester, SuggestionError, TemplateSuggester, compute_sketch_signature,
@@ -407,6 +407,7 @@ class AppController:
         self._generator_problem: str | None = None  # Why the candidate generator could not start
         self._capture_lock = threading.Lock()
         self.sheet_stabilizer = SheetStabilizer()  # Holds the sheet every canvas is cut by while the setup stays still
+        self.focus_area: FocusArea | None = None  # Area of the turned frame the next drawing looks for the sheet in, None for all
         self.generation_paused = False  # Whether the person paused generating suggestion images
         self._sheet_setup: tuple[str, int, tuple[int, int]] | None = None  # Source, rotation, and canvas size of the held sheet
         self._suggestions: tuple[str, ...] = ()
@@ -782,13 +783,54 @@ class AppController:
             self.canvas_size = wanted
             return None
 
-        # Finish the open drawing as it is, then open the next drawing of the same experiment with the same condition and
-        # Initial prompt in the new orientation.
+        return self._restart_drawing(drawing, canvas_size=wanted, focus_area=self.focus_area)
+
+    def set_focus_area(self, focus_area: FocusArea | None) -> DrawingView | None:
+        """
+        Look for the sheet only in an area of the turned camera frame, and restart an open drawing, which keeps one area.
+
+        Args:
+            focus_area (FocusArea | None): Left, top, width, and height as fractions of the turned frame, or None for the
+                whole frame.
+
+        Returns:
+            DrawingView | None: The new drawing when an open drawing was restarted, else None.
+        """
+        # Refuse an area that does not fit in the frame, such as one sent by an old page.
+        problem = find_focus_area_problem(focus_area) if focus_area is not None else None
+        if problem is not None:
+            raise SketchLoopError(f"The focus area {problem}. Draw it again on the camera view.")
+
+        # Find the sheet anew in the new area, and restart an open drawing, since its captures must share one area.
+        focus_area = tuple(float(value) for value in focus_area) if focus_area is not None else None
+        drawing = self._find_open_drawing()
+        if drawing is None or focus_area == self.focus_area:
+            self.focus_area = focus_area
+            self.sheet_stabilizer.reset()
+            return None
+
+        return self._restart_drawing(drawing, canvas_size=self.canvas_size, focus_area=focus_area)
+
+    def _restart_drawing(self, drawing: GuidedDrawing, *, canvas_size: tuple[int, int],
+                         focus_area: FocusArea | None) -> DrawingView:
+        """
+        Finish the open drawing as restarted, then open the next drawing of the same experiment with the same condition and
+        Initial prompt at the given canvas size and focus area.
+
+        Args:
+            drawing (GuidedDrawing): The open drawing.
+            canvas_size (tuple[int, int]): Canvas width and height of the next drawing.
+            focus_area (FocusArea | None): Focus area of the next drawing, or None for the whole frame.
+
+        Returns:
+            DrawingView: The new drawing.
+        """
+        # Finish the open drawing as it is, so a failed save changes nothing, then apply the change and open the next drawing.
         record, session = drawing.record, self.session
         drawing.finish(None, end=DrawingEnd.RESTARTED, candidate_events=self._list_runner_drops())
         self._close_runner(None)
         self.sheet_stabilizer.reset()
-        self.canvas_size = wanted
+        self.canvas_size, self.focus_area = canvas_size, focus_area
         restarted = self._start_candidate_drawing(session, record.suggestions_enabled, record.study, record.initial_prompt)
         return build_drawing_view(restarted, session.name)
 
@@ -847,7 +889,8 @@ class AppController:
         drawing = session.start_drawing(generator, canvas_width=width, canvas_height=height,
                                         save_interval_seconds=self.save_interval_seconds, follow_detector=self.follow_detector,
                                         study=study, initial_prompt=initial_prompt, pool_policy=self.pool_policy,
-                                        reveal_params=self.reveal_params, sheet_stabilizer=self.sheet_stabilizer)
+                                        reveal_params=self.reveal_params, sheet_stabilizer=self.sheet_stabilizer,
+                                        focus_area=self.focus_area)
         self._latest_reveal, self._newest_frame = None, None
         if generator is not None:
             self._runner = CandidateRunner(generator, drawing, self.pool_policy, self.reveal_params, self.follow_detector,
@@ -1294,10 +1337,11 @@ class AppController:
         # Outside a drawing, show the plain paper canvas, so the sketch is visible before Start.
         drawing = self._find_open_drawing()
         canvas_size = self.canvas_size if drawing is None else (drawing.record.canvas_width, drawing.record.canvas_height)
+        focus_area = self.focus_area if drawing is None else drawing.focus_area
         self._follow_sheet_setup(sketch, rotation, canvas_size)
         try:
             _, payload = encode_frame(sketch) if isinstance(sketch, np.ndarray) else load_sketch_file(sketch)
-            canvas = make_paper_canvas(payload, rotation, *canvas_size, stabilizer=self.sheet_stabilizer)
+            canvas = make_paper_canvas(payload, rotation, *canvas_size, stabilizer=self.sheet_stabilizer, focus_area=focus_area)
             if drawing is None:
                 flattened = flatten_shading(decode_grayscale(canvas.payload))
                 return encode_grayscale_png(flattened, "preview.png", "The sketch preview cannot be encoded as PNG.")[1]

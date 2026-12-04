@@ -548,6 +548,7 @@ class ExperimenterPanel:
     rotation: gr.Dropdown  # Degrees to turn the sketch clockwise
     webcam: gr.Image  # Live webcam preview that streams frames
     upload: gr.Image  # Uploaded sketch file, for dry runs
+    focus_area: gr.Textbox  # Hidden shared focus area as JSON, which ui.js draws over the webcam preview
 
 
 class SketchPage:
@@ -650,6 +651,33 @@ class SketchPage:
             gr.Warning(str(error))
 
         return self.show_canvas_orientation()
+
+    def show_focus_area(self) -> str:
+        """
+        Show the shared focus area as a JSON list, or null for the whole frame, for ui.js to draw.
+        """
+        return json.dumps(self.controller.focus_area)
+
+    def change_focus_area(self, payload: str | None) -> tuple[object, ...]:
+        """
+        Apply a focus area dragged on the camera view, or clear it, after ui.js asked before restarting an open drawing.
+
+        Args:
+            payload (str | None): The focus area as a JSON list of four fractions, or null to clear it.
+
+        Returns:
+            tuple[object, ...]: The shared focus area and an emptied change box.
+        """
+        # During a drawing, the change finishes it and opens the next drawing of the experiment with the new area.
+        try:
+            area = json.loads(payload or "null")
+            self.controller.set_focus_area(None if area is None else tuple(area))
+        except (TypeError, ValueError):
+            print(f"Study page: a focus area could not be read, so it was ignored: {payload!r}", flush=True)
+        except SketchLoopError as error:
+            gr.Warning(str(error))
+
+        return self.show_focus_area(), ""
 
     def turn_preview(self, degrees: int | None) -> gr.Image:
         """
@@ -1022,7 +1050,7 @@ class SketchPage:
     def refresh_status(self, shown_help: HelpSignature | None, shown_progress: str | None,
                        request: gr.Request | None = None) -> tuple[object, ...]:
         """
-        Follow a waiting lasso, the ready count, and the orientation lock on one tick, so each tab sends few requests.
+        Follow a waiting lasso, the ready count, the orientation, and the focus area on one tick, with few requests per tab.
 
         Args:
             shown_help (HelpSignature | None): The status and Another suggestion state this tab shows.
@@ -1030,10 +1058,11 @@ class SketchPage:
             request (gr.Request | None, optional): The tab's request, which names its session. Defaults to None.
 
         Returns:
-            tuple[object, ...]: The status, Another suggestion, its signature, the progress, its text, and the orientation.
+            tuple[object, ...]: Status, Another suggestion, its signature, the progress, its text, orientation, and focus area.
         """
         self.note_tab(request)
-        return *self.refresh_help(shown_help), *self.refresh_progress(shown_progress), self.show_canvas_orientation()
+        return (*self.refresh_help(shown_help), *self.refresh_progress(shown_progress), self.show_canvas_orientation(),
+                self.show_focus_area())
 
     def show_after_reveal(self, choice: str, upload_path: str | None, rotation_degrees: int,
                           calm_line: str | None = None) -> tuple[object, ...]:
@@ -1357,6 +1386,11 @@ class SketchPage:
                         rotation = gr.Dropdown(choices=list(Rotation), value=start_rotation, label="Clockwise rotation",
                                                elem_id="rotation")
 
+                        # The focus area is dragged on the camera view, and its channel to the server is never shown.
+                        focus_area = gr.Textbox(label="Focus area", visible="hidden", elem_id="focus-area")
+                        focus_change = gr.Textbox(label="Focus area change", visible="hidden", elem_id="focus-area-change")
+                        send_focus = gr.Button("Send focus area", visible="hidden", elem_id="focus-area-send")
+
             # The experiment sidebar, from the name and condition down to the suggestions, with the fixed info at the end.
             with gr.Column(scale=1, min_width=STUDY_CONTROLS_WIDTH, elem_id="experimenter", elem_classes="card") as panel:
                 gr.Markdown(f"### {EXPERIMENTER_LABEL}")
@@ -1403,7 +1437,12 @@ class SketchPage:
         experimenter = ExperimenterPanel(panel=panel, name=name, condition=condition, initial_prompt=initial_prompt, start=start,
                                          finish=finish,
                                          status=experimenter_status, capture_notice=capture_notice, source=source,
-                                         orientation=orientation, rotation=rotation, webcam=webcam, upload=upload)
+                                         orientation=orientation, rotation=rotation, webcam=webcam, upload=upload,
+                                         focus_area=focus_area)
+
+        # A focus area dragged on the camera view, or cleared, arrives from ui.js, which asks first during a drawing.
+        send_focus.click(self.change_focus_area, focus_change, [focus_area, focus_change], concurrency_id="session",
+                         concurrency_limit=1, show_progress="hidden")
 
         # Reset suggestions clears the open AI drawing's pieces and hidden candidates and starts generating again.
         reset.click(self.reset_suggestions, participant.shown_drawing, None, concurrency_id="session", concurrency_limit=1,
@@ -1472,12 +1511,12 @@ class SketchPage:
                                   concurrency_id="session", concurrency_limit=1, show_progress="minimal",
                                   show_progress_on=[participant.status])
 
-        # Follow a waiting lasso, the ready count, and the orientation lock in one tick a second, so a suggestion, its
+        # Follow a waiting lasso, the ready count, the orientation, and the focus area in one tick a second, so a suggestion, its
         # absence, progress, or another tab's start shows unasked with few requests per tab.
         status_timer = gr.Timer(1)
         status_timer.tick(self.refresh_status, [participant.shown_help, participant.shown_progress],
                           [participant.status, participant.another, participant.shown_help, *progress_outputs,
-                           experimenter.orientation], show_progress="hidden")
+                           experimenter.orientation, experimenter.focus_area], show_progress="hidden")
 
         # Follow the paper at the capture interval, and save, check the camera, and follow other tabs at the save interval.
         frame_timer = gr.Timer(self.capture_interval_seconds)
@@ -1487,8 +1526,9 @@ class SketchPage:
         capture_timer.tick(self.save_study_capture, [*sketch_inputs, experimenter.capture_notice, participant.shown_drawing],
                            capture_outputs, concurrency_id="drawing-capture", concurrency_limit=1, show_progress="hidden")
 
-        # Restore the latest drawing, its ready count, and the orientation on load, and forget a tab once it closes.
+        # Restore the drawing, its ready count, the orientation, and the focus area on load, and forget a tab once it closes.
         app.load(self.show_canvas_orientation, None, [experimenter.orientation])
+        app.load(self.show_focus_area, None, [experimenter.focus_area])
         app.load(self.restore_study_view, None, state_outputs)
         app.load(self.refresh_progress, [participant.shown_progress], progress_outputs)
         app.unload(self.forget_tab)

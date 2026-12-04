@@ -15,6 +15,7 @@ from sketchloop.backends.diffusers import GenerationMode, TorchPrecision
 from sketchloop.components import FAKE_BACKEND, GENERATORS, NO_RUN_SKETCH_MESSAGE, check_component_names
 from sketchloop.domain import Rotation
 from sketchloop.experiments import EXPERIMENT_NAME_RULE, StudyCondition, is_experiment_name
+from sketchloop.preprocessing import FocusArea, find_focus_area_problem
 from sketchloop.settings import (ORIENTATIONS, PAGE_SOURCES, Settings, SettingsError, check_candidate_settings,
                                  find_settings_file, load_settings, override_settings)
 
@@ -70,6 +71,7 @@ FLAG_SETTINGS: Final[dict[str, dict[str, str]]] = {
         "experiment": "ui.experiment",
         "condition": "ui.condition",
         "initial_prompt": "ui.initial_prompt",
+        "focus_area": "ui.focus_area",
         "show_hidden_images": "debug.show_hidden_images",
         "temporary_runs": "debug.temporary_runs",
     },
@@ -147,6 +149,25 @@ def parse_prompt(text: str) -> str:
         raise argparse.ArgumentTypeError("must not be blank")
 
     return text
+
+
+def parse_focus_area(text: str) -> FocusArea | None:
+    """
+    Read a focus area written as x,y,width,height fractions of the turned frame, or none for the whole frame.
+    """
+    if text.strip().lower() == "none":
+        return None
+
+    # Refuse anything but four numbers that fit in the frame, naming the problem as the settings file does.
+    try:
+        values = tuple(float(part) for part in text.split(","))
+    except ValueError:
+        values = ()
+    problem = find_focus_area_problem(values)
+    if problem is not None:
+        raise argparse.ArgumentTypeError(f"{problem}, got {text}")
+
+    return values
 
 
 def check_run_flags(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -274,6 +295,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ui_parser.add_argument("--experiment", type=parse_experiment_name, default=unset, help="experiment name the page starts with. With --condition and --initial-prompt, the drawing opens at launch")  # noqa: E501
     ui_parser.add_argument("--condition", choices=list(StudyCondition), default=unset, help="study condition the page starts with. Defaults to no choice")  # noqa: E501
     ui_parser.add_argument("--initial-prompt", type=parse_prompt, default=unset, help="Initial prompt the page starts with. Defaults to empty")  # noqa: E501
+    ui_parser.add_argument("--focus-area", type=parse_focus_area, default=unset, help="camera area to find the sheet in, as x,y,width,height fractions of the turned frame such as 0.1,0.05,0.8,0.9, or none. Defaults to the whole frame")  # noqa: E501
     ui_parser.add_argument("--show-hidden-images", action=argparse.BooleanOptionalAction, default=unset, help="show the open drawing's hidden candidate images below the experimenter controls. Defaults to off")  # noqa: E501
     ui_parser.add_argument("--temporary-runs", action=argparse.BooleanOptionalAction, default=unset, help="save runs in a temporary folder that is deleted when the server stops. Defaults to off")  # noqa: E501
 

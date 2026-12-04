@@ -212,6 +212,33 @@ def photograph_cut_sheet(with_hand: bool, with_shadow: bool = False) -> bytes:
     return cv2.imencode(".png", photo)[1].tobytes()
 
 
+def test_paper_canvas_looks_for_the_sheet_only_in_the_focus_area() -> None:
+    """
+    A larger light board beside the sheet wins the whole frame, while a focus area on the sheet finds the sheet's corners.
+    """
+    sheet_corners = [(440, 160), (760, 150), (770, 410), (430, 420)]
+    photo = cv2.imdecode(np.frombuffer(photograph_sheet(sheet_corners), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    cv2.rectangle(photo, (30, 50), (380, 550), 215, -1)
+    payload = cv2.imencode(".png", photo)[1].tobytes()
+    whole = make_paper_canvas(payload, 0, *CANVAS_SIZE)
+    focused = make_paper_canvas(payload, 0, *CANVAS_SIZE, focus_area=(0.5, 0.0, 0.5, 1.0))
+
+    # Without a focus area the board is taken as the sheet, since it is the largest light region.
+    whole_left = max(x for x, _ in whole.geometry.corners)
+    assert whole_left < 400, f"The board left of x 400 must win the whole frame, got corners {whole.geometry.corners}"
+
+    # The focus area's crop is recorded in frame pixels, before the paper is isolated.
+    step_names = [step.name for step in focused.steps]
+    assert step_names[2:4] == ["crop_to_focus_area", "isolate_paper"], f"Unexpected steps {step_names}"
+    crop = dict(focused.steps[2].params)
+    assert crop == {"x": 400, "y": 0, "width": 400, "height": 600, "frame_width": 800, "frame_height": 600}, f"Bad {crop}"
+
+    # Inside the focus area the sheet's own corners are found, shifted by the crop's left edge.
+    found = sorted((round(x) + 400, round(y)) for x, y in focused.geometry.corners)
+    worst = max(abs(fx - sx) + abs(fy - sy) for (fx, fy), (sx, sy) in zip(found, sorted(sheet_corners)))
+    assert worst <= 6, f"Expected the sheet's corners {sorted(sheet_corners)}, got {found}"
+
+
 def test_paper_canvas_without_corners_crops_to_the_paper_and_fills_a_hand() -> None:
     """
     A sheet cut by the frame is cropped to the paper's box, and a hand reaching in from the edge is filled and marked.

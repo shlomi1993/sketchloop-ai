@@ -27,8 +27,8 @@ from sketchloop.experiments.drawings import PART_COLORS
 from sketchloop.follow import (MIN_OCCLUDER_SHARE, PROVISIONAL_RULE, AlignedStrokeFollowDetector, CaptureScores,
                                FollowDetector, FollowMethod, describe_follow_method, make_ellipse)
 from sketchloop.line_parts import count_skeleton_pixels
-from sketchloop.preprocessing import (PaperCanvas, SheetStabilizer, decode_grayscale, encode_grayscale_png, flatten_shading,
-                                      make_paper_canvas)
+from sketchloop.preprocessing import (FocusArea, PaperCanvas, SheetStabilizer, decode_grayscale, encode_grayscale_png,
+                                      flatten_shading, make_paper_canvas)
 from sketchloop.reveal import (CandidateFit, RevealedLines, RevealParams, describe_reveal_params, fill_lasso, find_dismissed,
                                find_hidden_area, find_sketch_strokes, fit_to_sketch, keep_thin_strokes, place_candidate,
                                rank_reveals, reveal_lines)
@@ -220,7 +220,7 @@ class GuidedDrawing:
                  canvas_width: int, canvas_height: int, save_interval_seconds: float,
                  follow_detector: FollowDetector | None = None, study: DrawingStudy | None = None, initial_prompt: str = "",
                  pool_policy: PoolPolicy | None = None, reveal_params: RevealParams | None = None,
-                 sheet_stabilizer: SheetStabilizer | None = None) -> None:
+                 sheet_stabilizer: SheetStabilizer | None = None, focus_area: FocusArea | None = None) -> None:
         """
         Create and save an open drawing with its Initial prompt and an empty Guidance prompt as version 1.
 
@@ -239,6 +239,8 @@ class GuidedDrawing:
             reveal_params (RevealParams | None): Reveal settings or None for the default.
             sheet_stabilizer (SheetStabilizer | None): Holder of the sheet every canvas is cut by, or None to cut each
                 canvas by its own frame's sheet.
+            focus_area (FocusArea | None): Area of the turned frame every canvas looks for the sheet in, or None for the
+                whole frame.
 
         Returns:
             None: None.
@@ -249,6 +251,7 @@ class GuidedDrawing:
         self.pool_policy = pool_policy or PoolPolicy()
         self.reveal_params = reveal_params or RevealParams()
         self.sheet_stabilizer = sheet_stabilizer
+        self.focus_area = focus_area
         self._lock = threading.Lock()
         self._started = time.monotonic()
         self._pending_files: dict[str, bytes] = {}
@@ -502,7 +505,7 @@ class GuidedDrawing:
         canvas, error = None, None
         try:
             canvas = make_paper_canvas(captured.payload, rotation, self._record.canvas_width, self._record.canvas_height,
-                                       stabilizer=self.sheet_stabilizer)
+                                       stabilizer=self.sheet_stabilizer, focus_area=self.focus_area)
         except Exception as caught:
             error = caught
         timings = {CAPTURE_TIMING: captured.capture_seconds, SuggestionStage.CANVAS: time.perf_counter() - started}

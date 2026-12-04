@@ -4,14 +4,15 @@ Sketch preprocessing that straightens, crops, normalizes, and resizes a photogra
 
 import cv2
 import hashlib
+import math
 import numpy as np
 import threading
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Final
+from typing import Final, TypeAlias
 
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import ColorMode, ControlValue, ImageRef, Rotation
@@ -61,6 +62,11 @@ CANVAS_FILLED_FILE: Final = "canvas-filled.png"
 SHEET_SHIFT_TOLERANCE_RATIO: Final = 0.02
 SHEET_TILT_TOLERANCE_DEGREES: Final = 2.0
 SHEET_SWITCH_FRAMES: Final = 4
+
+# Left, top, width, and height of the camera frame area the sheet is looked for in, as fractions of the turned frame, and
+# how far past the frame's edge a sum of fractions may round, as from a browser's floating-point arithmetic.
+FocusArea: TypeAlias = tuple[float, float, float, float]
+FOCUS_AREA_TOLERANCE: Final = 1e-6
 
 # OpenCV rotation codes by clockwise angle in degrees.
 ROTATE_CODES: Final = {
@@ -117,7 +123,7 @@ class PaperCanvas:
     """
     image: ImageRef  # Grayscale paper frame at the canvas size, path "canvas.png" until the caller places it
     payload: bytes  # PNG bytes of the image
-    steps: tuple[PreprocessingStep, ...]  # grayscale, rotate, isolate_paper, crop_to_paper when used, fit_to_canvas
+    steps: tuple[PreprocessingStep, ...]  # Ordered steps, with crop_to_focus_area and crop_to_paper only when used
     filled: ImageRef  # Mode L mask at the canvas size, 255 where the canvas was filled in rather than seen on the paper
     filled_payload: bytes  # PNG bytes of the filled mask
     geometry: SheetGeometry | None = None  # Sheet geometry the canvas was cut by, or None for a canvas not made from a frame
@@ -1001,8 +1007,61 @@ def flatten_shading(gray: np.ndarray) -> np.ndarray:
     return np.where(flattened >= SHADING_WHITE_CUTOFF, SHADING_PAPER_LEVEL, flattened).astype(np.uint8)
 
 
+def find_focus_area_problem(values: Sequence[object]) -> str | None:
+    """
+    Say what is wrong with a focus area, or return None when it is four fractions that fit in the frame.
+
+    Args:
+        values (Sequence[object]): Left, top, width, and height as fractions of the turned frame.
+
+    Returns:
+        str | None: The problem, worded to follow the setting's name, or None when the area is valid.
+    """
+    # Four finite numbers, where a TOML or JSON boolean is not a number.
+    numbers = [value for value in values if isinstance(value, int | float) and not isinstance(value, bool)]
+    if len(values) != 4 or len(numbers) != 4 or not all(math.isfinite(number) for number in numbers):
+        return "must be four numbers x, y, width, and height"
+
+    # A start inside the frame, a size above 0, and an end at the frame's edge at most.
+    x, y, width, height = numbers
+    if not (0 <= x < 1 and 0 <= y < 1 and width > 0 and height > 0):
+        return "must have x and y from 0 to below 1, and width and height above 0"
+
+    if x + width > 1 + FOCUS_AREA_TOLERANCE or y + height > 1 + FOCUS_AREA_TOLERANCE:
+        return "must fit in the frame, with x + width and y + height at most 1"
+
+    return None
+
+
+def crop_to_focus_area(rotated: np.ndarray, focus_area: FocusArea) -> tuple[np.ndarray, dict[str, ControlValue]]:
+    """
+    Cut the turned frame down to the focus area, keeping at least one pixel each way.
+
+    Args:
+        rotated (np.ndarray): Upright grayscale frame.
+        focus_area (FocusArea): Left, top, width, and height as fractions of the frame.
+
+    Returns:
+        tuple[np.ndarray, dict[str, ControlValue]]: The cropped frame, and its box in frame pixels with the frame's size.
+    """
+    frame_height, frame_width = rotated.shape
+    x, y, width, height = focus_area
+    left, top = min(round(x * frame_width), frame_width - 1), min(round(y * frame_height), frame_height - 1)
+    right = min(max(round((x + width) * frame_width), left + 1), frame_width)
+    bottom = min(max(round((y + height) * frame_height), top + 1), frame_height)
+    params: dict[str, ControlValue] = {
+        "x": left,
+        "y": top,
+        "width": right - left,
+        "height": bottom - top,
+        "frame_width": frame_width,
+        "frame_height": frame_height,
+    }
+    return rotated[top:bottom, left:right], params
+
+
 def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int,
-                      stabilizer: SheetStabilizer | None = None) -> PaperCanvas:
+                      stabilizer: SheetStabilizer | None = None, focus_area: FocusArea | None = None) -> PaperCanvas:
     """
     Straighten and resize the physical sheet into a fixed grayscale canvas.
 
@@ -1013,6 +1072,8 @@ def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int,
         height (int): Canvas height in pixels.
         stabilizer (SheetStabilizer | None, optional): Holds the sheet the canvas is cut by across frames, or None
             to cut by this frame's own sheet. Defaults to None.
+        focus_area (FocusArea | None, optional): Area of the turned frame to look for the sheet in, or None for the
+            whole frame. Defaults to None.
 
     Returns:
         PaperCanvas: Rectified canvas, filled-area mask, preprocessing metadata, and the sheet used.
@@ -1030,9 +1091,15 @@ def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int,
         PreprocessingStep(name="rotate", params={"degrees_clockwise": rotation}),
     ]
 
+    # Look for the sheet only inside the focus area, keeping the whole frame's pixel scale, since the camera's resolution
+    # sets how thick strokes and edges are.
+    pixel_scale = max(rotated.shape) / REFERENCE_LONG_SIDE_PIXELS
+    if focus_area is not None:
+        rotated, focus_params = crop_to_focus_area(rotated, focus_area)
+        steps.append(PreprocessingStep(name="crop_to_focus_area", params=focus_params))
+
     # Find this frame's sheet, then cut the canvas by the stabilizer's held sheet when one is given, so a still setup gives a
     # still canvas while hands, shadows, and exposure move the frame's own detection.
-    pixel_scale = max(rotated.shape) / REFERENCE_LONG_SIDE_PIXELS
     detected, detected_sheet = find_sheet_geometry(rotated, rotation, pixel_scale)
     geometry = stabilizer.hold(detected) if stabilizer is not None else detected
     flattened, outline, sheet_params = place_sheet(rotated, geometry, detected, detected_sheet, pixel_scale)

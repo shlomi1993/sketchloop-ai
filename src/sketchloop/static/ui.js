@@ -217,17 +217,147 @@ window.sketchloop = {
         return document.querySelector("#lasso-gesture textarea, #lasso-gesture input");
     },
 
-    // Write the gesture into the hidden box so Gradio reads it, then press the hidden button.
-    sendGesture(gesture) {
-        const box = this.gestureBox();
-        const send = document.getElementById("lasso-send");
+    // Write the gesture or focus area into its hidden box so Gradio reads it, then press the hidden button.
+    sendGesture(gesture, boxId = "lasso-gesture", sendId = "lasso-send") {
+        const box = document.querySelector(`#${boxId} textarea, #${boxId} input`);
+        const send = document.getElementById(sendId);
         if (!box || !send) {
-            console.warn("SketchLoop could not send the gesture, since the page has no gesture box or send button.");
+            console.warn(`SketchLoop could not send to ${boxId}, since the page has no such box or send button.`);
             return;
         }
         box.value = JSON.stringify(gesture);
         box.dispatchEvent(new Event("input", {bubbles: true}));
         (send.tagName === "BUTTON" ? send : send.querySelector("button"))?.click();
+    },
+
+    // Keep the focus area drawn over the camera view, on a layer that lets the pointer through to the video and its controls.
+    syncFocusLayer() {
+        const webcam = document.getElementById("webcam");
+        if (!webcam) return;
+        let layer = webcam.querySelector("canvas.focus-layer");
+        if (!layer) {
+            layer = document.createElement("canvas");
+            layer.className = "focus-layer";
+            webcam.addEventListener("pointerdown", event => this.beginFocus(event));
+            webcam.addEventListener("pointermove", event => this.extendFocus(event));
+            webcam.addEventListener("pointerup", event => this.endFocus(event));
+            webcam.addEventListener("pointercancel", () => { this.focusDrag = null; this.drawFocus(); });
+            webcam.addEventListener("contextmenu", event => this.clearFocus(event));
+            webcam.style.position = "relative";
+            webcam.appendChild(layer);
+        }
+        const box = webcam.getBoundingClientRect();
+        Object.assign(layer, {width: Math.round(box.width), height: Math.round(box.height)});
+
+        // Forget a sent area once the server answered, which empties the change box, or after a few seconds without an answer.
+        const change = document.querySelector("#focus-area-change textarea, #focus-area-change input");
+        if (this.focusSent && (change?.value === "" || Date.now() - this.focusSent.at > 5000)) this.focusSent = null;
+        this.drawFocus();
+    },
+
+    // Find where the turned frame shows on screen. The video fits its box and is turned by the rotation class around its
+    // center, so a quarter turn swaps the shown sides.
+    frameBox() {
+        const webcam = document.getElementById("webcam");
+        const video = webcam?.querySelector("video");
+        if (!video?.videoWidth || !video.offsetWidth) return null;
+        const degrees = Number([...webcam.classList].find(name => name.startsWith("rotate-"))?.slice(7) ?? 0);
+        const scale = Math.min(video.offsetWidth / video.videoWidth, video.offsetHeight / video.videoHeight);
+        let [width, height] = [video.videoWidth * scale, video.videoHeight * scale];
+        if (degrees % 180) [width, height] = [height, width];
+        const box = video.getBoundingClientRect();
+        return {left: box.left + (box.width - width) / 2, top: box.top + (box.height - height) / 2, width, height};
+    },
+
+    // Map a pointer to fractions of the turned frame, kept inside it.
+    toFramePoint(event, box) {
+        const clamp = value => Math.min(Math.max(value, 0), 1);
+        return [clamp((event.clientX - box.left) / box.width), clamp((event.clientY - box.top) / box.height)];
+    },
+
+    // Draw the area being dragged, else the one sent, else the shared one, dashed in indigo over a white line so it reads
+    // on any picture.
+    drawFocus() {
+        const layer = document.querySelector("#webcam canvas.focus-layer");
+        if (!layer) return;
+        const context = layer.getContext("2d");
+        context.clearRect(0, 0, layer.width, layer.height);
+        const area = this.focusDrag ? this.spanFocus(this.focusDrag) : this.currentFocus();
+        const box = this.frameBox();
+        if (!area || !box) return;
+        const origin = layer.getBoundingClientRect();
+        const rectangle = [box.left - origin.left + area[0] * box.width, box.top - origin.top + area[1] * box.height,
+                           area[2] * box.width, area[3] * box.height];
+        for (const [dash, strokeStyle, lineWidth] of [[[], "rgba(255, 255, 255, 0.8)", 5], [[10, 7], "#4f46e5", 3]]) {
+            context.setLineDash(dash);
+            Object.assign(context, {strokeStyle, lineWidth});
+            context.strokeRect(...rectangle);
+        }
+    },
+
+    // The area last sent, else the shared one, or null when there is none.
+    currentFocus() {
+        if (this.focusSent) return this.focusSent.area;
+        try {
+            return JSON.parse(document.querySelector("#focus-area textarea, #focus-area input")?.value || "null");
+        } catch {
+            return null;
+        }
+    },
+
+    // Turn a drag's two corners into x, y, width, and height, rounded so they still fit in the frame.
+    spanFocus(drag) {
+        const round = value => Math.round(value * 10000) / 10000;
+        const [left, right] = [drag.start[0], drag.end[0]].sort((first, second) => first - second).map(round);
+        const [top, bottom] = [drag.start[1], drag.end[1]].sort((first, second) => first - second).map(round);
+        return [left, top, round(right - left), round(bottom - top)];
+    },
+
+    // Only a left press on the video starts a drag, so Gradio's own webcam controls keep working.
+    beginFocus(event) {
+        const box = this.frameBox();
+        if (event.button !== 0 || event.target.tagName !== "VIDEO" || !box) return;
+        event.target.setPointerCapture(event.pointerId);
+        const point = this.toFramePoint(event, box);
+        this.focusDrag = {start: point, end: point, box};
+        event.preventDefault();
+    },
+
+    extendFocus(event) {
+        if (!this.focusDrag) return;
+        this.focusDrag.end = this.toFramePoint(event, this.focusDrag.box);
+        this.drawFocus();
+    },
+
+    // A drag too small to frame a sheet, such as a click, changes nothing.
+    endFocus(event) {
+        const drag = this.focusDrag;
+        if (!drag) return;
+        drag.end = this.toFramePoint(event, drag.box);
+        this.focusDrag = null;
+        const area = this.spanFocus(drag);
+        if (area[2] < 0.05 || area[3] < 0.05) this.drawFocus();
+        else this.requestFocus(area);
+    },
+
+    // Ask before a change restarts an open drawing, which the locked experiment name marks, then send it, or null to clear.
+    requestFocus(area) {
+        const open = document.querySelector("#experimenter .locked-field");
+        const message = "Changing the focus area finishes this drawing and starts a new one in the same experiment. Continue?";
+        if (open && !window.confirm(message)) {
+            this.drawFocus();
+            return;
+        }
+        this.focusSent = {area, at: Date.now()};
+        this.drawFocus();
+        this.sendGesture(area, "focus-area-change", "focus-area-send");
+    },
+
+    // A right click on the video clears the area, asking like a drag, and never opens the browser's menu there.
+    clearFocus(event) {
+        if (event.target.tagName !== "VIDEO") return;
+        event.preventDefault();
+        if (!this.focusDrag && this.currentFocus()) this.requestFocus(null);
     },
 
     // Start the stream each time the webcam input becomes visible, including the first time, unless the page settings
@@ -240,6 +370,7 @@ window.sketchloop = {
             wasVisible = isVisible;
             this.syncThemeControls();
             this.syncLassoLayer();
+            this.syncFocusLayer();
         }, 500);
     },
 };
