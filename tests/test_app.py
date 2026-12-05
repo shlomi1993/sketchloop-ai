@@ -389,7 +389,7 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     shown = {"experiment": "p1_car", "drawing_number": 1}
     controller.preview_guided_sketch(sheet_frame, rotation=0)
     pooled = wait_until(lambda: controller.describe_candidates().pool_count >= 1)
-    image, position, caption = controller.show_hidden_image(0)
+    image, position = controller.show_hidden_image(0)
     newest = controller.find_newest_hidden_id()
     controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
     revealed = wait_for_outcome(controller, RevealOutcome.REVEALED)
@@ -397,7 +397,7 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     # The hidden images view shows the newest pooled image cropped to the canvas.
     width, height = controller.canvas_size
     assert pooled and image.shape == (height, width, 3) and newest is not None, f"Expected a canvas image, got {image.shape}"
-    assert position == 1 and caption.startswith("Hidden image 1 of "), f"Unexpected hidden image caption {caption!r}"
+    assert position == 1, f"Expected the newest image first, got position {position}"
 
     # A paused reset empties the pool and the sketch view, and the pool stays empty while paused, even with a new frame.
     controller.set_generation_paused(True)
@@ -407,7 +407,7 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     status = controller.describe_candidates()
     hidden = (controller.show_hidden_image(0), controller.find_newest_hidden_id())
     after_reset = (revealed, status.pool_count, status.visible_reveals, *hidden)
-    assert after_reset == (RevealOutcome.REVEALED, 0, 0, (None, 0, "No hidden images yet."), None), f"Got {after_reset}"
+    assert after_reset == (RevealOutcome.REVEALED, 0, 0, (None, 0), None), f"Got {after_reset}"
 
     # Resume fills the new pool, and the record ends the shown piece and drops the old pool as reset.
     controller.set_generation_paused(False)

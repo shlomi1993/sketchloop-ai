@@ -808,7 +808,7 @@ class AppController:
         pool = runner.snapshot() if runner is not None else ()
         return pool[-1].id if pool else None
 
-    def show_hidden_image(self, index: int) -> tuple[np.ndarray | None, int, str]:
+    def show_hidden_image(self, index: int) -> tuple[np.ndarray | None, int]:
         """
         Return the open drawing's hidden image at the index, newest first and wrapping around, for the hidden images view.
 
@@ -816,21 +816,21 @@ class AppController:
             index (int): Position from the newest image, wrapped around the pool.
 
         Returns:
-            tuple[np.ndarray | None, int, str]: The RGB image cropped to the canvas, its 1-based position, and a
-                caption, or None, 0, and a caption without hidden images.
+            tuple[np.ndarray | None, int]: The RGB image cropped to the canvas and its 1-based position, or None and 0
+                without hidden images.
         """
         # Read the pool's images as generated, cropped to the canvas, newest first.
         runner = self._runner
         pool = list(reversed(runner.snapshot())) if runner is not None else []
         if not pool:
-            return None, 0, "No hidden images yet."
+            return None, 0
 
         position = index % len(pool)
         result = pool[position].result
         left, top, width, height = result.canvas_box
         bgr = cv2.imdecode(np.frombuffer(result.payloads[result.output.path], np.uint8), cv2.IMREAD_COLOR)
         rgb = cv2.cvtColor(bgr[top:top + height, left:left + width], cv2.COLOR_BGR2RGB)
-        return rgb, position + 1, f"Hidden image {position + 1} of {len(pool)}, newest first. Click it for the next one."
+        return rgb, position + 1
 
     def describe_candidates(self) -> CandidateStatusView:
         """

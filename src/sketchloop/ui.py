@@ -1340,11 +1340,11 @@ class SketchPage:
             shown_id (str | None): ID of the newest hidden image the view showed, or None.
 
         Returns:
-            tuple[object, ...]: The image, its position, its caption, and the newest ID, or skips when nothing is new.
+            tuple[object, ...]: The image, its position, and the newest ID, or skips when nothing is new.
         """
         newest = self.controller.find_newest_hidden_id()
         if newest is None or newest == shown_id:
-            return gr.skip(), gr.skip(), gr.skip(), gr.skip()
+            return gr.skip(), gr.skip(), gr.skip()
 
         return (*self.controller.show_hidden_image(0), newest)
 
@@ -1452,9 +1452,8 @@ class SketchPage:
                 if self.show_hidden_images:
                     gr.Markdown("### Hidden images")
                     hidden_index, hidden_newest = gr.State(0), gr.State(None)
-                    hidden_caption = gr.Markdown("The newest hidden image appears here. Click it for the next one.")
                     hidden_image = gr.Image(label="Hidden image", interactive=False, height=300)
-                    hidden_outputs = [hidden_image, hidden_index, hidden_caption]
+                    hidden_outputs = [hidden_image, hidden_index]
                     hidden_image.select(self.controller.show_hidden_image, hidden_index, hidden_outputs, show_progress="hidden")
                     gr.Timer(2).tick(self.show_newest_hidden_image, hidden_newest, [*hidden_outputs, hidden_newest],
                                      show_progress="hidden")
