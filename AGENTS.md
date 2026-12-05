@@ -111,6 +111,7 @@ Run the checks and review the full diff before committing. Ignoring a file does 
 - Run the check script as its own command and read a passing result before any commit or push. Never pipe it through `tail` or chain it into `git commit`, because the pipe's exit code hides a failure.
 - Before committing, show the owner the commit sequence as a numbered list of commit messages, each with a nested list of its files, and wait for a fresh approval, even if a plan was approved earlier. After approval, make the commits one by one, then ask for a separate approval before pushing.
 - Write each commit message as one sentence, with no body and no co-author or other attribution trailer.
+- Before showing the commit sequence, check `docs/call-graph.html` against the diff for every changed module, function, handler, call, and user-facing behavior, update it in the commit whose change it describes, and say in the plan that it was checked. An agent that can publish the owner's call graph artifact republishes it from this file before every approved push.
 
 ## Definition of done
 
