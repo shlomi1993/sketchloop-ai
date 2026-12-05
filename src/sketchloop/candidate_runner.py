@@ -32,7 +32,6 @@ from sketchloop.reveal import (CandidateFit, RevealParams, decode_candidate, fin
 IDLE_WAIT_SECONDS: Final = 0.5  # The thread looks for work at least this often while idle
 RECENT_JOB_COUNT: Final = 5  # Latest candidates whose durations give the typical time of a job
 SKETCHING_HOLD_SECONDS: Final = 1.0  # The sketching light stays on this long after the last change, across quiet frames
-HAND_MOTION_SHARE: Final = 0.01  # Share of the canvas a hand's outline must move between frames to light the sketching light
 
 
 class RunnerState(StrEnum):
@@ -212,7 +211,7 @@ class CandidateRunner:
         self._pool: tuple[PooledCandidate, ...] = ()
         self._latest: Observation | None = None  # Newest observed frame
         self._latest_occluders: np.ndarray | None = None  # Hands and shadows covering the newest frame's paper
-        self._last_active_at: float | None = None  # Clock time strokes changed or a hand moved, None before either
+        self._last_active_at: float | None = None  # Clock time strokes changed or a hand was on the sheet, None before either
         self._settled: Observation | None = None  # Frame at the latest settle, which jobs and pool upkeep use
         self._fitted_to: Observation | None = None  # Settled frame the pool's fits belong to
         self._fits: dict[str, CandidateFit | None] | None = None  # Fits to that frame by candidate ID, None without strokes
@@ -268,12 +267,13 @@ class CandidateRunner:
                     if not self._closed:
                         self._wake.wait(IDLE_WAIT_SECONDS)
 
-    def observe(self, canvas: PaperCanvas) -> None:
+    def observe(self, canvas: PaperCanvas, hand_on_sheet: bool = False) -> None:
         """
         Observe a new canvas, skipping it while another canvas is still being observed.
 
         Args:
             canvas (PaperCanvas): Paper canvas of the newest frame.
+            hand_on_sheet (bool, optional): Whether a hand was found on the sheet in the frame. Defaults to False.
 
         Returns:
             None: No return value.
@@ -283,16 +283,17 @@ class CandidateRunner:
             return
 
         try:
-            self._observe(canvas)
+            self._observe(canvas, hand_on_sheet)
         finally:
             self._observing.release()
 
-    def _observe(self, canvas: PaperCanvas) -> None:
+    def _observe(self, canvas: PaperCanvas, hand_on_sheet: bool) -> None:
         """
         Note whether the frame is active, and on a settle queue a batch when enough was drawn since the latest batch.
 
         Args:
             canvas (PaperCanvas): Paper canvas of the newest frame.
+            hand_on_sheet (bool): Whether a hand was found on the sheet in the frame.
 
         Returns:
             None: No return value.
@@ -303,14 +304,14 @@ class CandidateRunner:
         observation = self._observe_canvas(canvas, at)
         occluders = find_occluders(decode_grayscale(canvas.payload))
         previous, previous_occluders = self._latest, self._latest_occluders
-        moved = hand_moved = 0
+        moved = 0
         if previous is not None and previous_occluders is not None:
             moved = count_moved_stroke_pixels(previous.strokes, observation.strokes, occluders | previous_occluders)
-            hand_moved = int(np.count_nonzero(occluders ^ previous_occluders))
         active = moved > ACTIVITY_STROKE_PIXELS
 
-        # The sketching light also follows a moving hand, since fresh strokes stay hidden under the hand that draws them.
-        sketching = active or hand_moved > HAND_MOTION_SHARE * occluders.size
+        # The sketching light also follows a hand on the sheet, since fresh strokes stay hidden under the hand that draws
+        # them, while a shadow, which only darkens the paper, lights it only by changing strokes.
+        sketching = active or hand_on_sheet
         with self._lock:
             if self._closed:
                 return

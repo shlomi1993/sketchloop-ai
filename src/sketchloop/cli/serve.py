@@ -18,8 +18,31 @@ from sketchloop.app import AppController
 from sketchloop.cli.common import make_configured_generator
 from sketchloop.components import (make_candidate_generator, make_evaluator, make_pool_policy, make_preprocessor,
                                    make_reveal_params, make_store)
+from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import StudyCondition
+from sketchloop.hands import HandDetector, PalmDetector
 from sketchloop.settings import Settings, UiSettings
+
+
+def make_hand_detector(settings: Settings, console: Console) -> HandDetector | None:
+    """
+    Load the palm detector the debug sketching light follows, or warn and return None when it is off or not downloaded.
+
+    Args:
+        settings (Settings): Effective settings.
+        console (Console): Console used for output.
+
+    Returns:
+        HandDetector | None: The detector, or None to light only on changing strokes.
+    """
+    if not settings.debug.show_sketching_light:
+        return None
+
+    try:
+        return PalmDetector(settings.models.dir)
+    except SketchLoopError as error:
+        console.print(f"{error} The sketching light follows strokes only.", style="yellow", markup=False, soft_wrap=True)
+        return None
 
 
 def make_controller(settings: Settings, console: Console) -> AppController:
@@ -43,7 +66,8 @@ def make_controller(settings: Settings, console: Console) -> AppController:
                          save_interval_seconds=drawing.save_interval_seconds,
                          candidate_generator=make_candidate_generator(settings),
                          pool_policy=make_pool_policy(settings.candidates),
-                         reveal_params=make_reveal_params(settings.candidates))
+                         reveal_params=make_reveal_params(settings.candidates),
+                         hand_detector=make_hand_detector(settings, console))
 
 
 def announce_study_mode(controller: AppController, console: Console) -> None:

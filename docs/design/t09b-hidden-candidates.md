@@ -279,7 +279,7 @@ The `frontend-developer` owns these details, and the `ux-reviewer` checks them.
 - **Buttons:** Another suggestion for the latest lasso, shown only in an open AI drawing, and Reset Suggestions and Pause or Resume Suggestions in one row of the experimenter column. A drawing without AI has nothing to reset, which the controller explains.
 - **Orientation:** changing it during a drawing asks for confirmation, then restarts the drawing.
 - **Status:** a timer reads `describe_candidates` for the participant's status line and the experimenter's alert, while the overlay arrives with each preview.
-- **Debug view:** with `show_hidden_images`, the open drawing's hidden images show below the experimenter controls. With `show_sketching_light`, a round light under the sketch view's help icon turns green while the camera sees strokes change or a hand move, and goes out about a second after both stop.
+- **Debug view:** with `show_hidden_images`, the open drawing's hidden images show below the experimenter controls. With `show_sketching_light`, a round light under the sketch view's help icon turns green while the camera sees strokes change or a palm on the sheet, and goes out about a second after both stop. A palm detector finds hands by shape, so shadows do not light it ([ADR 0035](../decisions/0035-palm-detection-for-the-sketching-light.md)).
 
 Touch input is out of scope, and the overlay uses pointer events so it can be added later without a contract change.
 

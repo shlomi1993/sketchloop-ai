@@ -7,11 +7,15 @@ import sys
 
 from pathlib import Path
 
+from rich.console import Console
+
 from sketchloop.app import AppController
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.cli import main
+from sketchloop.cli.serve import make_hand_detector
 from sketchloop.experiments import StudyCondition
+from sketchloop.settings import DebugSettings, ModelsSettings, Settings
 
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
@@ -143,3 +147,19 @@ def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path,
 
     # Without an Initial prompt, the name and condition only fill the page, so no drawing opens.
     assert partial_exit == 0 and partial_view is None, f"A partial set must not open a drawing, got {partial_view}"
+
+
+def test_sketching_light_loads_the_palm_detector_only_in_debug(tmp_path: Path) -> None:
+    """
+    The palm detector is loaded only for the debug sketching light, and a missing model leaves the light to strokes with a
+    warning instead of stopping the server.
+    """
+    console = Console(record=True, width=200)
+    light_off = Settings(models=ModelsSettings(dir=tmp_path))
+    light_on = Settings(models=ModelsSettings(dir=tmp_path), debug=DebugSettings(show_sketching_light=True))
+    detectors = (make_hand_detector(light_off, console), make_hand_detector(light_on, console))
+
+    # Neither setting gives a detector, and only the light without its model is warned about.
+    output = console.export_text()
+    assert detectors == (None, None), f"Expected no detector without the light or the model, got {detectors}"
+    assert output.count("palm detector is not downloaded") == 1 and "follows strokes only" in output, f"Bad warning {output}"

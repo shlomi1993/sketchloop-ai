@@ -28,6 +28,7 @@ from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REAS
                                     check_experiment_name)
 from sketchloop.follow import AlignedStrokeFollowDetector, CaptureScores, FollowDetector
 from sketchloop.generation import Generator
+from sketchloop.hands import HandDetector, find_hand_on_sheet
 from sketchloop.preprocessing import (FocusArea, PaperCanvas, Preprocessor, SheetStabilizer, encode_grayscale_png,
                                       find_focus_area_problem, flatten_shading, make_paper_canvas)
 from sketchloop.reveal import RevealParams, check_lasso
@@ -247,7 +248,8 @@ class AppController:
                  canvas_size: tuple[int, int] = DEFAULT_CANVAS_SIZE,
                  save_interval_seconds: float = DEFAULT_SAVE_INTERVAL_SECONDS,
                  follow_detector: FollowDetector | None = None, candidate_generator: CandidateGenerator | None = None,
-                 pool_policy: PoolPolicy = PoolPolicy(), reveal_params: RevealParams = RevealParams()) -> None:
+                 pool_policy: PoolPolicy = PoolPolicy(), reveal_params: RevealParams = RevealParams(),
+                 hand_detector: HandDetector | None = None) -> None:
         """
         Connect the shared generators, storage, drawing settings, and session state.
 
@@ -264,6 +266,7 @@ class AppController:
             candidate_generator (CandidateGenerator | None): Hidden-candidate generator or None for the fake.
             pool_policy (PoolPolicy): Candidate pool policy of AI drawings.
             reveal_params (RevealParams): Reveal settings of AI drawings.
+            hand_detector (HandDetector | None): Palm detector the sketching light follows, or None to follow strokes only.
 
         Returns:
             None: No return value.
@@ -282,6 +285,7 @@ class AppController:
         self.candidate_generator = candidate_generator or FakeCandidateGenerator()
         self.pool_policy = pool_policy
         self.reveal_params = reveal_params
+        self.hand_detector = hand_detector
         self._runner: CandidateRunner | None = None  # Runner of the open AI drawing with hidden candidates
         self._newest_frame: ReceivedFrame | None = None  # Newest frame of the open drawing, a deferred piece's baseline
         self._latest_reveal: tuple[int, RevealOutcome] | None = None  # Latest lasso and what the page was told about it
@@ -1009,12 +1013,27 @@ class AppController:
         except Exception:
             return None
 
-    def _watch_in_background(self, runner: CandidateRunner, canvas: PaperCanvas) -> None:
+    def _watch_frame(self, runner: CandidateRunner, canvas: PaperCanvas, sketch: Path | np.ndarray, rotation: int,
+                     focus_area: FocusArea | None) -> None:
         """
-        Let the runner watch the canvas on its own thread, skipping it while the previous watch still runs.
+        Look for a hand on the sheet in a color webcam frame when a detector is set, then let the runner watch the canvas.
+        """
+        # A file or a canvas without a sheet has no hand to find, and a failed detection only leaves the light to strokes.
+        hand_on_sheet = False
+        if self.hand_detector is not None and isinstance(sketch, np.ndarray) and sketch.ndim == 3 and canvas.geometry is not None:
+            try:
+                hand_on_sheet = find_hand_on_sheet(self.hand_detector, sketch, rotation, focus_area, canvas.geometry)
+            except cv2.error:
+                hand_on_sheet = False
+        runner.observe(canvas, hand_on_sheet)
+
+    def _watch_in_background(self, runner: CandidateRunner, canvas: PaperCanvas, sketch: Path | np.ndarray, rotation: int,
+                             focus_area: FocusArea | None) -> None:
+        """
+        Let the runner watch the frame on its own thread, skipping it while the previous watch still runs.
         """
         if self._observing is None or self._observing.done():
-            self._observing = self._observer.submit(runner.observe, canvas)
+            self._observing = self._observer.submit(self._watch_frame, runner, canvas, sketch, rotation, focus_area)
 
     def preview_guided_sketch(self, sketch: Path | np.ndarray | None, rotation: int) -> bytes | None:
         """
@@ -1048,7 +1067,7 @@ class AppController:
             # preview reaches the page without waiting for it.
             runner = self._runner
             if runner is not None:
-                self._watch_in_background(runner, canvas)
+                self._watch_in_background(runner, canvas, sketch, rotation, focus_area)
             return preview
         except (SketchLoopError, OSError, ValueError):
             return None

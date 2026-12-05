@@ -326,24 +326,25 @@ def test_runner_reports_a_fault_after_generation_and_takes_the_next_job(sheet_ca
     assert after.problem is None, f"A generated candidate must clear the fault, got {after.problem}"
 
 
-def test_sketching_light_follows_a_moving_hand_but_not_a_resting_one(sheet_frame: np.ndarray,
-                                                                      sheet_capture: CapturedSketch) -> None:
+def test_sketching_light_follows_a_hand_on_the_sheet_but_not_a_moving_shadow(sheet_frame: np.ndarray,
+                                                                               sheet_capture: CapturedSketch) -> None:
     """
-    A hand that moves onto the paper lights the sketching light at once, and the light goes out while the hand rests.
+    A dark shape moving over the paper leaves the sketching light off, a hand on the sheet lights it at once, and the light
+    goes out a second after the hand leaves.
     """
     _, runner, clock = start_runner(FakeCandidateGenerator())
     observe_for_two_seconds(runner, clock, sheet_capture)
-    before_hand = runner.describe().sketching
-    hand = sheet_frame.copy()
-    cv2.ellipse(hand, (470, 330), (90, 60), 30, 0, 360, (120, 100, 90), -1)
-    image, payload = encode_frame(hand)
-    hand_capture = CapturedSketch(image=image, payload=payload, capture_seconds=0.01)
-    observe_once(runner, hand_capture)
-    hand_arrived = runner.describe().sketching
-    observe_for_two_seconds(runner, clock, hand_capture)
+    shadow = sheet_frame.copy()
+    cv2.ellipse(shadow, (470, 330), (90, 60), 30, 0, 360, (120, 100, 90), -1)
+    shadow_canvas = make_paper_canvas(encode_frame(shadow)[1], 0, 512, 360)
+    runner.observe(shadow_canvas)
+    shadow_arrived = runner.describe().sketching
+    runner.observe(shadow_canvas, hand_on_sheet=True)
+    hand_found = runner.describe().sketching
+    observe_for_two_seconds(runner, clock, sheet_capture)
 
-    # The light is off before the hand, on as it arrives, and off once it has rested for a second.
-    sketching = (before_hand, hand_arrived, runner.describe().sketching)
+    # The light stays off as the shadow arrives, turns on with the hand, and is off a second after the hand left.
+    sketching = (shadow_arrived, hand_found, runner.describe().sketching)
     assert sketching == (False, True, False), f"Expected the light off, on, then off, got {sketching}"
 
 
