@@ -44,7 +44,7 @@ initial_prompt = "a car, side view"  # fills the Initial prompt, and with experi
 focus_area = [0.1, 0.05, 0.8, 0.9]  # x, y, width, height fractions of the turned camera frame to find the sheet in, and when omitted the whole frame
 
 [candidates]  # hidden candidates revealed inside a lasso on the page
-generator = "controlnet"  # controlnet, SD 1.5 line drawings over the sketch from the models folder, or fake, which draws test shapes for development
+generator = "sketch-to-lines"  # sketch-to-lines, SD 1.5 line drawings over the sketch from the models folder, sketch-to-image, full SD 1.5 images by the [generator] backend, or fake, which draws test shapes for development
 pool_size = 10  # most candidates kept, 1 to 20
 batch_size = 2  # candidates made at Start, after a Guidance edit, and after a settled change, 1 to pool_size
 change_threshold_pixels = 400  # new stroke pixels since the last batch that start a new one

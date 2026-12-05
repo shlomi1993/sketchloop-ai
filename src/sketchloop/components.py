@@ -9,9 +9,9 @@ from typing import Final, TypeAlias
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, GenerationMode, ModelSource, TorchPrecision
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
-from sketchloop.candidate_generators.controlnet import ControlNetCandidateGenerator
-from sketchloop.candidate_generators.sd_image import SketchImageCandidateGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_generators.sketch_to_image import SketchToImageCandidateGenerator
+from sketchloop.candidate_generators.sketch_to_lines import SketchToLinesCandidateGenerator
 from sketchloop.candidate_pool import PoolPolicy
 from sketchloop.candidates import CandidateGenerator
 from sketchloop.capture import CameraCapture, CaptureSource, FileCapture
@@ -54,17 +54,17 @@ def make_diffusers_generator(settings: Settings, generator_class: type[Diffusers
                            precision=TorchPrecision(options.precision) if options.precision else None)
 
 
-def make_sd_image_candidate_generator(settings: Settings) -> CandidateGenerator:
+def make_sketch_to_image_generator(settings: Settings) -> CandidateGenerator:
     """
-    Create the SD image candidate generator with its own instance of the configured image backend.
+    Create the sketch-to-image candidate generator with its own instance of the configured image backend.
     """
     # Its own instance of the configured image backend, which loads its model only at the first hidden image.
-    return SketchImageCandidateGenerator(make_generator(settings))
+    return SketchToImageCandidateGenerator(make_generator(settings))
 
 
-def make_controlnet_candidate_generator(settings: Settings) -> CandidateGenerator:
+def make_sketch_to_lines_generator(settings: Settings) -> CandidateGenerator:
     """
-    Create the ControlNet candidate generator, warmed up at the configured canvas in both orientations.
+    Create the sketch-to-lines candidate generator, warmed up at the configured canvas in both orientations.
 
     Args:
         settings (Settings): Settings with the models folder and canvas size.
@@ -75,7 +75,7 @@ def make_controlnet_candidate_generator(settings: Settings) -> CandidateGenerato
     # Warm up at the configured canvas in both orientations, since the page can swap them.
     width, height = settings.drawing.canvas_width, settings.drawing.canvas_height
     sizes = tuple(dict.fromkeys(((width, height), (height, width))))
-    return ControlNetCandidateGenerator(settings.models.dir, warm_up_sizes=sizes)
+    return SketchToLinesCandidateGenerator(settings.models.dir, warm_up_sizes=sizes)
 
 
 def make_file_capture(settings: CaptureSettings, sketch_file: Path | None) -> CaptureSource:
@@ -123,8 +123,8 @@ PROMPT_SUGGESTERS: Final[dict[str, PromptSuggesterFactory]] = {
 }
 CANDIDATE_GENERATORS: Final[dict[str, CandidateGeneratorFactory]] = {
     "fake": lambda settings: FakeCandidateGenerator(),
-    "controlnet": make_controlnet_candidate_generator,
-    "sd-image": make_sd_image_candidate_generator,
+    "sketch-to-lines": make_sketch_to_lines_generator,
+    "sketch-to-image": make_sketch_to_image_generator,
 }
 
 

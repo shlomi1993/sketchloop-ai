@@ -1,5 +1,5 @@
 """
-ControlNet candidate generator that draws SD 1.5 line drawings over the sketch's own layout, in this process.
+Sketch-to-lines candidate generator: SD 1.5 line drawings by ControlNet over the sketch's own layout, in this process.
 """
 
 import cv2
@@ -90,7 +90,7 @@ def pad_to_latent_grid(strokes: np.ndarray) -> np.ndarray:
     return cv2.copyMakeBorder(strokes, 0, pad_height, 0, pad_width, cv2.BORDER_CONSTANT, value=255)
 
 
-class ControlNetCandidateGenerator(CandidateGenerator):
+class SketchToLinesCandidateGenerator(CandidateGenerator):
     """
     Generate hidden candidates as SD 1.5 ControlNet line drawings over the sketch's own layout, in this process.
     """
@@ -121,7 +121,7 @@ class ControlNetCandidateGenerator(CandidateGenerator):
         self.device = TorchDevice(device) if device else select_device()
         self.precision = TorchPrecision(precision) if precision else pick_default_precision(self.device)
         if self.precision == TorchPrecision.FLOAT16 and self.device == TorchDevice.CPU:
-            raise CandidateGenerationError("float16 needs a GPU, but the ControlNet candidate generator runs on the CPU. Use float32.")  # noqa: E501
+            raise CandidateGenerationError("float16 needs a GPU, but the sketch-to-lines candidate generator runs on the CPU. Use float32.")  # noqa: E501
 
         if count_executed_steps(steps, STRENGTH) < 1:
             raise CandidateGenerationError(f"{steps} steps at strength {STRENGTH} run no step. Use at least 2 steps.")

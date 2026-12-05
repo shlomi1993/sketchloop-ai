@@ -91,7 +91,7 @@ def list_required_models(settings: Settings) -> list[str]:
     """
     # The image backend, evaluator, and candidate generator the settings choose need weights, and stand-ins need none.
     names = []
-    if settings.generator.backend in ("diffusers", "t2i-adapter") or settings.candidates.generator == "controlnet":
+    if settings.generator.backend in ("diffusers", "t2i-adapter") or settings.candidates.generator == "sketch-to-lines":
         names.append("sd15")
     if settings.generator.backend == "t2i-adapter":
         names.append("t2i-adapter")

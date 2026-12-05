@@ -79,7 +79,7 @@ def test_download_defaults_to_required_models(tmp_path: Path, monkeypatch: pytes
     assert download_main(["--config", str(config)]) == 0 and not requested, f"Stand-ins need no weights, got {requested}"
 
     # The ControlNet candidate generator needs SD 1.5 even with the fake image backend.
-    config.write_text("[models]\ndir = \"models\"\n[candidates]\ngenerator = \"controlnet\"", encoding="utf-8")
-    assert download_main(["--config", str(config)]) == 0, "The ControlNet candidate download must succeed"
+    config.write_text("[models]\ndir = \"models\"\n[candidates]\ngenerator = \"sketch-to-lines\"", encoding="utf-8")
+    assert download_main(["--config", str(config)]) == 0, "The sketch-to-lines candidate download must succeed"
     repo_ids = [repo_id for repo_id, revision, local_dir in requested]
-    assert repo_ids == [model.repo_id for model in MODEL_SOURCES], f"Expected SD 1.5 for controlnet candidates, got {repo_ids}"
+    assert repo_ids == [model.repo_id for model in MODEL_SOURCES], f"Expected SD 1.5 for sketch-to-lines, got {repo_ids}"

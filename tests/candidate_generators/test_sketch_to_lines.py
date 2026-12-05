@@ -1,5 +1,5 @@
 """
-Tests of the ControlNet candidate generator with a stand-in pipeline, and of revealing its candidates in place.
+Tests of the sketch-to-lines candidate generator with a stand-in pipeline, and of revealing its candidates in place.
 """
 
 import cv2
@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from sketchloop.backends.diffusers import PipelineRunner, TorchDevice, TorchPrecision
-from sketchloop.candidate_generators.controlnet import NEGATIVE_PROMPT, ControlNetCandidateGenerator
+from sketchloop.candidate_generators.sketch_to_lines import NEGATIVE_PROMPT, SketchToLinesCandidateGenerator
 from sketchloop.candidate_pool import JobKind, PooledCandidate
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate
 from sketchloop.capture import CapturedSketch
@@ -52,15 +52,15 @@ class RingDrawingRunner(PipelineRunner):
         return np.repeat(page[:, :, None], 3, axis=2).astype(np.float32) / 255
 
 
-def make_generator(runner: PipelineRunner) -> ControlNetCandidateGenerator:
+def make_generator(runner: PipelineRunner) -> SketchToLinesCandidateGenerator:
     """
     Build the generator on the CPU with the stand-in pipeline and a tokenizer that counts words.
     """
-    return ControlNetCandidateGenerator(Path("models"), device=TorchDevice.CPU, precision=TorchPrecision.FLOAT32, runner=runner,
-                                        count_tokens=lambda text: len(text.split()) + 2)
+    return SketchToLinesCandidateGenerator(Path("models"), device=TorchDevice.CPU, precision=TorchPrecision.FLOAT32,
+                                           runner=runner, count_tokens=lambda text: len(text.split()) + 2)
 
 
-def generate_from(captured: CapturedSketch, generator: ControlNetCandidateGenerator,
+def generate_from(captured: CapturedSketch, generator: SketchToLinesCandidateGenerator,
                   guidance: str = "two round wheels") -> tuple[GeneratedCandidate, PaperCanvas]:
     """
     Generate a candidate from the capture's paper strokes with seed 7 and the Initial prompt "a car".

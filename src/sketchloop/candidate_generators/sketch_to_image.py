@@ -65,7 +65,7 @@ def build_image_prompt(initial_prompt: str, guidance_prompt: str) -> str:
     return f"{initial_prompt.strip()}, {guidance_prompt.strip()}" if guidance_prompt.strip() else initial_prompt.strip()
 
 
-class SketchImageCandidateGenerator(CandidateGenerator):
+class SketchToImageCandidateGenerator(CandidateGenerator):
     """
     Generate each hidden candidate as one image from the image backend, which keeps the sketch's layout through ControlNet.
     """

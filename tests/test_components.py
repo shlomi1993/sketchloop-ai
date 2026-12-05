@@ -9,8 +9,8 @@ from pathlib import Path
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
-from sketchloop.candidate_generators.controlnet import ControlNetCandidateGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_generators.sketch_to_lines import SketchToLinesCandidateGenerator
 from sketchloop.candidate_pool import PoolPolicy
 from sketchloop.components import (EVALUATOR_MODELS, PROMPT_SUGGESTERS, RERUNNABLE_BACKENDS, check_component_names,
                                    find_recorded_evaluator, make_candidate_generator, make_evaluator, make_generator,
@@ -62,10 +62,10 @@ def test_registries_build_components_without_loading(tmp_path: Path) -> None:
     built = (make_pool_policy(candidates).pool_size, make_reveal_params(candidates).max_alignment_cost_pixels)
     assert built == (8, 3.5), f"Expected the file's pool size and cost limit, got {built}"
 
-    # The controlnet name builds the in-process generator from the models folder, warmed up in both canvas orientations.
-    controlnet = make_candidate_generator(Settings(models=models, candidates=CandidateSettings(generator="controlnet")))
-    built = (type(controlnet), controlnet._models_dir, controlnet._warm_up_sizes)
-    assert built == (ControlNetCandidateGenerator, tmp_path, ((512, 360), (360, 512))), f"Unexpected controlnet generator {built}"
+    # The sketch-to-lines name builds the in-process generator from the models folder, warmed up in both canvas orientations.
+    lines = make_candidate_generator(Settings(models=models, candidates=CandidateSettings(generator="sketch-to-lines")))
+    built = (type(lines), lines._models_dir, lines._warm_up_sizes)
+    assert built == (SketchToLinesCandidateGenerator, tmp_path, ((512, 360), (360, 512))), f"Unexpected generator {built}"
 
 
 @pytest.mark.parametrize(("evaluator", "score_details", "expected"), [
