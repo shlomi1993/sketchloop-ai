@@ -23,7 +23,8 @@ from sketchloop.candidates import CandidateGenerationError, CandidateRequest, Ge
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import (CandidateEventKind, DrawingRecord, ExperimentNameTakenError, FolderStore, LassoStatus,
-                                    PromptOrigin, PromptOriginKind, RevealRequest, StoreError, StudyCondition, load_session)
+                                    PromptOrigin, PromptOriginKind, RevealRequest, StoreError, StudyCondition, WindowEnd,
+                                    load_session)
 from sketchloop.preprocessing import decode_grayscale
 from sketchloop.reveal import LASSO_MESSAGE, InvalidLassoError
 
@@ -278,14 +279,17 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
     assert (preparing.state, preparing.job_kind, preparing.latest_lasso) == expected_status, f"Unexpected status {preparing}"
     assert revealed == RevealOutcome.REVEALED and status.visible_reveals == 1, f"Expected a revealed piece, got {status}"
 
-    # Once the batch's second candidate is pooled, another suggestion shows it, a third finds none, and a click away from the
-    # pieces dismisses nothing.
+    # Once the batch's second candidate is pooled, a left click on the piece shows it in that lasso, a third finds none, and
+    # clicks away from the pieces show and dismiss nothing.
     batch_done = wait_until(lambda: controller.describe_candidates().pool_count == 2)
-    another = controller.reveal_another(sheet_frame, "webcam", rotation=0, lasso=1, **shown)
+    first_mask = controller.session.folder / "drawing-1" / controller.session.drawings[0].record.reveals[0].mask.path
+    rows, columns = np.nonzero(decode_grayscale(first_mask.read_bytes()))
+    another = controller.show_next_at(sheet_frame, "webcam", rotation=0, x=int(columns[0]), y=int(rows[0]), **shown)
     none_left = controller.reveal_another(sheet_frame, "webcam", rotation=0, lasso=1, **shown)
-    missed = controller.dismiss_at(sheet_frame, "webcam", rotation=0, x=500, y=5, **shown)
+    missed = (controller.show_next_at(sheet_frame, "webcam", rotation=0, x=500, y=5, **shown),
+              controller.dismiss_at(sheet_frame, "webcam", rotation=0, x=500, y=5, **shown))
     outcomes = (batch_done, another.outcome, another.reveal, none_left.outcome, missed)
-    assert outcomes == (True, RevealOutcome.REVEALED, 2, RevealOutcome.NONE, None), f"Unexpected outcomes {outcomes}"
+    assert outcomes == (True, RevealOutcome.REVEALED, 2, RevealOutcome.NONE, (None, None)), f"Unexpected outcomes {outcomes}"
 
     # A click on the newest piece dismisses it, and a finish whose save fails leaves the drawing open with its runner.
     reveal = controller.session.drawings[0].record.reveals[-1]
@@ -372,6 +376,43 @@ def test_app_reports_stopped_generation_and_still_reveals_from_the_pool(tmp_path
     controller.close()
     drops = list_finish_drops(load_session(controller.session.folder).drawings[0])
     assert len(drops) == pool_count > 0, f"Expected {pool_count} drops saved at close, got {len(drops)}"
+
+
+def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame: np.ndarray) -> None:
+    """
+    Pause keeps a reset pool empty until Resume, Reset ends the shown pieces, and the hidden images view follows the pool.
+    """
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), pool_policy=PoolPolicy(settle_seconds=0))
+    controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
+    shown = {"experiment": "p1_car", "drawing_number": 1}
+    controller.preview_guided_sketch(sheet_frame, rotation=0)
+    pooled = wait_until(lambda: controller.describe_candidates().pool_count >= 1)
+    image, position, caption = controller.show_hidden_image(0)
+    newest = controller.find_newest_hidden_id()
+    controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
+    revealed = wait_for_outcome(controller, RevealOutcome.REVEALED)
+
+    # The hidden images view shows the newest pooled image cropped to the canvas.
+    width, height = controller.canvas_size
+    assert pooled and image.shape == (height, width, 3) and newest is not None, f"Expected a canvas image, got {image.shape}"
+    assert position == 1 and caption.startswith("Hidden image 1 of "), f"Unexpected hidden image caption {caption!r}"
+
+    # A paused reset empties the pool and the sketch view, and the pool stays empty while paused, even with a new frame.
+    controller.set_generation_paused(True)
+    controller.reset_suggestions(**shown)
+    controller.preview_guided_sketch(sheet_frame, rotation=0)
+    time.sleep(1.0)
+    status = controller.describe_candidates()
+    hidden = (controller.show_hidden_image(0), controller.find_newest_hidden_id())
+    after_reset = (revealed, status.pool_count, status.visible_reveals, *hidden)
+    assert after_reset == (RevealOutcome.REVEALED, 0, 0, (None, 0, "No hidden images yet."), None), f"Got {after_reset}"
+
+    # Resume fills the new pool, and the record ends the shown piece and drops the old pool as reset.
+    controller.set_generation_paused(False)
+    resumed = wait_until(lambda: controller.describe_candidates().pool_count >= 1)
+    record = controller.session.drawings[0].record
+    reset_drops = [event for event in record.candidate_events if event.reason == DropReason.RESET]
+    assert resumed and record.reveals[0].window.end == WindowEnd.RESET and reset_drops, "Expected the reset recorded"
 
 
 def test_app_no_ai_drawing_keeps_the_prompt_and_refuses_reveals(tmp_path: Path, sheet_frame: np.ndarray) -> None:

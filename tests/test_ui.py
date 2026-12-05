@@ -8,6 +8,7 @@ import pytest
 import re
 import socket
 
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -204,6 +205,13 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     expected = [("lasso", LOWER_LASSO), ("lasso", LOWER_LASSO), ("click", (12, 30)), None, None, None]
     assert gestures == expected, f"Unexpected gestures {gestures}"
 
+    # The Suggest button reads the ready count and the running candidate's share done, only in an open drawing with AI.
+    running = replace(make_candidate_status(), pool_size=10, job_seconds=3.0, typical_job_seconds=12.0)
+    cases = [(with_ai, running), (with_ai, replace(running, job_seconds=None)), (without_ai, running), (views[2], running)]
+    progress = [ui.describe_candidate_progress(view, status) for view, status in cases]
+    expected = ['<div data-ready="2/10" data-progress="25"></div>', '<div data-ready="2/10" data-progress=""></div>', "", ""]
+    assert progress == expected, f"Unexpected Suggest button progress {progress}"
+
     # The sidebar is marked when something needs a check, so the stylesheet can flag it.
     calm, flagged = ui.style_experimenter_panel(False), ui.style_experimenter_panel(True)
     assert (calm.elem_classes, flagged.elem_classes) == (["card"], ["card", "needs-check"]), f"Unexpected sidebar {flagged}"
@@ -213,7 +221,7 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
 @pytest.mark.usefixtures("no_network")
 def test_study_page_builds_only_the_participant_and_experimenter_controls(controller: AppController) -> None:
     """
-    The study page builds both prompts and the lasso controls, no suggestion or generation components, and a Candidates card.
+    The study page builds both prompts and the lasso controls, no generation components, and the stand-in warning.
     """
     import gradio
 
