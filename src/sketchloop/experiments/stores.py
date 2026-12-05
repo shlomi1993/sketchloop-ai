@@ -25,11 +25,13 @@ def write_json_atomic(path: Path, data: Mapping[str, object]) -> None:
         path (Path): Target file.
         data (Mapping[str, object]): JSON-ready data.
     """
-    # Flush to disk before the rename, so the replaced file is complete even after a power loss.
+    # Serialize in one call, which is several times faster than streaming the indented text, then flush to disk before the
+    # rename, so the replaced file is complete even after a power loss.
+    text = json.dumps(data, indent=2, allow_nan=False)
     temporary = path.with_name(f"{path.name}.tmp")
     try:
         with temporary.open("w", encoding="utf-8") as file:
-            json.dump(data, file, indent=2, allow_nan=False)
+            file.write(text)
             file.flush()
             os.fsync(file.fileno())
 
