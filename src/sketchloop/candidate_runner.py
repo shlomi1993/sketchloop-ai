@@ -136,21 +136,24 @@ def draw_model_strokes(canvas: PaperCanvas, params: RevealParams) -> tuple[Image
     return encode_grayscale_png(np.where(lines > 0, 0, 255).astype(np.uint8), CANVAS_STROKES_FILE, message)
 
 
-def count_moved_stroke_pixels(previous: np.ndarray, current: np.ndarray) -> int:
+def count_moved_stroke_pixels(previous: np.ndarray, current: np.ndarray, hidden: np.ndarray | None = None) -> int:
     """
-    Count stroke pixels of either frame that lie away from the other frame's strokes.
+    Count stroke pixels of either frame that lie away from the other frame's strokes, outside the hidden area.
 
     Args:
         previous (np.ndarray): Earlier stroke mask, nonzero where drawn.
         current (np.ndarray): Later stroke mask, nonzero where drawn.
+        hidden (np.ndarray | None, optional): Mask of hands and shadows in either frame, ignored. Defaults to None.
 
     Returns:
-        int: Added plus removed stroke pixels, ignoring flicker at line edges.
+        int: Added plus removed stroke pixels, ignoring flicker at line edges and the hidden area.
     """
-    # Count stroke pixels of either frame away from the other's strokes, so lines flickering at their edges do not count.
+    # Count stroke pixels of either frame away from the other's strokes, so lines flickering at their edges do not count, and
+    # none under a hand or shadow, where strokes appear and vanish as it moves.
     reach = make_ellipse(ACTIVITY_REACH_PIXELS)
-    added = (current > 0) & (cv2.dilate(previous, reach) == 0)
-    removed = (previous > 0) & (cv2.dilate(current, reach) == 0)
+    visible = np.ones(current.shape, dtype=bool) if hidden is None else ~hidden
+    added = (current > 0) & (cv2.dilate(previous, reach) == 0) & visible
+    removed = (previous > 0) & (cv2.dilate(current, reach) == 0) & visible
     return int(np.count_nonzero(added) + np.count_nonzero(removed))
 
 
@@ -205,6 +208,7 @@ class CandidateRunner:
         self._observing = threading.Lock()
         self._pool: tuple[PooledCandidate, ...] = ()
         self._latest: Observation | None = None  # Newest observed frame
+        self._latest_occluders: np.ndarray | None = None  # Hands and shadows covering the newest frame's paper
         self._settled: Observation | None = None  # Frame at the latest settle, which jobs and pool upkeep use
         self._fitted_to: Observation | None = None  # Settled frame the pool's fits belong to
         self._fits: dict[str, CandidateFit | None] | None = None  # Fits to that frame by candidate ID, None without strokes
@@ -289,18 +293,21 @@ class CandidateRunner:
         Returns:
             None: No return value.
         """
-        # A frame is active when its strokes changed from the previous frame's or a hand covers the paper.
+        # A frame is active when its strokes changed from the previous frame's away from any hand or shadow in either frame,
+        # since a resting hand or an arm's shadow is not drawing.
         at = self._clock()
         observation = self._observe_canvas(canvas, at)
-        previous = self._latest
-        moved = count_moved_stroke_pixels(previous.strokes, observation.strokes) if previous is not None else 0
-        changed = moved > ACTIVITY_STROKE_PIXELS
-        active = changed or bool(find_occluders(decode_grayscale(canvas.payload)).any())
+        occluders = find_occluders(decode_grayscale(canvas.payload))
+        previous, previous_occluders = self._latest, self._latest_occluders
+        moved = 0
+        if previous is not None and previous_occluders is not None:
+            moved = count_moved_stroke_pixels(previous.strokes, observation.strokes, occluders | previous_occluders)
+        active = moved > ACTIVITY_STROKE_PIXELS
         with self._lock:
             if self._closed:
                 return
 
-            self._latest = observation
+            self._latest, self._latest_occluders = observation, occluders
             settled = self._scheduler.observe(at, active=active, has_strokes=bool(observation.strokes.any()))
             if settled:
                 self._settled = observation

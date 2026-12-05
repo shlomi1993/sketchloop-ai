@@ -318,7 +318,7 @@ def test_runner_reports_a_fault_after_generation_and_takes_the_next_job(sheet_ca
 
 def test_moved_stroke_pixels_ignore_flicker_and_count_new_lines() -> None:
     """
-    A line shifted by 1 px counts almost nothing, while a new 50 px line counts its pixels.
+    A line shifted by 1 px counts almost nothing, a new 50 px line counts its pixels, and one under a hand or shadow does not.
     """
     previous = np.zeros((100, 200), dtype=np.uint8)
     cv2.line(previous, (20, 50), (120, 50), 255, 2)
@@ -328,3 +328,9 @@ def test_moved_stroke_pixels_ignore_flicker_and_count_new_lines() -> None:
     # Flicker at a stroke's edge is not drawing, and a new line is.
     assert count_moved_stroke_pixels(previous, shifted) <= 5, f"A 1 px shift must count about 0, got {count_moved_stroke_pixels(previous, shifted)}"  # noqa: E501
     assert count_moved_stroke_pixels(previous, extended) >= 50, f"A new line must count, got {count_moved_stroke_pixels(previous, extended)}"  # noqa: E501
+
+    # Strokes that appear or vanish under a hand or shadow are not drawing, while those beside it still count.
+    hidden = np.zeros(previous.shape, dtype=bool)
+    hidden[:40, 130:] = True
+    counts = (count_moved_stroke_pixels(previous, extended, hidden), count_moved_stroke_pixels(previous, extended, ~hidden))
+    assert counts[0] == 0 and counts[1] >= 50, f"Only strokes outside the hidden area must count, got {counts}"
