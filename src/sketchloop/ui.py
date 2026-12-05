@@ -98,10 +98,7 @@ LASSO_PENDING_CLASS: Final = "lasso-pending"
 LOCKED_FIELD_CLASS: Final = "locked-field"
 
 # Experimenter alert texts. A problem stays as a calm line once it clears, until the next Start.
-GENERATOR_STARTING_LINE: Final = "The suggestion model is starting. Wait until it is ready before an AI drawing."
-GENERATOR_READY_LINE: Final = "The suggestion model is ready."
 GENERATOR_FAILED_LINE: Final = "The suggestion model failed to start. Finish this drawing and restart SketchLoop."
-RESOLVED_PREFIX: Final = "Working again after:"
 EXTRA_TABS_NOTICE: Final = "**SketchLoop is open in {count} tabs.** Close the others, since they slow the sketch and the lasso."
 
 # A tab that sent nothing for this many seconds counts as closed, since a hidden tab's timers can slow to once a minute.
@@ -310,23 +307,22 @@ def estimate_job_progress(job_seconds: float | None, typical_job_seconds: float 
 
 def describe_candidate_progress(view: DrawingView | None, candidates: CandidateStatusView) -> str:
     """
-    Show how many suggestions are ready and a thin bar for the one being made, only in an open drawing with AI.
+    Give the ready count and the share done of the suggestion being made, which ui.js shows on the Suggest button, only in
+    an open drawing with AI.
 
     Args:
         view (DrawingView | None): The latest drawing, or None before the first.
         candidates (CandidateStatusView): Hidden candidate status of the open drawing.
 
     Returns:
-        str: HTML for the ready line and its bar, kept in place but hidden while nothing is generated, or "" to hide both.
+        str: HTML carrying the count, such as 7/10, and the percent done, empty while nothing is generated, or "".
     """
     if not offers_ai_help(view) or candidates.state is None:
         return ""
 
     progress = estimate_job_progress(candidates.job_seconds, candidates.typical_job_seconds)
-    ready = f"{candidates.pool_count} of {candidates.pool_size} suggestions ready"
-    bar_state = ' class="idle" aria-hidden="true"' if progress is None else ""
-    bar = f'<progress{bar_state} max="100" value="{round(100 * (progress or 0))}" aria-label="Next suggestion"></progress>'
-    return f'<div class="candidate-progress"><span>{ready}</span>{bar}</div>'
+    percent = "" if progress is None else str(round(100 * progress))
+    return f'<div data-ready="{candidates.pool_count}/{candidates.pool_size}" data-progress="{percent}"></div>'
 
 
 def parse_pointer_payload(payload: str | None) -> PointerGesture | None:
@@ -383,28 +379,6 @@ def describe_experimenter_status(view: DrawingView | None, problem: str | None =
     # Add the problem, or the latest failed suggestion's line, which the participant sees only in calm words.
     detail = problem or (view.suggestion_lines[-1] if view.latest_suggestion_failed and view.suggestion_lines else None)
     return f"{status}. {detail}" if detail else status
-
-
-def describe_experimenter_notice(problem: str, earlier_problem: str, readiness: GeneratorReadiness) -> str:
-    """
-    Choose the experimenter's notice: a current problem, then a calm line for one that cleared, then model readiness.
-
-    Args:
-        problem (str): Current problem, empty when none.
-        earlier_problem (str): Problem since the last Start that has cleared, empty when none.
-        readiness (GeneratorReadiness): Whether the suggestion model is starting, ready, or failed.
-
-    Returns:
-        str: One notice line.
-    """
-    # A current problem, then a calm line for one that cleared since the last Start, then the suggestion model's readiness.
-    if problem:
-        return problem
-
-    if earlier_problem:
-        return f"{RESOLVED_PREFIX} {earlier_problem.replace('**', '')}"
-
-    return GENERATOR_READY_LINE if readiness == GeneratorReadiness.READY else GENERATOR_STARTING_LINE
 
 
 def style_experimenter_panel(needs_check: bool) -> gr.Column:
@@ -517,13 +491,13 @@ class ParticipantArea:
     sketch_view: gr.Image  # Paper canvas with revealed pieces, carrying the lasso class in an open drawing with AI
     guidance_prompt: gr.Textbox  # Optional part to add, shown and saved on every edit only in an open drawing with AI
     another: gr.Button  # Replaces the latest lasso's piece, shown only in an open drawing with AI
-    progress: gr.HTML  # Ready suggestions and a bar for the one being made, shown only in an open drawing with AI
+    progress: gr.HTML  # Hidden ready count and share done, which ui.js shows on the Suggest button
     gesture: gr.Textbox  # Lasso or click that ui.js writes, kept in the page but never shown
     send_gesture: gr.Button  # Hidden button ui.js clicks after writing a gesture
-    status: gr.Markdown  # The drawing's state in the same words in both conditions
+    status: gr.Markdown  # Hidden drawing state in the same words in both conditions, shown from the help icon
     shown_drawing: gr.State  # Signature of the drawing the status and buttons show, so the timer follows other tabs
     shown_help: gr.State  # Status and Another suggestion state this tab shows, so the status timer skips unchanged ticks
-    shown_progress: gr.State  # Ready line and bar this tab shows, so the status timer skips unchanged ticks
+    shown_progress: gr.State  # Progress HTML this tab shows, so the status timer skips unchanged ticks
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -538,7 +512,7 @@ class ExperimenterPanel:
     start: gr.Button  # Starts a study drawing with the name and condition
     finish: gr.Button  # Finishes the open drawing with the current sketch and the prompt box text
     status: gr.Markdown  # Experiment, condition, start time, and state
-    capture_notice: gr.Markdown  # The alert: a current problem, one that cleared since Start, or the model's readiness
+    capture_notice: gr.Markdown  # Hidden current problem, which ui.js shows as a red popup, empty when nothing is wrong
     source: gr.Radio  # Webcam or upload choice
     orientation: gr.Radio  # Landscape or portrait canvas, locked during a drawing
     rotation: gr.Dropdown  # Degrees to turn the sketch clockwise
@@ -584,8 +558,7 @@ class SketchPage:
         # The study page's problem last printed in the terminal, empty while everything works.
         self.reported_problem = ""
 
-        # The latest problem since the last Start, kept as a calm line once it clears, and a sheet a lasso could not read.
-        self.earlier_problem = ""
+        # A sheet a lasso could not read.
         self.gesture_problem = ""
 
         # The waiting lasso, by experiment, drawing, and number, and when the page first saw it wait, shared by all tabs.
@@ -925,7 +898,7 @@ class SketchPage:
         view = self.open_drawing(name, StudyCondition(condition), initial_prompt or "")
 
         # A new drawing starts with a clear alert, since problems from the previous one were seen.
-        self.earlier_problem, self.gesture_problem = "", ""
+        self.gesture_problem = ""
         return *self.build_drawing_state(view, clear_sketch=True), gr.skip()
 
     def submit_guidance(self, guidance_prompt: str | None, shown_drawing: tuple[str | None, int, bool, int]) -> None:
@@ -998,7 +971,7 @@ class SketchPage:
 
     def refresh_progress(self, shown_progress: str | None) -> tuple[object, ...]:
         """
-        Follow the ready count and progress bar, hidden outside a drawing with AI and changed only when they change.
+        Follow the ready count and share done, empty outside a drawing with AI and changed only when they change.
 
         Args:
             shown_progress (str | None): Progress HTML the tab shows now.
@@ -1006,12 +979,12 @@ class SketchPage:
         Returns:
             tuple[object, ...]: The progress HTML and its new value, or skips when unchanged.
         """
-        # Follow the ready count and the bar, hidden outside a drawing with AI and changed only when they change.
+        # Follow the ready count and share done, empty outside a drawing with AI and changed only when they change.
         progress = describe_candidate_progress(self.controller.latest_drawing(), self.controller.describe_candidates())
         if progress == shown_progress:
             return gr.skip(), gr.skip()
 
-        return gr.HTML(value=progress, visible=bool(progress)), progress
+        return gr.HTML(value=progress), progress
 
     def refresh_help(self, shown_help: HelpSignature | None) -> tuple[object, ...]:
         """
@@ -1075,7 +1048,7 @@ class SketchPage:
 
         Args:
             shown_help (HelpSignature | None): The status and Another suggestion state this tab shows.
-            shown_progress (str | None): The ready line and bar this tab shows.
+            shown_progress (str | None): The progress HTML this tab shows.
             request (gr.Request | None, optional): The tab's request, which names its session. Defaults to None.
 
         Returns:
@@ -1323,27 +1296,23 @@ class SketchPage:
             choice (str): Chosen sketch source.
             upload_path (str | None): Uploaded sketch file, if any.
             rotation_degrees (int): Degrees to turn the sketch clockwise.
-            shown_notice (str | None): The notice this tab shows.
+            shown_notice (str | None): The problem this tab shows.
             shown_drawing (DrawingSignature): The drawing state this tab's participant status and buttons show.
 
         Returns:
-            tuple[object, ...]: Saving notices, drawing controls, and prompt fields, each a skip when unchanged.
+            tuple[object, ...]: The problem, drawing controls, and prompt fields, each a skip when unchanged.
         """
-        # Save when due, then name any problem once in the terminal and keep it for a calm line once it clears.
+        # Save when due, then name any problem once in the terminal.
         self.save_due_capture(choice, upload_path, rotation_degrees)
         view = self.controller.latest_drawing()
         problem = self.find_study_problem(view, choice)
         self.report_problem(problem)
-        if problem:
-            self.earlier_problem = problem
 
-        # Update the notice and the panel only when their text changes, so ticks never flicker.
-        notice = describe_experimenter_notice(problem, self.earlier_problem, self.controller.generator_readiness)
-        if (shown_notice or "") == notice:
+        # Update the problem and the panel only when the problem changes, so ticks never flicker.
+        if (shown_notice or "") == problem:
             notice_updates: tuple[object, ...] = (gr.skip(), gr.skip())
         else:
-            notice_box = gr.Markdown(value=notice, visible=True, elem_classes=[NEEDS_CHECK_CLASS] if problem else [])
-            notice_updates = (notice_box, style_experimenter_panel(bool(problem)))
+            notice_updates = (gr.Markdown(value=problem), style_experimenter_panel(bool(problem)))
 
         # Follow a start, finish, or suggestion from another tab, and leave this tab's status alone otherwise.
         signature = sign_drawing(view)
@@ -1427,16 +1396,17 @@ class SketchPage:
         start_rotation = DEFAULT_ROTATION_BY_SOURCE[start_source] if settings.rotation is None else settings.rotation
 
         with gr.Row(equal_height=True):
-            # The large sketch, and below it the camera beside its source and rotation.
+            # The large sketch, with the status ui.js shows from its help icon, then the camera beside its source and rotation.
             with gr.Column(scale=3):
                 sketch_view = gr.Image(label=OPEN_DRAWING_LABEL, interactive=False, height=STUDY_SKETCH_HEIGHT, buttons=[],
                                        elem_id="study-sketch-view")
+                status = gr.Markdown(WAITING_STATUS, visible="hidden", elem_id="participant-status")
                 with gr.Row(equal_height=True):
                     webcam = gr.Image(label="Camera", sources=["webcam"], streaming=True, type="numpy",
                                       webcam_options=gr.WebcamOptions(mirror=False), height=CAMERA_HEIGHT, elem_id="webcam",
                                       elem_classes=[f"rotate-{start_rotation}"], visible=is_webcam)
                     upload = gr.Image(label="Sketch file", sources=["upload"], type="filepath", image_mode=None,
-                                      visible=not is_webcam, height=CAMERA_HEIGHT)
+                                      visible=not is_webcam, height=CAMERA_HEIGHT, elem_id="sketch-file")
                     with gr.Column(elem_classes="card"):
                         source = gr.Radio(choices=SOURCE_CHOICES, value=start_source, label="Source")
                         canvas = self.show_canvas_orientation()
@@ -1463,12 +1433,11 @@ class SketchPage:
                                              visible=False, elem_id="guidance-prompt")
                 another = gr.Button(ANOTHER_LABEL, variant="primary", visible=False, interactive=False,
                                     elem_id="another-suggestion")
-                progress = gr.HTML("", visible=False, elem_id="candidate-progress")
+                progress = gr.HTML("", visible="hidden", elem_id="candidate-progress")
 
                 # The script's lasso and click channel, kept in the page but never shown.
                 gesture = gr.Textbox(label="Gesture", visible="hidden", elem_id="lasso-gesture")
                 send_gesture = gr.Button("Send gesture", visible="hidden", elem_id="lasso-send")
-                status = gr.Markdown(WAITING_STATUS, elem_id="participant-status")
                 experimenter_status = gr.Markdown(NO_EXPERIMENT_STATUS, elem_id="experimenter-status")
                 # Reset and pause share one row, half each.
                 with gr.Row(equal_height=True):
@@ -1476,7 +1445,7 @@ class SketchPage:
                     pause = gr.Button(label_generation_button(self.controller.generation_paused), variant="secondary",
                                       elem_id="pause-suggestions", scale=1)
                 finish = gr.Button(FINISH_LABEL, variant="stop", interactive=False, visible=False, elem_id="finish-drawing")
-                capture_notice = gr.Markdown(visible=False, elem_id="capture-notice")
+                capture_notice = gr.Markdown(visible="hidden", elem_id="capture-notice")
                 gr.HTML(self.describe_stand_ins(), elem_id="stand-in-warnings")
 
                 # The newest hidden image appears when it is generated, and a click shows the next one.

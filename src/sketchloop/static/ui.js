@@ -464,17 +464,101 @@ window.sketchloop = {
         }, 60);
     },
 
-    // Fade the participant's status in whenever its words change, so a new line is noticed without a jump.
+    // Show a pencil, a camera, and a file beside the sketch, camera, and sketch file labels instead of Gradio's picture icon.
+    syncLabelIcons() {
+        const icons = {
+            "study-sketch-view": "<path d='M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z'/>",
+            "webcam": "<path d='M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z'/><circle cx='12' cy='13' r='4'/>",
+            "sketch-file": "<path d='M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z'/><polyline points='13 2 13 9 20 9'/>",
+        };
+        Object.entries(icons).forEach(([id, shapes]) => {
+            const svg = document.querySelector(`#${id} > label[data-testid="block-label"] svg`);
+            if (!svg || svg.dataset.icon === id) return;
+            svg.innerHTML = shapes;
+            svg.dataset.icon = id;
+        });
+    },
+
+    // Put a help icon on the sketch view that opens the participant's status in a popup, closed by a second press, Escape,
+    // or a press elsewhere.
+    syncHelp() {
+        const view = document.getElementById("study-sketch-view");
+        if (!view || view.querySelector(".help-button")) return;
+        const button = document.createElement("button");
+        const popup = document.createElement("div");
+        Object.assign(button, {type: "button", className: "help-button", textContent: "?"});
+        button.setAttribute("aria-label", "Help");
+        button.setAttribute("aria-expanded", "false");
+        Object.assign(popup, {id: "help-popup", className: "help-popup", hidden: true});
+        popup.setAttribute("role", "status");
+        const toggle = open => {
+            popup.hidden = !open;
+            button.setAttribute("aria-expanded", String(open));
+        };
+        button.addEventListener("click", event => {
+            event.stopPropagation();
+            toggle(popup.hidden);
+        });
+        document.addEventListener("pointerdown", event => {
+            if (!popup.hidden && !popup.contains(event.target) && event.target !== button) toggle(false);
+        });
+        document.addEventListener("keydown", event => event.key === "Escape" && toggle(false));
+        view.append(button, popup);
+        this.shownStatus = null;
+    },
+
+    // Fill the Suggest button with the next suggestion's progress and show the ready count, such as 7/10, on it. The fill
+    // glides forward and drops back at once when the next suggestion starts, so it never seems to run backwards.
+    showProgress() {
+        const button = document.getElementById("another-suggestion");
+        const data = document.querySelector("#candidate-progress [data-ready]");
+        const ready = data?.dataset.ready ?? "";
+        const percent = Number(data?.dataset.progress || 0);
+        if (!button || button.dataset.progressKey === `${ready} ${percent}`) return;
+        const previous = parseFloat(button.style.getPropertyValue("--fill")) || 0;
+        button.classList.toggle("snap", percent < previous);
+        button.style.setProperty("--fill", `${percent}%`);
+        button.dataset.ready = ready;
+        button.dataset.progressKey = `${ready} ${percent}`;
+    },
+
+    // Fill the help popup with the participant's status.
+    showHelp() {
+        const popup = document.getElementById("help-popup");
+        const status = document.querySelector("#participant-status .prose")?.textContent.trim() ?? "";
+        if (!popup || status === this.shownStatus) return;
+        this.shownStatus = status;
+        popup.textContent = status;
+    },
+
+    // Show a current problem as a red popup at the bottom right until it clears or is closed, and again when it changes.
+    showProblem() {
+        const problem = document.querySelector("#capture-notice .prose")?.textContent.trim() ?? "";
+        if (problem === this.shownProblem) return;
+        this.shownProblem = problem;
+        let popup = document.getElementById("problem-popup");
+        if (!popup) {
+            popup = Object.assign(document.createElement("div"), {id: "problem-popup", hidden: true});
+            popup.setAttribute("role", "alert");
+            const close = Object.assign(document.createElement("button"), {type: "button", textContent: "\u00d7"});
+            close.setAttribute("aria-label", "Close");
+            close.addEventListener("click", () => { popup.hidden = true; });
+            popup.append(document.createElement("p"), close);
+            (document.querySelector(".gradio-container") ?? document.body).append(popup);
+        }
+        popup.querySelector("p").textContent = problem;
+        popup.hidden = !problem;
+    },
+
+    // Copy the hidden status into the help popup, the hidden problem into its popup, and the hidden progress onto the
+    // Suggest button, each only when it changed, so none flickers.
     watchStatus() {
-        let shown = null;
         new MutationObserver(() => {
-            const status = document.getElementById("participant-status");
-            const text = status?.textContent.trim();
-            if (!status || text === shown) return;
-            shown = text;
-            status.classList.remove("status-changed");
-            void status.offsetWidth;
-            status.classList.add("status-changed");
+            this.syncHelp();
+            this.syncLabelIcons();
+            this.showProgress();
+            this.showHelp();
+            this.showProblem();
         }).observe(document.body, {subtree: true, childList: true, characterData: true});
     },
 

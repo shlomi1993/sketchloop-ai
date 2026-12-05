@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_INITIAL_PROMPT_MESSAGE, AppController, CandidateStatusView,
-                           DrawingView, GeneratorReadiness, RevealOutcome)
+                           DrawingView, RevealOutcome)
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_pool import JobKind
 from sketchloop.candidate_runner import RunnerState
@@ -218,13 +218,6 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     calm, flagged = ui.style_experimenter_panel(False), ui.style_experimenter_panel(True)
     assert (calm.elem_classes, flagged.elem_classes) == (["card"], ["card", "needs-check"]), f"Unexpected sidebar {flagged}"
 
-    # The alert names a current problem, then a cleared one until the next Start, then the suggestion model's readiness.
-    notices = [ui.describe_experimenter_notice("**Saving failed.**", "", GeneratorReadiness.READY),
-               ui.describe_experimenter_notice("", "**Saving failed.**", GeneratorReadiness.READY),
-               ui.describe_experimenter_notice("", "", GeneratorReadiness.STARTING),
-               ui.describe_experimenter_notice("", "", GeneratorReadiness.READY)]
-    expected = ["**Saving failed.**", f"{ui.RESOLVED_PREFIX} Saving failed.", ui.GENERATOR_STARTING_LINE, ui.GENERATOR_READY_LINE]
-    assert notices == expected, f"Unexpected experimenter notices {notices}"
 
 
 @pytest.mark.usefixtures("no_network")
@@ -427,12 +420,12 @@ def test_study_save_timer_follows_tabs_and_flags_problems(controller: AppControl
     page.start_study_drawing("p1_car", "ai", "a car")
 
     # A tab that has not shown the drawing started elsewhere shows it at the next tick, with its controls, and only once.
-    ready, _, status, another, sketch_view, *_, shown, initial, guidance = page.save_study_capture("webcam", None, 0, "", None)
+    notice, _, status, another, sketch_view, *_, shown, initial, guidance = page.save_study_capture("webcam", None, 0, "", None)
     assert status.value.startswith(ui.LASSO_HINT_STATUS) and another.visible, f"Bad follow {status!r}"
     assert ui.LASSO_CLASS in sketch_view.elem_classes, "A followed drawing must show its lasso"
     assert initial.value == "a car" and guidance.visible, "A followed drawing must show its Initial and Guidance prompts"
-    assert ready.value in (ui.GENERATOR_STARTING_LINE, ui.GENERATOR_READY_LINE), f"Bad readiness line {ready.value!r}"
-    working = page.save_study_capture("webcam", None, 0, ready.value, shown)
+    assert notice == gradio.skip(), f"Without a problem the alert must stay empty, got {notice!r}"
+    working = page.save_study_capture("webcam", None, 0, "", shown)
     assert working == (gradio.skip(),) * 13, "A working tick must change nothing"
 
     # A reload during the drawing shows it again, with Start waiting for a name and condition.
@@ -447,11 +440,11 @@ def test_study_save_timer_follows_tabs_and_flags_problems(controller: AppControl
     assert page.save_study_capture("webcam", None, 0, notice.value, shown)[:2] == (gradio.skip(),) * 2, "No repeat"
     assert capsys.readouterr().out.count("check needed") == 1, "The terminal must name the problem once"
 
-    # Frames that return clear the flag but keep a calm line until the next Start, and print the recovery.
+    # Frames that return clear the flag and the problem, and print the recovery.
     page.store_frame(frame)
     notice, panel, *_ = page.save_study_capture("webcam", None, 0, notice.value, shown)
-    assert "needs-check" not in panel.elem_classes + notice.elem_classes, f"Frames must clear the flag, got {panel}"
-    assert notice.value.startswith(ui.RESOLVED_PREFIX), f"A cleared problem must stay as a calm line, got {notice.value!r}"
+    assert "needs-check" not in panel.elem_classes, f"Frames must clear the flag, got {panel}"
+    assert notice.value == "", f"A cleared problem must empty the alert, got {notice.value!r}"
     assert "work again" in capsys.readouterr().out, "The terminal must say when it works again"
 
     # A failed save flags the panel with its own notice.
