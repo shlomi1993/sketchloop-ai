@@ -223,3 +223,6 @@ body, .gradio-container, .card, .block, input, textarea { transition: background
     *, *::before, *::after { transition: none !important; animation: none !important; }
     button:not(:disabled):hover, button:not(:disabled):active { transform: none; }
 }
+/* The two condition choices share the sidebar's width evenly, like the boxes around them. */
+#condition :has(> label > input[type="radio"]) { display: flex; flex-wrap: nowrap; gap: 8px; }
+#condition label:has(> input[type="radio"]) { flex: 1 1 0; justify-content: center; min-width: 0; }

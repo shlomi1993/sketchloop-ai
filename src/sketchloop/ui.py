@@ -1458,7 +1458,7 @@ class SketchPage:
                 gr.Markdown(f"### {EXPERIMENTER_LABEL}")
                 name = gr.Textbox(value=settings.experiment or "", label="Experiment name", info=EXPERIMENT_NAME_HINT,
                                   max_lines=1)
-                condition = gr.Radio(choices=CONDITION_CHOICES, value=settings.condition, label="Condition")
+                condition = gr.Radio(choices=CONDITION_CHOICES, value=settings.condition, label="Condition", elem_id="condition")
                 initial_prompt = gr.Textbox(value=settings.initial_prompt or "", label="Initial prompt",
                                             placeholder=INITIAL_PROMPT_PLACEHOLDER, lines=4, elem_id="initial-prompt")
                 start = gr.Button(label_start_button(settings.condition), interactive=False)
