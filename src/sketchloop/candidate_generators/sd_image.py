@@ -22,6 +22,7 @@ PROMPT_TEMPLATE: Final = "sketch-image-v3"  # Name recorded with every candidate
 LATENT_GRID: Final = 8  # Model input sides are multiples of this
 MIN_MODEL_SIDE: Final = 64  # Shortest model input side, for a long thin drawing
 INK_LEVEL: Final = 128  # Stroke pixels are darker than this
+WARM_UP_STEPS: Final = 2  # Sampling steps of the start-up image, enough to set up every kernel the real images use
 
 
 def find_sketch_crop(strokes: np.ndarray) -> tuple[int, int, int, int]:
@@ -89,6 +90,18 @@ class SketchImageCandidateGenerator(CandidateGenerator):
         Describe the hidden images with the image backend's own description.
         """
         return f"Hidden images from the page's image backend. {self._generator.describe()}"
+
+    def start(self) -> None:
+        """
+        Load the image model at server start and make one short throwaway image, so the first hidden image waits for neither.
+        """
+        # A blank square at the model's full side, with few steps where the backend takes a step count.
+        blank = np.full((TARGET_LONG_SIDE_PIXELS, TARGET_LONG_SIDE_PIXELS), 255, dtype=np.uint8)
+        sketch_ref, payload = encode_png(blank, MODEL_INPUT_FILE)
+        takes_steps = any(spec.name == "steps" for spec in self._generator.capabilities.controls)
+        guidance = Guidance(prompt="a pencil sketch", controls={"steps": WARM_UP_STEPS} if takes_steps else {})
+        with self._lock:
+            self._generator.generate(GenerationRequest(sketch=sketch_ref, guidance=guidance, seed=0), payload)
 
     def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
         """
