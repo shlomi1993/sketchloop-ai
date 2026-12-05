@@ -279,7 +279,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     # Serve the local browser interface.
     ui_parser = commands.add_parser(Command.START, help="open the local browser interface", description="Run sessions from a local browser page.", formatter_class=formatter)  # noqa: E501
     ui_parser.add_argument("--runs-dir", type=Path, default=unset, help="folder for run outputs. Defaults to runs")  # noqa: E501
-    ui_parser.add_argument("--capture-interval", type=parse_positive_seconds, default=unset, help="seconds between webcam frames the page keeps, so Generate uses a fresh one. Defaults to 0.5")  # noqa: E501
+    ui_parser.add_argument("--capture-interval", type=parse_positive_seconds, default=unset, help="seconds between the webcam frames the page keeps. Defaults to 0.5")  # noqa: E501
     ui_parser.add_argument("--backend", choices=list(GENERATORS), default=unset, help="generation backend to use. Defaults to fake")  # noqa: E501
     ui_parser.add_argument("--mode", type=GenerationMode, choices=list(GenerationMode), default=unset, help="mode of a real backend. Defaults to fast on CPU and quality on a GPU")  # noqa: E501
     ui_parser.add_argument("--precision", type=TorchPrecision, choices=list(TorchPrecision), default=unset, help="precision of a real backend. Defaults to float16 on a GPU and float32 on CPU")  # noqa: E501
