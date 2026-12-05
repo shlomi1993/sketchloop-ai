@@ -71,7 +71,7 @@
    drawing, and named in a small popup on hover or focus. */
 #study-sketch-view .sketching-lamp { position: absolute; top: 48px; right: 13px; z-index: 10; width: 24px; height: 24px;
                                      box-sizing: border-box; border: 2px solid var(--block-border-color); border-radius: 50%;
-                                     background: var(--block-background-fill); transition: background-color 0.2s, box-shadow 0.2s; }
+                                     background: var(--block-background-fill); transition: background-color 0.06s, box-shadow 0.06s; }
 #study-sketch-view .sketching-lamp[hidden] { display: none; }
 #study-sketch-view .sketching-lamp[data-state="on"] { border-color: #16a34a; background: #22c55e; box-shadow: 0 0 10px #22c55e; }
 #study-sketch-view .sketching-lamp::after { content: attr(data-tip); position: absolute; top: 50%; right: calc(100% + 8px);
