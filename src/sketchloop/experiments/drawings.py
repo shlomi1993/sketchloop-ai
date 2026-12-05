@@ -473,6 +473,7 @@ class CandidateEventKind(StrEnum):
     FAILED = "failed"
     DROPPED = "dropped"
     WORKER_RESTARTED = "worker_restarted"  # Written only by the removed Klein worker, kept so its drawings load
+    SKETCH_CHANGED = "sketch_changed"  # The sketch changed enough between two pauses to replace the whole pool
 
 
 def is_share(value: object) -> bool:
@@ -677,6 +678,7 @@ class CandidateEvent:
     cost_pixels: float | None = None  # Alignment cost when dropped, None when it had no fit
     message: str | None = None  # Error class and first line of a failure, paths redacted
     load_seconds: float | None = None  # Load time of a restarted Klein worker, kept so its drawings load
+    change_share: float | None = None  # Share of the strokes changed between two pauses, only for a sketch change
 
     def __post_init__(self) -> None:
         """
@@ -703,6 +705,11 @@ class CandidateEvent:
         if self.load_seconds is not None:
             require_duration(self.load_seconds, "Candidate event load_seconds")
         require(self.cost_pixels is None or is_finite_distance(self.cost_pixels), "Candidate event cost_pixels must be >= 0.")
+
+        # Only a sketch change has a change share, and it is a share from 0 to 1.
+        changed = self.kind == CandidateEventKind.SKETCH_CHANGED
+        require(changed == (self.change_share is not None), "A candidate event has a change share only when the sketch changed.")
+        require(self.change_share is None or is_share(self.change_share), "Candidate event change_share must be from 0 to 1.")
 
 
 def check_numbered(records: tuple[object, ...], label: str) -> None:

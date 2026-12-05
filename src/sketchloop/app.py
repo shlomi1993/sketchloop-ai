@@ -106,6 +106,8 @@ class CandidateStatusView:
     visible_reveals: int  # Pieces on the overlay
     problem: str | None  # One line for the experimenter's alert, None when nothing is wrong
     sketching: bool = False  # Whether the camera sees the person drawing, False without a runner
+    sketch_change: tuple[int, float] | None = None  # Number and change share of the latest reset for a changed sketch
+    suggestion_resets: int = 0  # Times the open drawing's suggestions were reset, by the button or a changed sketch
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -157,6 +159,13 @@ def add_next_step(problem: str) -> str:
     # End the problem as a sentence, then tell the experimenter what to do.
     sentence = problem if problem.endswith((".", "!", "?")) else f"{problem}."
     return f"{sentence} {RESTART_STEP}"
+
+
+def count_sketch_resets(sketch_change: tuple[int, float] | None) -> int:
+    """
+    Count a runner's resets after the sketch changed, from its latest one, or 0 before one.
+    """
+    return 0 if sketch_change is None else sketch_change[0]
 
 
 def count_parts(count: int) -> str:
@@ -289,6 +298,7 @@ class AppController:
         self._runner: CandidateRunner | None = None  # Runner of the open AI drawing with hidden candidates
         self._newest_frame: ReceivedFrame | None = None  # Newest frame of the open drawing, a deferred piece's baseline
         self._latest_reveal: tuple[int, RevealOutcome] | None = None  # Latest lasso and what the page was told about it
+        self._suggestion_resets = 0  # Resets of the open drawing's suggestions before its current runner
         self._readiness_lock = threading.Lock()
         self._generator_starter: threading.Thread | None = None  # Thread that starts the candidate generator, once
         self._generator_readiness = GeneratorReadiness.STARTING
@@ -541,7 +551,7 @@ class AppController:
                                         study=study, initial_prompt=initial_prompt, pool_policy=self.pool_policy,
                                         reveal_params=self.reveal_params, sheet_stabilizer=self.sheet_stabilizer,
                                         focus_area=self.focus_area)
-        self._latest_reveal, self._newest_frame = None, None
+        self._latest_reveal, self._newest_frame, self._suggestion_resets = None, None, 0
         if generator is not None:
             self._runner = CandidateRunner(generator, drawing, self.pool_policy, self.reveal_params, self.follow_detector,
                                            take_frame=self._take_newest_frame)
@@ -623,6 +633,7 @@ class AppController:
         """
         # End the visible pieces, then replace the runner with a new one, which starts with a fresh batch.
         drawing, runner = self._find_runner(experiment, drawing_number)
+        self._suggestion_resets += 1 + count_sketch_resets(runner.describe().sketch_change)
         drawing.clear_reveals()
         drawing.log_candidate_events(runner.close(DropReason.RESET))
         self._latest_reveal = None
@@ -866,7 +877,9 @@ class AppController:
         return CandidateStatusView(state=status.state, job_kind=status.job_kind, pool_count=status.pool_count,
                                    pool_size=status.pool_size, job_seconds=status.job_seconds,
                                    typical_job_seconds=status.typical_job_seconds, latest_lasso=lasso, latest_outcome=outcome,
-                                   visible_reveals=drawing.visible_reveal_count, problem=problem, sketching=status.sketching)
+                                   visible_reveals=drawing.visible_reveal_count, problem=problem, sketching=status.sketching,
+                                   sketch_change=status.sketch_change,
+                                   suggestion_resets=self._suggestion_resets + count_sketch_resets(status.sketch_change))
 
     def _start_generator(self) -> None:
         """

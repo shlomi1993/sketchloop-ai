@@ -233,7 +233,7 @@ def test_show_prints_prompt_versions_lassos_reveals_and_candidate_events(
     prompts = 'Initial prompt: "a car" Guidance version 1 at +00:00: (empty) Guidance version 2 at +00:00: "red wheels"'
     assert prompts in unfinished, f"Missing prompts in {unfinished}"
     assert "Candidate generator: sketchloop.fake-candidates 1" in unfinished and "FAKE CANDIDATES" in unfinished, unfinished
-    counts = "Candidates: 1 revealed, 0 generated, 1 failed, 1 dropped, 0 worker restarted, drop reasons old prompt 1"
+    counts = "Candidates: 1 revealed, 0 generated, 1 failed, 1 dropped, 0 worker restarted, 0 sketch changed, drop reasons old"
     assert counts in unfinished, f"Missing candidate counts in {unfinished}"
     assert "Candidate failed at +00:02: CandidateWorkerError: the worker stopped" in unfinished, f"Missing failure {unfinished}"
     assert "Lasso 1 at +00:00: capture 1, 4 points, revealed" in unfinished, f"Missing lasso in {unfinished}"

@@ -316,14 +316,16 @@ def describe_candidate_progress(view: DrawingView | None, candidates: CandidateS
         candidates (CandidateStatusView): Hidden candidate status of the open drawing.
 
     Returns:
-        str: HTML carrying the count, such as 7/10, and the percent done, empty while nothing is generated, or "".
+        str: HTML carrying the count, such as 7/10, the percent done, empty while nothing is generated, and the number of
+            resets, which ui.js animates, or "".
     """
     if not offers_ai_help(view) or candidates.state is None:
         return ""
 
     progress = estimate_job_progress(candidates.job_seconds, candidates.typical_job_seconds)
     percent = "" if progress is None else str(round(100 * progress))
-    return f'<div data-ready="{candidates.pool_count}/{candidates.pool_size}" data-progress="{percent}"></div>'
+    ready = f"{candidates.pool_count}/{candidates.pool_size}"
+    return f'<div data-ready="{ready}" data-progress="{percent}" data-resets="{candidates.suggestion_resets}"></div>'
 
 
 def describe_sketching_light(sketching: bool) -> str:
@@ -569,6 +571,7 @@ class SketchPage:
 
         # The study page's problem last printed in the terminal, empty while everything works.
         self.reported_problem = ""
+        self.reported_sketch_change: tuple[int, float] | None = None  # Latest reset of the suggestions printed, None before one
 
         # A sheet a lasso could not read.
         self.gesture_problem = ""
@@ -960,6 +963,17 @@ class SketchPage:
         view = self.close_drawing(choice, upload_path, rotation_degrees, final_guidance, None)
         return self.build_drawing_state(view, clear_sketch=True)
 
+    def report_sketch_change(self, sketch_change: tuple[int, float] | None) -> None:
+        """
+        Print one terminal line for each reset of the suggestions after the sketch changed too much.
+        """
+        if sketch_change is None or sketch_change == self.reported_sketch_change:
+            return
+
+        self.reported_sketch_change = sketch_change
+        print(f"Study page: the sketch changed {sketch_change[1]:.0%} since the last pause, so the suggestions were reset.",
+              flush=True)
+
     def describe_help(self) -> tuple[gr.Markdown, gr.Button, HelpSignature]:
         """
         Describe the participant status and Another suggestion for the latest drawing, with the timer's signature.
@@ -970,6 +984,7 @@ class SketchPage:
         # The participant status and Another suggestion for the latest drawing, with the signature the status timer compares.
         view = self.controller.latest_drawing()
         candidates = self.controller.describe_candidates()
+        self.report_sketch_change(candidates.sketch_change)
         waited_seconds = self.measure_lasso_wait(view, candidates)
         status = describe_participant_status(view, candidates, self.controller.candidate_generator.identity.is_fake,
                                              waited_seconds)

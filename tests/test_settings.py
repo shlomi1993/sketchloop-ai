@@ -48,6 +48,7 @@ FILE_MISTAKES: Final = (
     ("[candidates]\nlasso_wait_candidates = 0\n", "candidates.lasso_wait_candidates must be at least 1, got 0."),
     ("[candidates]\nmax_alignment_cost_pixels = 0\n", "candidates.max_alignment_cost_pixels must be greater than 0, got 0."),
     ("[candidates]\nprompt_settle_seconds = -1\n", "candidates.prompt_settle_seconds must be at least 0, got -1."),
+    ("[candidates]\nreset_change_share = 1.5\n", "candidates.reset_change_share must be above 0 and at most 1, got 1.5."),
     ('[ui]\nsource = "camera"\n', 'ui.source must be one of webcam or file, got "camera".'),
     ("[ui]\nrotation = 45\n", "ui.rotation must be one of 0, 90, 180, or 270, got 45."),
     ('[ui]\ncondition = "no-ai"\n', 'ui.condition must be one of ai or no_ai, got "no-ai".'),

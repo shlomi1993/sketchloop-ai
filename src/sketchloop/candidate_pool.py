@@ -38,6 +38,7 @@ class DropReason(StrEnum):
     POOL_FULL = "pool_full"  # Among the worst aligned when the pool held too many, only in drawings saved before replacement
     FINISHED = "finished"  # The drawing ended
     RESET = "reset"  # The person reset the suggestions
+    SKETCH_CHANGED = "sketch_changed"  # The sketch changed too much between two pauses in drawing
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -51,6 +52,7 @@ class PoolPolicy:
     settle_seconds: float = 1.75  # Quiet time without a hand or change that counts as settled
     prompt_settle_seconds: float = 1.5  # Time after the last Guidance edit before it is used
     lasso_wait_candidates: int = 2  # Candidates generated for a waiting lasso before it gives up
+    reset_change_share: float = 0.5  # Share of the sketch's strokes changed between two pauses that replaces the whole pool
     retry_delay_seconds: float = 5.0  # Pause after a failed job, a constant rather than a setting
     max_consecutive_failures: int = 3  # Failed jobs in a row that make the runner unavailable, a constant
 
@@ -64,6 +66,9 @@ class PoolPolicy:
         require(valid_batch, f"Batch size must be an int from 1 to the pool size, got {self.batch_size!r}.")
         for name in ("change_threshold_pixels", "lasso_wait_candidates", "max_consecutive_failures"):
             require(is_count(getattr(self, name), 1), f"Pool policy {name} must be an int >= 1, got {getattr(self, name)!r}.")
+        share = self.reset_change_share
+        valid_share = isinstance(share, int | float) and not isinstance(share, bool) and 0 < share <= 1
+        require(valid_share, f"Pool policy reset_change_share must be a number above 0 and at most 1, got {share!r}.")
         for name in ("settle_seconds", "prompt_settle_seconds", "retry_delay_seconds"):
             seconds = getattr(self, name)
             valid_seconds = isinstance(seconds, int | float) and not isinstance(seconds, bool) and math.isfinite(seconds)
@@ -228,6 +233,12 @@ class CandidateScheduler:
         """
         self._batch_left = self._policy.batch_size
         self._batch_prompt_version = self._prompt_version
+
+    def restart_batch(self) -> None:
+        """
+        Queue a fresh batch for a sketch that changed too much, replacing any unstarted batch jobs.
+        """
+        self._queue_batch()
 
     def _adopt_prompt(self, at: float) -> None:
         """

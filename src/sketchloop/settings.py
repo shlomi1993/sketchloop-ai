@@ -176,6 +176,7 @@ class CandidateSettings:
     prompt_settle_seconds: float = 1.5  # Time after the last Guidance edit before it is used, at least 0
     max_alignment_cost_pixels: float = 4.0  # Candidates that align worse than this are not revealed and are replaced first
     lasso_wait_candidates: int = 2  # Candidates made for a waiting lasso before it gives up
+    reset_change_share: float = 0.5  # Share of the strokes changed between two pauses that replaces every candidate, up to 1
     min_reveal_pixels: int = 150  # Fewest new-line pixels inside a lasso that are shown, at least 1
     require_attachment: bool = True  # Show only new lines that connect to the sketch, or any lines inside the lasso
 
@@ -296,6 +297,9 @@ def check_range(key: str, value: object, label: str) -> None:
 
     if key == "candidates.pool_size" and value > MAX_POOL_SIZE:
         raise SettingsError(f"{label}: {key} must be at most {MAX_POOL_SIZE}, got {value}.")
+
+    if key == "candidates.reset_change_share" and not 0 < value <= 1:
+        raise SettingsError(f"{label}: {key} must be above 0 and at most 1, got {value}.")
 
     if key == "candidates.prompt_settle_seconds" and not (value >= 0 and math.isfinite(value)):
         raise SettingsError(f"{label}: {key} must be at least 0, got {value}.")

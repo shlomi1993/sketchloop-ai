@@ -52,6 +52,7 @@ settle_seconds = 1.75  # quiet time that counts as settled, at least ui.capture_
 prompt_settle_seconds = 1.5  # time after the last Guidance edit before it is used
 max_alignment_cost_pixels = 4.0  # fake candidates that align worse than this are not revealed and are replaced first
 lasso_wait_candidates = 2  # candidates made for a lasso with nothing usable before it gives up
+reset_change_share = 0.5  # share of the strokes changed between two pauses that replaces every hidden candidate, above 0 to 1
 min_reveal_pixels = 150  # fewest new-line pixels inside a lasso that are shown, at least 1
 require_attachment = true  # show only new lines that connect to the sketch, or false for any lines inside the lasso
 

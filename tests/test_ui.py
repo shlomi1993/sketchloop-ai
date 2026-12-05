@@ -209,7 +209,8 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     running = replace(make_candidate_status(), pool_size=10, job_seconds=3.0, typical_job_seconds=12.0)
     cases = [(with_ai, running), (with_ai, replace(running, job_seconds=None)), (without_ai, running), (views[2], running)]
     progress = [ui.describe_candidate_progress(view, status) for view, status in cases]
-    expected = ['<div data-ready="2/10" data-progress="25"></div>', '<div data-ready="2/10" data-progress=""></div>', "", ""]
+    ready = '<div data-ready="2/10" data-progress="{}" data-resets="0"></div>'
+    expected = [ready.format(25), ready.format(""), "", ""]
     assert progress == expected, f"Unexpected Suggest button progress {progress}"
 
     # The sidebar is marked when something needs a check, so the stylesheet can flag it.

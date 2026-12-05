@@ -32,6 +32,9 @@ from sketchloop.reveal import (CandidateFit, RevealParams, decode_candidate, fin
 IDLE_WAIT_SECONDS: Final = 0.5  # The thread looks for work at least this often while idle
 RECENT_JOB_COUNT: Final = 5  # Latest candidates whose durations give the typical time of a job
 SKETCHING_HOLD_SECONDS: Final = 1.0  # The sketching light stays on this long after the last change, across quiet frames
+CHANGE_REACH_PIXELS: Final = 8  # Strokes this close to the other pause's strokes count as unchanged between pauses
+MAX_SKETCH_SHIFT_PIXELS: Final = 60  # Largest shift of the sheet between pauses that is undone before comparing them
+SHIFT_BLUR_SIGMA: Final = 3.0  # Smoothing of the stroke masks that lets phase correlation find their shift
 
 
 class RunnerState(StrEnum):
@@ -57,7 +60,8 @@ class RunnerStatus:
     typical_job_seconds: float | None  # Median seconds of the drawing's recent candidates, None before the first
     pool_size: int  # Most candidates the pool keeps
     problem: str | None  # Latest failure while unavailable, or a fault outside generation until the next candidate, else None
-    sketching: bool  # Whether the camera saw strokes change or a hand move within the last SKETCHING_HOLD_SECONDS
+    sketching: bool  # Whether the camera saw strokes change or a palm on the sheet within the last SKETCHING_HOLD_SECONDS
+    sketch_change: tuple[int, float] | None = None  # Number and change share of the latest reset for a changed sketch
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -138,7 +142,8 @@ def draw_model_strokes(canvas: PaperCanvas, params: RevealParams) -> tuple[Image
     return encode_grayscale_png(np.where(lines > 0, 0, 255).astype(np.uint8), CANVAS_STROKES_FILE, message)
 
 
-def count_moved_stroke_pixels(previous: np.ndarray, current: np.ndarray, hidden: np.ndarray | None = None) -> int:
+def count_moved_stroke_pixels(previous: np.ndarray, current: np.ndarray, hidden: np.ndarray | None = None,
+                              reach_pixels: int = ACTIVITY_REACH_PIXELS) -> int:
     """
     Count stroke pixels of either frame that lie away from the other frame's strokes, outside the hidden area.
 
@@ -146,13 +151,15 @@ def count_moved_stroke_pixels(previous: np.ndarray, current: np.ndarray, hidden:
         previous (np.ndarray): Earlier stroke mask, nonzero where drawn.
         current (np.ndarray): Later stroke mask, nonzero where drawn.
         hidden (np.ndarray | None, optional): Mask of hands and shadows in either frame, ignored. Defaults to None.
+        reach_pixels (int, optional): Distance within which a stroke pixel counts as the other frame's. Defaults to
+            ACTIVITY_REACH_PIXELS.
 
     Returns:
         int: Added plus removed stroke pixels, ignoring flicker at line edges and the hidden area.
     """
     # Count stroke pixels of either frame away from the other's strokes, so lines flickering at their edges do not count, and
     # none under a hand or shadow, where strokes appear and vanish as it moves.
-    reach = make_ellipse(ACTIVITY_REACH_PIXELS)
+    reach = make_ellipse(reach_pixels)
     visible = np.ones(current.shape, dtype=bool) if hidden is None else ~hidden
     added = (current > 0) & (cv2.dilate(previous, reach) == 0) & visible
     removed = (previous > 0) & (cv2.dilate(current, reach) == 0) & visible
@@ -164,6 +171,71 @@ def find_canvas_strokes(canvas: PaperCanvas) -> np.ndarray:
     Return the canvas's strokes with filled areas removed.
     """
     return find_sketch_strokes(decode_grayscale(canvas.payload), decode_grayscale(canvas.filled_payload))
+
+
+def shift_mask(mask: np.ndarray, shift: tuple[float, float]) -> np.ndarray:
+    """
+    Move a mask by a shift in pixels, x then y, filling uncovered pixels with zero.
+    """
+    transform = np.float32([[1, 0, shift[0]], [0, 1, shift[1]]])
+    return cv2.warpAffine(mask.astype(np.uint8), transform, (mask.shape[1], mask.shape[0]), flags=cv2.INTER_NEAREST)
+
+
+def find_stroke_shift(before: np.ndarray, after: np.ndarray) -> tuple[float, float] | None:
+    """
+    Find how far the strokes moved between two stroke masks by phase correlation, or None for an implausible shift.
+    """
+    smoothed = [cv2.GaussianBlur((mask > 0).astype(np.float32), (0, 0), SHIFT_BLUR_SIGMA) for mask in (before, after)]
+    (shift_x, shift_y), _ = cv2.phaseCorrelate(*smoothed)
+    return None if max(abs(shift_x), abs(shift_y)) > MAX_SKETCH_SHIFT_PIXELS else (shift_x, shift_y)
+
+
+def count_changed_stroke_pixels(before: np.ndarray, before_hidden: np.ndarray, after: np.ndarray,
+                                after_hidden: np.ndarray) -> tuple[int, int]:
+    """
+    Count the stroke pixels added or removed between two stroke masks, and the visible strokes of the larger one.
+
+    Args:
+        before (np.ndarray): Earlier stroke mask.
+        before_hidden (np.ndarray): Hands and shadows covering the earlier mask.
+        after (np.ndarray): Later stroke mask.
+        after_hidden (np.ndarray): Hands and shadows covering the later mask.
+
+    Returns:
+        tuple[int, int]: Stroke pixels farther than CHANGE_REACH_PIXELS from the other mask's strokes, counted both ways,
+            and the visible stroke pixels of the mask with more.
+    """
+    hidden = before_hidden | after_hidden
+    changed = count_moved_stroke_pixels(before, after, hidden, CHANGE_REACH_PIXELS)
+    visible = ~hidden
+    largest = max(int(np.count_nonzero((before > 0) & visible)), int(np.count_nonzero((after > 0) & visible)))
+    return changed, largest
+
+
+def measure_sketch_change(before: np.ndarray, before_hidden: np.ndarray, after: np.ndarray,
+                          after_hidden: np.ndarray) -> tuple[float, int]:
+    """
+    Measure how much of the sketch changed between two settled frames, allowing for the sheet having moved a little.
+
+    Args:
+        before (np.ndarray): Stroke mask of the earlier settled frame.
+        before_hidden (np.ndarray): Hands and shadows covering the earlier frame.
+        after (np.ndarray): Stroke mask of the later settled frame.
+        after_hidden (np.ndarray): Hands and shadows covering the later frame.
+
+    Returns:
+        tuple[float, int]: Added and removed stroke pixels over the visible strokes of the larger frame, from 0 to 1, and
+            the changed pixels, both at the shift that changes the least.
+    """
+    # Compare the frames as they are, and again with the earlier one moved by the strokes' shift, keeping the smaller change,
+    # since the held sheet can move between pauses.
+    counts = [count_changed_stroke_pixels(before, before_hidden, after, after_hidden)]
+    shift = find_stroke_shift(before, after)
+    if shift is not None:
+        counts.append(count_changed_stroke_pixels(shift_mask(before, shift), shift_mask(before_hidden, shift) > 0, after,
+                                                  after_hidden))
+    changed, largest = min(counts, key=lambda count: count[0] / max(1, count[1]))
+    return min(1.0, changed / max(1, largest)), changed
 
 
 class CandidateRunner:
@@ -211,6 +283,7 @@ class CandidateRunner:
         self._pool: tuple[PooledCandidate, ...] = ()
         self._latest: Observation | None = None  # Newest observed frame
         self._latest_occluders: np.ndarray | None = None  # Hands and shadows covering the newest frame's paper
+        self._settled_occluders: np.ndarray | None = None  # Hands and shadows covering the latest settled frame's paper
         self._last_active_at: float | None = None  # Clock time strokes changed or a hand was on the sheet, None before either
         self._settled: Observation | None = None  # Frame at the latest settle, which jobs and pool upkeep use
         self._fitted_to: Observation | None = None  # Settled frame the pool's fits belong to
@@ -225,6 +298,8 @@ class CandidateRunner:
         self._fault: str | None = None  # Latest fault outside generation, reported until the next candidate
         self._closed = False
         self._paused = False  # Whether the person paused generating new candidates
+        self._sketch_epoch = 0  # Counts resets for a changed sketch, so a candidate made from the old sketch is dropped
+        self._sketch_change: tuple[int, float] | None = None  # Number and change share of the latest reset, None before one
 
     def _seconds(self, at: float) -> float:
         """
@@ -320,19 +395,56 @@ class CandidateRunner:
             settled = self._scheduler.observe(at, active=active, has_strokes=bool(observation.strokes.any()))
             if sketching:
                 self._last_active_at = at
+            before, before_occluders = self._settled, self._settled_occluders
             if settled:
-                self._settled = observation
+                self._settled, self._settled_occluders = observation, occluders
             source = self._batch_source
+            has_candidates = bool(self._pool) or self._running is not None
 
-        # On a settle, measure what was drawn since the latest batch's source, and queue a batch when it is enough.
         if not settled:
             return
 
+        # On a settle, replace every candidate when much of the sketch, and enough of it, changed since the previous pause.
+        if has_candidates and before is not None and before_occluders is not None and before.strokes.any():
+            change_share, changed = measure_sketch_change(before.strokes, before_occluders, observation.strokes, occluders)
+            if change_share >= self._policy.reset_change_share and changed >= self._policy.change_threshold_pixels:
+                self._reset_for_changed_sketch(observation, change_share)
+                return
+
+        # Otherwise measure what was drawn since the latest batch's source, and queue a batch when it is enough.
         new_stroke_pixels = self._measure_change(source, observation)
         with self._lock:
             if not self._closed and self._scheduler.record_change(new_stroke_pixels):
                 self._batch_source = observation
             self._wake.notify()
+
+    def _reset_for_changed_sketch(self, observation: Observation, change_share: float) -> None:
+        """
+        Drop every pooled candidate and any still being generated, and queue a fresh batch from the changed sketch.
+
+        Args:
+            observation (Observation): Newly settled frame of the changed sketch.
+            change_share (float): Share of the strokes changed since the previous pause.
+
+        Returns:
+            None: No return value.
+        """
+        # Record the change and each dropped candidate, empty the pool, and make a running job's candidate count as old.
+        with self._lock:
+            if self._closed:
+                return
+
+            seconds = self._seconds(self._clock())
+            events = [CandidateEvent(kind=CandidateEventKind.SKETCH_CHANGED, seconds_since_start=seconds,
+                                     change_share=round(change_share, 3))]
+            events += [self._make_drop_event(candidate, DropReason.SKETCH_CHANGED, seconds) for candidate in self._pool]
+            self._pool, self._fits, self._fitted_to = (), None, None
+            self._sketch_epoch += 1
+            self._sketch_change = (self._sketch_epoch, change_share)
+            self._batch_source = observation
+            self._scheduler.restart_batch()
+            self._wake.notify()
+        self._log(events)
 
     def _measure_change(self, source: Observation | None, observation: Observation) -> int:
         """
@@ -430,7 +542,7 @@ class CandidateRunner:
             typical = float(np.median(self._job_durations)) if self._job_durations else None
             return RunnerStatus(state=state, pool_count=len(self._pool), waiting_lasso=self._scheduler.waiting_lasso,
                                 job_kind=job_kind, job_seconds=job_seconds, typical_job_seconds=typical,
-                                pool_size=self._policy.pool_size, problem=problem,
+                                pool_size=self._policy.pool_size, problem=problem, sketch_change=self._sketch_change,
                                 sketching=self._last_active_at is not None
                                 and self._clock() - self._last_active_at < SKETCHING_HOLD_SECONDS)
 
@@ -693,6 +805,7 @@ class CandidateRunner:
         with self._lock:
             source = self._choose_source(job)
             guidance = self._prompts[job.prompt_version]
+            epoch = self._sketch_epoch
 
         # Start the generator if needed and generate one candidate, recording any failure as the job's failure.
         try:
@@ -708,7 +821,7 @@ class CandidateRunner:
             # Any error, typed or not, fails only this job, so the runner keeps going and reports it.
             return self._finish_failed(job, error)
 
-        return self._finish_generated(job, source, guidance, result, candidate_gray)
+        return self._finish_generated(job, source, guidance, result, candidate_gray, epoch)
 
     def _finish_failed(self, job: Job, error: Exception) -> bool:
         """
@@ -738,7 +851,7 @@ class CandidateRunner:
         return True
 
     def _finish_generated(self, job: Job, source: Observation, guidance: str, result: GeneratedCandidate,
-                          candidate_gray: np.ndarray) -> bool:
+                          candidate_gray: np.ndarray, epoch: int) -> bool:
         """
         Add a generated candidate to the pool, refit the pool, and try a waiting lasso again.
 
@@ -748,6 +861,7 @@ class CandidateRunner:
             guidance (str): Guidance prompt text used.
             result (GeneratedCandidate): Generator result with its bytes.
             candidate_gray (np.ndarray): Output in grayscale, cropped to the canvas.
+            epoch (int): Sketch resets counted when the job started.
 
         Returns:
             bool: Always True, since the job did work.
@@ -767,7 +881,21 @@ class CandidateRunner:
             events = [CandidateEvent(kind=CandidateEventKind.GENERATED, seconds_since_start=seconds, candidate=pooled.id,
                                      job=job.kind, prompt_version=job.prompt_version,
                                      generation_seconds=result.timings_seconds["generation"])]
+
+            # A candidate made from a sketch that has since changed too much is dropped as soon as it is generated.
+            outdated = epoch != self._sketch_epoch
+            if outdated:
+                events.append(self._make_drop_event(pooled, DropReason.SKETCH_CHANGED, seconds))
+                self._running = None
+                self._scheduler.finish_job(job, at, succeeded=True)
+                change = self._settle_lasso(job, False)
             settled, reuse, pool = self._settled, self._fitted_to is self._settled, (*self._pool, pooled)
+
+        # Log the dropped candidate and end its job.
+        if outdated:
+            self._log(events)
+            self._set_lasso_status(change)
+            return True
 
         # Fit the pool with the new candidate with no lock held, keeping the fits unless a newer frame settled meanwhile.
         fits = self._fit_pool(pool, settled, reuse)

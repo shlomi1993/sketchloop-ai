@@ -521,12 +521,27 @@ window.sketchloop = {
         const data = document.querySelector("#candidate-progress [data-ready]");
         const ready = data?.dataset.ready ?? "";
         const percent = Number(data?.dataset.progress || 0);
-        if (!button || button.dataset.progressKey === `${ready} ${percent}`) return;
+        const resets = data?.dataset.resets ?? "";
+        if (!button || button.dataset.progressKey === `${ready} ${percent} ${resets}`) return;
+        if (resets && button.dataset.resets && Number(resets) > Number(button.dataset.resets)) this.playReset();
+        button.dataset.resets = resets;
         const previous = parseFloat(button.style.getPropertyValue("--fill")) || 0;
         button.classList.toggle("snap", percent < previous);
         button.style.setProperty("--fill", `${percent}%`);
         button.dataset.ready = ready;
-        button.dataset.progressKey = `${ready} ${percent}`;
+        button.dataset.progressKey = `${ready} ${percent} ${resets}`;
+    },
+
+    // Play one rewind on the Suggest button whenever the suggestions start over, the same whether the experimenter pressed
+    // Reset Suggestions or the sketch changed too much, so every tab sees each reset alike.
+    playReset() {
+        const button = document.getElementById("another-suggestion");
+        if (!button) return;
+        button.classList.remove("resetting");
+        void button.offsetWidth;
+        button.classList.add("resetting");
+        clearTimeout(button.resetTimer);
+        button.resetTimer = setTimeout(() => button.classList.remove("resetting"), 900);
     },
 
     // Show the sketching lamp only when the page has its hidden state, which it has in debug, and light it green while

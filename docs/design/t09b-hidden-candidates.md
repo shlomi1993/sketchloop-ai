@@ -123,8 +123,8 @@ class RevealParams:
 | Name | Values |
 | --- | --- |
 | `JobKind` | `batch` from Start, a Guidance change, or a settled change, `top_up` while idle, and `lasso` for a lasso with no usable candidate |
-| `DropReason` | `misaligned`, `old_prompt`, and `oldest` when a new candidate replaces one in the full pool, `finished` at the drawing's end, `reset` when the person resets suggestions, and `pool_full` only in drawings saved before replacement |
-| `PoolPolicy` | `pool_size` 10, `batch_size` 2, `change_threshold_pixels` 400, `settle_seconds` 1.75, `prompt_settle_seconds` 1.5, `lasso_wait_candidates` 2, and the constants `retry_delay_seconds` 5 and `max_consecutive_failures` 3 |
+| `DropReason` | `misaligned`, `old_prompt`, and `oldest` when a new candidate replaces one in the full pool, `finished` at the drawing's end, `reset` when the person resets suggestions, `sketch_changed` when the sketch changed too much between two pauses, and `pool_full` only in drawings saved before replacement |
+| `PoolPolicy` | `pool_size` 10, `batch_size` 2, `change_threshold_pixels` 400, `settle_seconds` 1.75, `prompt_settle_seconds` 1.5, `lasso_wait_candidates` 2, `reset_change_share` 0.5, and the constants `retry_delay_seconds` 5 and `max_consecutive_failures` 3 |
 
 Rules, in priority order:
 
@@ -135,6 +135,7 @@ Rules, in priority order:
 5. **Strokes first.** The runner takes no job until a frame with strokes has arrived, so no candidate comes from a blank page and the prompt alone. The Start batch then runs on the first such frame.
 6. **Settling.** An observation is active when more than 40 stroke pixels lie over 2 px from the previous observation's strokes, counted both ways, outside the occluders that `follow.find_occluders` finds in either observation, such as a hand or a sharp shadow. A blob whose edge fades over 28 px or more is a soft cast shadow, not an occluder. An occluder on its own is not activity, since on a real webcam an arm's shadow lay on the paper in every frame and strokes appeared and vanished at its moving edge, so the sketch never settled. The sketch is settled once no active observation has occurred for `settle_seconds` and at least two observations fall in that time.
 7. **Guidance adoption.** A Guidance version is used once `prompt_settle_seconds` have passed since its last edit.
+8. **Sketch change reset.** On each settle, the runner compares the previous settled sketch with the new one. When at least `reset_change_share` of the larger stroke drawing changed, and at least `change_threshold_pixels` stroke pixels, every hidden candidate is dropped as `sketch_changed` and a fresh batch starts from the new sketch. Revealed pieces stay on the page.
 
 The pool runs oldest first. `find_stale_reason` calls a searched candidate `misaligned` when its latest fit is None or above `max_alignment_cost_pixels`, never a layout-preserving one, then `old_prompt` when its Guidance version is older than the scheduler's. `add_to_pool` appends the new candidate and, while the pool holds more than `pool_size`, removes the one `choose_replaced` names: the oldest misaligned one, then the oldest old-prompt one, then the oldest. Nothing leaves the pool for being stale alone, so a lasso always meets up to `pool_size` candidates.
 
@@ -143,6 +144,7 @@ The pool runs oldest first. `find_stale_reason` calls a searched candidate `misa
 `CandidateRunner(generator, drawing, policy, params, follow_detector, *, clock, draw_seed, take_frame)` exposes `start_thread`, `step`, `observe`, `adopt_prompt`, `set_paused`, `snapshot`, `wait_for_lasso`, `describe`, `list_finish_drops`, and `close(reason)`. `RunnerState` is `starting`, `idle`, `generating`, or `unavailable`.
 
 - **Observation:** `observe` takes each 0.5 s preview canvas, computes activity, and on a settle measures new strokes since the last batch's source with `FollowDetector.align`, falling back to a stroke-mask difference when alignment fails.
+- **Sketch change:** `measure_sketch_change` counts stroke pixels of either settled sketch farther than 8 px from the other's strokes, outside the occluders of both, as a share of the larger one's visible strokes. It also tries the shift that phase correlation finds between the two stroke masks, up to 60 px, and keeps the smaller change, so a sheet nudged on the table is not a new sketch. Pauses are compared in pairs, not against the first sketch, so slow drawing never builds up to a reset. A reset logs a `sketch_changed` event with `change_share`, drops the pool with that reason, and raises the sketch epoch, so a candidate still generating from the old sketch is dropped as `sketch_changed` when it finishes. The page prints one terminal line per reset. `CandidateStatusView.suggestion_resets` counts the drawing's resets by the button and by a changed sketch, and ui.js plays one animation on the Suggest button whenever the count grows, the same for both causes.
 - **A step:** take a job under the runner lock, build the request from the latest settled canvas, or the lasso's canvas for a lasso job, with the Initial prompt and the job's Guidance text, release the lock, generate, fit the pool to the latest settled canvas with no lock held, then add the result with `add_to_pool` and queue the generated and dropped events under the lock. A waiting lasso then gets a deferred reveal on a fresh capture of the newest frame from `take_frame`.
 - **Pause:** `set_paused` stops new jobs and keeps the ready candidates.
 - **Closing:** `close` stops the loop, cancels a waiting lasso, discards a result still running, and returns one dropped event per kept candidate with the given reason.
@@ -183,7 +185,7 @@ All additions are optional within schema version 1. New drawings write every key
 | `candidates` | Revealed candidates only, in order of first reveal. |
 | `lassos` | Every lasso. |
 | `reveals` | Every reveal, with its window and decision. |
-| `candidate_events` | One event per generated, failed, or dropped candidate. Drawings saved with the Klein worker may also hold `worker_restarted` events. |
+| `candidate_events` | One event per generated, failed, or dropped candidate, and one `sketch_changed` event with `change_share` per automatic reset. Drawings saved with the Klein worker may also hold `worker_restarted` events. |
 | `captures[].trigger` | Adds `reveal` and `dismiss`. |
 | `captures[].reveal_scores` | One entry per open reveal in the `CaptureScores` shape with `reveal` in place of `suggestion` and one part. |
 
@@ -264,6 +266,7 @@ settle_seconds = 1.75             # at least ui.capture_interval_seconds
 prompt_settle_seconds = 1.5       # at least 0
 max_alignment_cost_pixels = 4.0   # above 0, for searched candidates
 lasso_wait_candidates = 2         # at least 1
+reset_change_share = 0.5          # above 0 to 1
 min_reveal_pixels = 150           # at least 1, study.toml uses 25
 require_attachment = true         # study.toml shows any lines inside the lasso
 ```

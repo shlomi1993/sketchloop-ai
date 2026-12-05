@@ -408,6 +408,7 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     hidden = (controller.show_hidden_image(0), controller.find_newest_hidden_id())
     after_reset = (revealed, status.pool_count, status.visible_reveals, *hidden)
     assert after_reset == (RevealOutcome.REVEALED, 0, 0, (None, 0), None), f"Got {after_reset}"
+    assert status.suggestion_resets == 1, f"Expected the reset counted for the page's animation, got {status.suggestion_resets}"
 
     # Resume fills the new pool, and the record ends the shown piece and drops the old pool as reset.
     controller.set_generation_paused(False)

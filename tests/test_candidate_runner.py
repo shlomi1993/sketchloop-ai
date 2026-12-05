@@ -13,7 +13,7 @@ from typing import Final
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.candidate_pool import DropReason, JobKind, PoolPolicy
 from sketchloop.candidate_runner import CandidateRunner, LiveFrame, RunnerState, count_moved_stroke_pixels
-from sketchloop.candidates import CandidateGenerator, build_instruction
+from sketchloop.candidates import CandidateGenerator, CandidateRequest, GeneratedCandidate, build_instruction
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import SketchSource
 from sketchloop.drawing import GuidedDrawing
@@ -346,6 +346,83 @@ def test_sketching_light_follows_a_hand_on_the_sheet_but_not_a_moving_shadow(she
     # The light stays off as the shadow arrives, turns on with the hand, and is off a second after the hand left.
     sketching = (shadow_arrived, hand_found, runner.describe().sketching)
     assert sketching == (False, True, False), f"Expected the light off, on, then off, got {sketching}"
+
+
+def redraw_sheet(sheet_frame: np.ndarray, draw: Callable[[np.ndarray], None]) -> CapturedSketch:
+    """
+    Capture the sheet with its rectangle wiped off and something else drawn on it instead.
+    """
+    frame = sheet_frame.copy()
+    cv2.rectangle(frame, (200, 130), (420, 310), (215, 215, 215), -1)
+    draw(frame)
+    image, payload = encode_frame(frame)
+    return CapturedSketch(image=image, payload=payload, capture_seconds=0.01)
+
+
+def test_a_much_changed_sketch_replaces_every_candidate_but_a_moved_drawing_does_not(sheet_frame: np.ndarray,
+                                                                                     sheet_capture: CapturedSketch) -> None:
+    """
+    The rectangle moved a little between pauses keeps the pool, while a circle drawn in its place drops every candidate,
+    records the change, and starts a fresh batch.
+    """
+    drawing, runner, clock = start_runner(FakeCandidateGenerator(), policy=PoolPolicy(pool_size=2))
+    observe_for_two_seconds(runner, clock, sheet_capture)
+    [runner.step() for _ in range(3)]
+    moved = redraw_sheet(sheet_frame, lambda frame: cv2.rectangle(frame, (232, 162), (412, 302), (30, 30, 30), 4))
+    observe_for_two_seconds(runner, clock, moved)
+    after_move = [event.kind for event in drawing.record.candidate_events]
+    pool = runner.snapshot()
+    circle = redraw_sheet(sheet_frame, lambda frame: cv2.circle(frame, (320, 240), 150, (30, 30, 30), 4))
+    observe_for_two_seconds(runner, clock, circle)
+    reset_events = drawing.record.candidate_events[len(after_move):]
+    emptied, status = runner.snapshot(), runner.describe()
+    [runner.step() for _ in range(3)]
+
+    # The moved rectangle is the same sketch, so no candidate is dropped for a changed sketch.
+    assert CandidateEventKind.SKETCH_CHANGED not in after_move and len(pool) == 2, f"Unexpected reset after a move {after_move}"
+
+    # The circle records its change share and drops both candidates, which leaves the pool empty until the fresh batch.
+    change, *drops = reset_events
+    assert change.kind == CandidateEventKind.SKETCH_CHANGED and change.change_share >= 0.5, f"Bad change event {change}"
+    dropped = sorted((event.candidate, event.reason) for event in drops)
+    expected = sorted((candidate.id, DropReason.SKETCH_CHANGED) for candidate in pool)
+    assert dropped == expected and emptied == () and status.sketch_change[0] == 1, f"Expected the pool dropped, got {dropped}"
+
+    # The fresh batch comes from the circle.
+    batch = [(event.kind, event.job) for event in drawing.record.candidate_events[len(after_move) + len(reset_events):]]
+    assert batch == [(CandidateEventKind.GENERATED, JobKind.BATCH)] * 2, f"Expected a fresh batch, got {batch}"
+
+
+def test_a_candidate_made_while_the_sketch_changed_is_dropped(sheet_frame: np.ndarray, sheet_capture: CapturedSketch) -> None:
+    """
+    A candidate still being generated when the sketch changes too much is dropped as soon as it is made.
+    """
+
+    class ChangingGenerator(FakeCandidateGenerator):
+        """
+        Test-only generator that lets the sketch change while it generates its first candidate.
+        """
+        change_sketch: Callable[[], None] = staticmethod(lambda: None)
+
+        def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
+            """
+            Change the sketch once, then generate as the fake does.
+            """
+            change, ChangingGenerator.change_sketch = ChangingGenerator.change_sketch, staticmethod(lambda: None)
+            change()
+            return super().generate(request, strokes_payload)
+
+    drawing, runner, clock = start_runner(ChangingGenerator(), policy=PoolPolicy(pool_size=2))
+    observe_for_two_seconds(runner, clock, sheet_capture)
+    circle = redraw_sheet(sheet_frame, lambda frame: cv2.circle(frame, (320, 240), 150, (30, 30, 30), 4))
+    ChangingGenerator.change_sketch = staticmethod(lambda: observe_for_two_seconds(runner, clock, circle))
+    runner.step()
+
+    # The first candidate came from the rectangle, so it is generated and then dropped, and the pool stays empty.
+    kinds = [(event.kind, event.reason) for event in drawing.record.candidate_events]
+    expected = [(CandidateEventKind.SKETCH_CHANGED, None), (CandidateEventKind.GENERATED, None),
+                (CandidateEventKind.DROPPED, DropReason.SKETCH_CHANGED)]
+    assert kinds == expected and runner.snapshot() == (), f"Expected the old sketch's candidate dropped, got {kinds}"
 
 
 def test_moved_stroke_pixels_ignore_flicker_and_count_new_lines() -> None:
