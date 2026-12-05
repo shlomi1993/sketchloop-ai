@@ -521,6 +521,7 @@ class ExperimenterPanel:
     initial_prompt: gr.Textbox  # What will be drawn, required at Start and locked gray while the drawing is open
     start: gr.Button  # Starts a study drawing with the name and condition
     finish: gr.Button  # Finishes the open drawing with the current sketch and the prompt box text
+    reset: gr.Button  # Reset Suggestions, which clears the open AI drawing's pieces and hidden candidates
     status: gr.Markdown  # Experiment, condition, start time, and state
     capture_notice: gr.Markdown  # Hidden current problem, which ui.js shows as a red popup, empty when nothing is wrong
     source: gr.Radio  # Webcam or upload choice
@@ -1497,7 +1498,7 @@ class SketchPage:
                                       progress=progress, gesture=gesture, send_gesture=send_gesture, status=status,
                                       shown_drawing=gr.State(None), shown_help=gr.State(None), shown_progress=gr.State(None))
         experimenter = ExperimenterPanel(panel=panel, name=name, condition=condition, initial_prompt=initial_prompt, start=start,
-                                         finish=finish,
+                                         finish=finish, reset=reset,
                                          status=experimenter_status, capture_notice=capture_notice, source=source,
                                          orientation=orientation, rotation=rotation, webcam=webcam, upload=upload,
                                          focus_area=focus_area, sketching_light=sketching_light)
@@ -1505,10 +1506,6 @@ class SketchPage:
         # A focus area dragged on the camera view, or cleared, arrives from ui.js, which asks first during a drawing.
         send_focus.click(self.change_focus_area, focus_change, [focus_area, focus_change], concurrency_id="session",
                          concurrency_limit=1, show_progress="hidden")
-
-        # Reset suggestions clears the open AI drawing's pieces and hidden candidates and starts generating again.
-        reset.click(self.reset_suggestions, participant.shown_drawing, None, concurrency_id="session", concurrency_limit=1,
-                    show_progress="hidden")
 
         # Pause or resume generating suggestion images, which the button's label names.
         pause.click(self.toggle_generation, None, pause, show_progress="hidden")
@@ -1560,6 +1557,13 @@ class SketchPage:
                                              concurrency_limit=1, show_progress="hidden")
         finishing.then(self.show_canvas_orientation, None, [experimenter.orientation], show_progress="hidden")
         finishing.then(self.refresh_progress, [participant.shown_progress], progress_outputs, show_progress="hidden")
+
+        # Reset suggestions clears the open AI drawing's pieces and hidden candidates and starts generating again, then shows
+        # the emptied Suggest button and sketch view at once instead of at the next timer tick or frame.
+        resetting = experimenter.reset.click(self.reset_suggestions, participant.shown_drawing, None, concurrency_id="session",
+                                             concurrency_limit=1, show_progress="hidden")
+        resetting.then(self.refresh_progress, [participant.shown_progress], progress_outputs, show_progress="hidden")
+        resetting.then(self.refresh_study_preview, sketch_inputs, [participant.sketch_view], show_progress="hidden")
 
         # Save each Guidance prompt edit of an open drawing with AI without invoking a model.
         participant.guidance_prompt.input(self.save_guidance_prompt, [participant.guidance_prompt, participant.shown_drawing],

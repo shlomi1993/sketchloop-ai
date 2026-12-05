@@ -523,7 +523,9 @@ window.sketchloop = {
         const percent = Number(data?.dataset.progress || 0);
         const resets = data?.dataset.resets ?? "";
         if (!button || button.dataset.progressKey === `${ready} ${percent} ${resets}`) return;
-        if (resets && button.dataset.resets && Number(resets) > Number(button.dataset.resets)) this.playReset();
+        const grew = resets && button.dataset.resets && Number(resets) > Number(button.dataset.resets);
+        if (grew && Date.now() - (this.resetPlayedAt ?? 0) > 5000) this.playReset();
+        if (grew) this.resetPlayedAt = 0;
         button.dataset.resets = resets;
         const previous = parseFloat(button.style.getPropertyValue("--fill")) || 0;
         button.classList.toggle("snap", percent < previous);
@@ -535,6 +537,7 @@ window.sketchloop = {
     // Play one rewind on the Suggest button whenever the suggestions start over, the same whether the experimenter pressed
     // Reset Suggestions or the sketch changed too much, so every tab sees each reset alike.
     playReset() {
+        this.resetPlayedAt = Date.now();
         const button = document.getElementById("another-suggestion");
         if (!button) return;
         button.classList.remove("resetting");
@@ -586,8 +589,15 @@ window.sketchloop = {
     },
 
     // Copy the hidden status into the help popup, the hidden problem into its popup, the hidden progress onto the Suggest
-    // button, and the hidden sketching state onto its lamp, each only when it changed, so none flickers.
+    // button, and the hidden sketching state onto its lamp, each only when it changed, so none flickers, and animate a
+    // pressed Reset Suggestions at once.
     watchStatus() {
+        // Play the reset animation as soon as Reset Suggestions is pressed, before the server answers, and let the count
+        // that follows within a few seconds pass without playing it again. A disabled button gets no click.
+        document.addEventListener("click", event => {
+            if (event.target.closest?.("#reset-suggestions")) this.playReset();
+        });
+
         new MutationObserver(() => {
             this.syncHelp();
             this.syncLabelIcons();
