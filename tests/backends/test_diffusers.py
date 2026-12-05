@@ -26,6 +26,9 @@ class RecordingRunner(PipelineRunner):
     """
 
     def __init__(self) -> None:
+        """
+        Start with no recorded calls.
+        """
         self.calls: list[dict[str, Any]] = []
 
     def __call__(self, seed: int, **pipeline_kwargs: Any) -> np.ndarray:

@@ -119,6 +119,9 @@ class FlakyMemoryStore(MemoryStore):
     """
 
     def __init__(self) -> None:
+        """
+        Start with no save method armed to fail.
+        """
         super().__init__()
         self.armed: set[str] = set()
 
@@ -158,6 +161,9 @@ class SlowLoadingEvaluator(Evaluator):
     """
 
     def __init__(self, advance_clock: Callable[[float], None]) -> None:
+        """
+        Keep the clock to advance and start with no loads.
+        """
         self.advance_clock = advance_clock
         self.loads = 0
 

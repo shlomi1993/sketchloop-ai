@@ -34,6 +34,9 @@ class StubEmbedder:
     """
 
     def __init__(self, image_embeddings: list[list[float]], text_embedding: list[float]) -> None:
+        """
+        Keep the fixed image and text embeddings and start with no calls.
+        """
         self.image_embeddings = np.array(image_embeddings, dtype=np.float32)
         self.text_embedding = np.array(text_embedding, dtype=np.float32)
         self.calls: list[tuple[int, str]] = []

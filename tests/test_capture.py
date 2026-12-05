@@ -16,6 +16,9 @@ class FakeCamera(VideoSource):
     """
 
     def __init__(self, available: bool) -> None:
+        """
+        Serve a frame only when available, starting unreleased.
+        """
         self.available = available
         self.released = False
 

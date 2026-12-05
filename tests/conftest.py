@@ -94,6 +94,9 @@ class FirstLoadGenerator(FakeGenerator):
     """
 
     def __init__(self) -> None:
+        """
+        Start with no model loaded.
+        """
         super().__init__()
         self.loaded = False
 
@@ -180,6 +183,9 @@ class CountingClock:
     """
 
     def __init__(self, step_seconds: float) -> None:
+        """
+        Start at zero with no reads, moving by the given step on each read.
+        """
         self.step_seconds = step_seconds
         self.now = 0.0
         self.reads = 0
@@ -380,6 +386,9 @@ def save_legacy_session(runs_dir: Path, name: str, *, finished: bool = True) -> 
 
 
 def build_prompt_suggestion(text: str, suggestion_id: str = "prompt-1", *, number: int = 1) -> PromptSuggestionRecord:
+    """
+    Build a shown template prompt suggestion that was pressed and shown just before now.
+    """
     # A shown template suggestion, pressed two seconds ago and shown one second ago, so a press made now comes after it.
     now = datetime.now(timezone.utc)
     return PromptSuggestionRecord(number=number, id=suggestion_id, status=PromptSuggestionStatus.SHOWN,
@@ -390,6 +399,9 @@ def build_prompt_suggestion(text: str, suggestion_id: str = "prompt-1", *, numbe
 
 @pytest.fixture(name="make_prompt_suggestion")
 def provide_prompt_suggestion_maker() -> Callable[..., PromptSuggestionRecord]:
+    """
+    Provide the builder of shown template prompt suggestions.
+    """
     return build_prompt_suggestion
 
 
@@ -444,4 +456,7 @@ def build_study_runs(runs_dir: Path, capture: CapturedSketch) -> Path:
 
 @pytest.fixture
 def study_runs(tmp_path: Path, sheet_capture: CapturedSketch) -> Path:
+    """
+    Provide a runs folder holding saved study drawings.
+    """
     return build_study_runs(tmp_path / "runs", sheet_capture)

@@ -117,6 +117,9 @@ class ExampleCamera(CaptureSource):
     """
 
     def __init__(self) -> None:
+        """
+        Start with no captures.
+        """
         self.captures = 0
 
     @property
@@ -140,6 +143,9 @@ class CountingStore(FolderStore):
     """
 
     def __init__(self, runs_dir: Path) -> None:
+        """
+        Store under the runs folder and start with no saves.
+        """
         super().__init__(runs_dir)
         self.saves: list[str] = []
 

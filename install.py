@@ -17,11 +17,23 @@ VENV = ROOT / VENV_FOLDER
 
 
 def run(label: str, *command: str | Path) -> None:
+    """
+    Print the step's label, then run the command in the repository and stop on failure.
+    """
     print(label, flush=True)
     subprocess.run(command, cwd=ROOT, check=True)
 
 
 def update_environment_prompt(environment: Path) -> None:
+    """
+    Set the environment's shell prompt to the project name in its activation scripts and pyvenv.cfg.
+
+    Args:
+        environment (Path): Virtual environment folder.
+
+    Returns:
+        None: No return value.
+    """
     builder = venv.EnvBuilder(prompt=ENV_NAME)
     context = builder.ensure_directories(str(environment))
     builder.setup_scripts(context)
@@ -31,6 +43,12 @@ def update_environment_prompt(environment: Path) -> None:
 
 
 def main() -> int:
+    """
+    Create or reuse the project environment, check its interpreter, and install SketchLoop with its development tools.
+
+    Returns:
+        int: Exit code, 0 on success and 1 on failure.
+    """
     if sys.version_info < (3, 11):
         print("Python 3.11 or newer is required.", file=sys.stderr)
         return 1

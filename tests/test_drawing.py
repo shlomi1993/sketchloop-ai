@@ -43,6 +43,9 @@ class FlakyDrawingStore(MemoryStore):
     """
 
     def __init__(self) -> None:
+        """
+        Start with no failing drawing saves.
+        """
         super().__init__()
         self.failures_left = 0
 

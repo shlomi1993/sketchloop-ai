@@ -109,6 +109,9 @@ class ManualClock:
     """
 
     def __init__(self) -> None:
+        """
+        Start the clock at 1000 s.
+        """
         self.now = 1000.0
 
     def __call__(self) -> float:
