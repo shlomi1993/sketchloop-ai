@@ -30,9 +30,14 @@ COMPUTED_MARK: Final = "*"
 COMPUTED_NOTE: Final = "* includes a result computed by summary from an open window, not recorded."
 RESULTS_COLUMN: Final = "Followed/\nnot/\nundetermined"
 REVEAL_RESULTS_COLUMN: Final = "Reveals\nfollowed/\nnot/\nundetermined"
-SUMMARY_COLUMNS: Final = ("Experiment", "Drawing", "Condition", "State", "Length", "Captures", "Strokes\nshown/\nfailed",
-                          RESULTS_COLUMN, "Lassos/\nreveals/\ndismissed", REVEAL_RESULTS_COLUMN, "Prompt\nsuggestions",
-                          "Prompts\ntyped/\nsuggested/\nedited", "Final\nprompt", "Final\ndrawing")
+STROKES_COLUMN: Final = "Strokes\nshown/\nfailed"
+PROMPT_SUGGESTIONS_COLUMN: Final = "Prompt\nsuggestions"
+PROMPT_ORIGINS_COLUMN: Final = "Prompts\ntyped/\nsuggested/\nedited"
+FINAL_PROMPT_COLUMN: Final = "Final\nprompt"
+SUMMARY_COLUMNS: Final = ("Experiment", "Drawing", "Condition", "State", "Length", "Captures", STROKES_COLUMN, RESULTS_COLUMN,
+                          "Lassos/\nreveals/\ndismissed", REVEAL_RESULTS_COLUMN, PROMPT_SUGGESTIONS_COLUMN, PROMPT_ORIGINS_COLUMN,
+                          FINAL_PROMPT_COLUMN, "Final\ndrawing")
+LEGACY_COLUMNS: Final = (STROKES_COLUMN, RESULTS_COLUMN, PROMPT_SUGGESTIONS_COLUMN, PROMPT_ORIGINS_COLUMN, FINAL_PROMPT_COLUMN)
 STATE_WORDS: Final[dict[DrawingEnd | None, str]] = {
     None: "not finished",
     DrawingEnd.FINISHED: "finished",
@@ -330,11 +335,15 @@ def print_summary(found: FoundStudyDrawings, console: Console) -> None:
         rows.append(build_summary_row(saved, record, canvas is not None))
         missing += [f"{entry.experiment} drawing {entry.drawing} has no final drawing: {entry.reason}"] if canvas is None else []
 
+    # Show the stroke and prompt suggestion columns only when a listed drawing has them, since newer drawings never do, and
+    # keep experiment names whole.
+    has_legacy = any(record.suggestions or record.prompt_suggestions for _, record in found.drawings)
+    shown = [index for index, column in enumerate(SUMMARY_COLUMNS) if has_legacy or column not in LEGACY_COLUMNS]
     table = Table(box=box.SIMPLE_HEAD)
-    for column in SUMMARY_COLUMNS:
-        table.add_column(column, overflow="fold")
+    for index in shown:
+        table.add_column(SUMMARY_COLUMNS[index], overflow="fold", no_wrap=index == 0)
     for row in rows:
-        table.add_row(*row)
+        table.add_row(*(row[index] for index in shown))
     console.print(table)
 
     # Explain computed results, then say why each final drawing is missing.

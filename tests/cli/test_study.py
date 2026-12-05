@@ -151,6 +151,11 @@ def test_summary_prints_one_row_per_study_drawing(
     assert "p4_car drawing 1 has no final drawing: finished without a final frame" in output, f"Missing reason in {output}"
     assert "Skipped p9_broken" in output and "Passed over 3 runs-folder entries" in output, f"Missing notes in {output}"
 
+    # Without a legacy drawing listed, the stroke and prompt suggestion columns are left out.
+    _, newer = run_study(["summary", "--runs-dir", str(study_runs), "--match", "p2_*"], capsys)
+    compact_row = r"p2_car 1 without AI finished \d+ s 1 0/0/0 0/0/0 yes"
+    assert re.search(compact_row, newer) and "Strokes" not in newer and "Prompt" not in newer, f"Unexpected columns in {newer}"
+
     # An empty runs folder is reported, not an error.
     (tmp_path / "empty-runs").mkdir()
     empty_exit, empty = run_study(["summary", "--runs-dir", str(tmp_path / "empty-runs"), "--match", "p1_*"], capsys)
