@@ -10,12 +10,11 @@ from typing import Any, Final
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, PipelineRunner
 from sketchloop.candidate_generators.sketch_to_image import (PROMPT_TEMPLATE, SketchToImageCandidateGenerator,
-                                                             build_image_prompt, find_sketch_crop, size_model_input)
+                                                             build_image_prompt, size_model_input)
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, encode_png
 
 
-CANVAS_SIZE: Final = (512, 360)
-CROP_BOX: Final = (90, 74, 220, 132)  # The rectangle's 200 x 120 box at (100, 80), grown by 5% on each side
+CANVAS_SIZE: Final = (640, 448)  # Larger than the model's 512 px, so the paper is scaled down and back up
 
 
 def generate_from(runner: PipelineRunner, guidance: str = "two wheels") -> GeneratedCandidate:
@@ -29,39 +28,35 @@ def generate_from(runner: PipelineRunner, guidance: str = "two wheels") -> Gener
     return generator.generate(CandidateRequest(strokes=strokes_ref, prompt="a car", seed=7, guidance=guidance), payload)
 
 
-def test_generator_zooms_onto_the_strokes_and_places_the_image_over_them(recording_runner: type[PipelineRunner]) -> None:
+def test_generator_draws_the_whole_paper(recording_runner: type[PipelineRunner]) -> None:
     """
-    The backend gets the strokes' box zoomed to 512 px with both prompts, and the image lands back in that box on white.
+    The backend gets the whole paper scaled to 512 px with both prompts, and the image covers the whole paper.
     """
     runner = recording_runner()
     candidate = generate_from(runner)
     call = runner.calls[0]
 
-    # The backend receives the zoomed box on the latent grid, both prompts joined, and the request's seed.
+    # The backend receives the whole paper on the latent grid, both prompts joined, and the request's seed.
     sent = (call["prompt"], call["seed"], call["width"], call["height"])
-    assert sent == ("a car, two wheels", 7, 512, 304), f"Unexpected backend call {sent}"
+    assert sent == ("a car, two wheels", 7, 512, 360), f"Unexpected backend call {sent}"
     model_input = cv2.imdecode(np.frombuffer(candidate.payloads["input.png"], np.uint8), cv2.IMREAD_GRAYSCALE)
-    assert model_input.shape == (304, 512), f"The model input must be the zoomed box, got {model_input.shape}"
+    assert model_input.shape == (360, 512), f"The model input must be the scaled paper, got {model_input.shape}"
 
-    # The gray image fills the strokes' box on the canvas, with white paper everywhere else.
+    # The gray image covers the whole paper at its own size, with no white paper left around the drawing.
     output = cv2.imdecode(np.frombuffer(candidate.payloads["output.png"], np.uint8), cv2.IMREAD_GRAYSCALE)
-    left, top, width, height = CROP_BOX
-    inside = output[top:top + height, left:left + width]
-    outside = output.copy()
-    outside[top:top + height, left:left + width] = 255
-    assert output.shape == CANVAS_SIZE[::-1] and abs(int(inside.mean()) - 128) <= 1, "The image must fill the strokes' box"
-    assert (outside == 255).all(), "The canvas outside the strokes' box must stay white"
+    assert output.shape == CANVAS_SIZE[::-1], f"The image must have the paper's size, got {output.shape}"
+    assert abs(int(output.min()) - 128) <= 1 and abs(int(output.max()) - 128) <= 1, "The image must cover the whole paper"
 
-    # The candidate keeps the sketch's layout and records its template, crop, and the backend's steps and guidance.
+    # The candidate keeps the sketch's layout and records its template and the backend's steps and guidance.
     controls = candidate.effective.controls
-    recorded = (controls["instruction_template"], controls["crop_box"], controls["steps"], controls["guidance"])
-    assert recorded == (PROMPT_TEMPLATE, "90,74,220,132", 20, 7.5), f"Unexpected recorded settings {recorded}"
+    recorded = (controls["instruction_template"], controls["steps"], controls["guidance"])
+    assert recorded == (PROMPT_TEMPLATE, 20, 7.5), f"Unexpected recorded settings {recorded}"
     assert candidate.preserves_layout and candidate.canvas_box == (0, 0, *CANVAS_SIZE), f"Bad layout {candidate.canvas_box}"
 
-    # A blank canvas is used whole, a thin drawing keeps the shortest model side, and an empty Guidance leaves the Initial prompt.
-    blank = np.full(CANVAS_SIZE[::-1], 255, dtype=np.uint8)
-    helpers = (find_sketch_crop(blank), size_model_input(1000, 10), build_image_prompt(" a car ", " "))
-    assert helpers == ((0, 0, *CANVAS_SIZE), (512, 64), "a car"), f"Unexpected crop, size, or prompt {helpers}"
+    # Portrait paper keeps its orientation, a thin paper keeps the shortest model side, and an empty Guidance leaves the
+    # Initial prompt.
+    helpers = (size_model_input(360, 512), size_model_input(1000, 10), build_image_prompt(" a car ", " "))
+    assert helpers == ((360, 512), (512, 64), "a car"), f"Unexpected size or prompt {helpers}"
 
 
 def test_generator_failures_name_the_cause(recording_runner: type[PipelineRunner]) -> None:
