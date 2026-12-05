@@ -135,7 +135,7 @@ sketchloop study summary [--runs-dir runs] [--match "p3_*"]
 | `sketchloop study export` | Export blinded final drawings for expert evaluation |
 | `sketchloop study summary` | Print one row per study drawing |
 
-Run any command with `--help` for all its options. `dev run`, `start`, and `dev benchmark` share `--backend`, `--mode`, `--precision`, `--seed`, `--candidates`, and `--runs-dir`.
+Run any command with `--help` for all its options. `dev run`, `start`, and `dev benchmark` share `--backend`, `--mode`, `--precision`, and `--runs-dir`, and `dev run` and `dev benchmark` also take `--seed` and `--candidates`.
 
 ### Run rounds in the terminal
 

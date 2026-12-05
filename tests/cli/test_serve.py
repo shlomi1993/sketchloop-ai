@@ -15,7 +15,6 @@ from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.cli import main
 from sketchloop.experiments import StudyCondition
-from sketchloop.suggestion import TemplateSuggester
 
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
@@ -48,18 +47,16 @@ def launches(monkeypatch: pytest.MonkeyPatch) -> list[tuple[AppController, dict[
     return calls
 
 
-def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                     launches: list[tuple[AppController, dict[str, object]]]) -> None:
     """
-    sketchloop start launches with telemetry off, refuses too many candidates, and takes its components from --config.
+    sketchloop start launches with telemetry off and takes its components from --config.
     """
     runs_dir = tmp_path / "runs"
     closed: list[AppController] = []
     monkeypatch.setattr(AppController, "close", lambda controller: closed.append(controller))
     fakes = ["--backend", "fake"]
-    exit_code = main(["start", *fakes, "--runs-dir", str(runs_dir), "--seed", "5"])
-    over_limit_exit = main(["start", *fakes, "--runs-dir", str(runs_dir), "--candidates", "9"])
-    errors = capsys.readouterr().err
+    exit_code = main(["start", *fakes, "--runs-dir", str(runs_dir)])
     diffusers_calls: list[tuple[object, Path]] = []
 
     def record_diffusers(model_dir: Path = Path("models"), *, mode: object = None, **options: object) -> FakeGenerator:
@@ -69,13 +66,13 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         diffusers_calls.append((mode, Path(model_dir)))
         return FakeGenerator()
 
-    # A settings file in another folder chooses diffusers in quality mode, its models and runs folders, and 3 candidates.
+    # A settings file in another folder chooses diffusers in quality mode, its models and runs folders.
     monkeypatch.setattr("sketchloop.components.DiffusersSketchGenerator", record_diffusers)
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     config = config_dir / "ui.toml"
     config.write_text("\n".join(['[generator]', 'backend = "diffusers"', '[generator.diffusers]', 'mode = "quality"',
-                                 '[models]', 'dir = "weights"', '[storage]', 'runs_dir = "file-runs"', '[ui]', 'candidates = 3',
+                                 '[models]', 'dir = "weights"', '[storage]', 'runs_dir = "file-runs"',
                                  '[prompt_suggester]', 'name = "florence"', '[drawing]', 'canvas_width = 640',
                                  'canvas_height = 480', 'save_interval_seconds = 3.0', '[candidates]', 'pool_size = 4',
                                  'batch_size = 1', '']),
@@ -83,7 +80,7 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     config_exit = main(["start", "--config", str(config)])
     fake_flag_exit = main(["start", "--config", str(config), "--backend", "fake"])
 
-    # The three valid commands each launch once, and the first has a controller for the runs folder and 2 candidates.
+    # The three valid commands each launch once, and the first has a controller for the runs folder.
     exit_codes = (exit_code, config_exit, fake_flag_exit)
     assert exit_codes == (0, 0, 0) and len(launches) == 3, f"Expected three launches, got {exit_codes} and {launches}"
     controller, options = launches[0]
@@ -93,9 +90,7 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     telemetry = (options["GRADIO_ANALYTICS_ENABLED"], options["HF_HUB_DISABLE_TELEMETRY"])
     assert telemetry == ("False", "1"), f"Telemetry must be disabled at launch, got {telemetry}"
 
-    # Asking for more candidates than the fake allows fails with the limit and does not launch.
-    limit_message = "9 candidates exceed the limit of 8. Lower --candidates or ui.candidates."
-    assert over_limit_exit == 1 and limit_message in errors, f"Expected the limit error, got {over_limit_exit} and {errors!r}"
+    # Launching writes nothing until a drawing starts.
     assert not runs_dir.exists(), "Launching the UI must not create a session folder before the first round"
 
     # The file's diffusers backend gets quality mode and the models folder next to the file, and its other defaults apply.
@@ -105,9 +100,6 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert resolved_calls == [expected_call], f"Expected one diffusers backend {expected_call}, got {diffusers_calls}"
     controller_runs = config_controller.store.root.resolve()
     assert controller_runs == (config_dir / "file-runs").resolve(), f"Runs must sit next to the file, got {controller_runs}"
-
-    # A legacy prompt setting never creates or loads a prompt model for the page.
-    assert isinstance(config_controller.suggester, TemplateSuggester), "The page must not instantiate Florence-2"
 
     # The controller holds the file's drawing settings.
     drawing = (config_controller.canvas_size, config_controller.save_interval_seconds)
@@ -121,23 +113,6 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     # --backend fake beats the file without a mode conflict, so no diffusers backend is created.
     assert len(diffusers_calls) == 1, f"--backend fake must win over the file's diffusers, got {len(diffusers_calls)} calls"
-
-
-def test_cli_ui_builds_prompt_suggester_from_settings(tmp_path: Path,
-                                                      launches: list[tuple[AppController, dict[str, object]]]) -> None:
-    """
-    The page ignores legacy prompt model settings and never constructs Florence-2.
-    """
-    config = tmp_path / "prompts.toml"
-    config.write_text('[prompt_suggester]\nname = "florence"\n\n[models]\ndir = "no-weights"\n', encoding="utf-8")
-    default_exit = main(["start", "--backend", "fake"])
-    florence_exit = main(["start", "--backend", "fake", "--config", str(config)])
-    default_controller, florence_controller = launches[0][0], launches[1][0]
-
-    # Legacy settings remain readable, but neither launch creates or loads a prompt model.
-    assert (default_exit, florence_exit) == (0, 0), f"Expected two launches, got {default_exit}, {florence_exit}"
-    assert isinstance(default_controller.suggester, TemplateSuggester), "Default launch must be model-free for prompts"
-    assert isinstance(florence_controller.suggester, TemplateSuggester), "Legacy Florence setting must not load a prompt model"
 
 
 def test_cli_ui_warns_about_stand_ins(capsys: pytest.CaptureFixture[str],

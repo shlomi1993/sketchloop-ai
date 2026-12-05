@@ -257,7 +257,7 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
 
     # The header keeps the app title, no settings section is built, and the fake candidate generator is warned about.
     texts = [block.value or "" for block in blocks if isinstance(block, gradio.Markdown)]
-    assert "# SketchLoop" in texts and controller.describe_backend() not in texts[0], f"Unexpected header {texts[0]!r}"
+    assert "# SketchLoop" in texts and controller.generator.describe() not in texts[0], f"Unexpected header {texts[0]!r}"
     html = "".join(block.value or "" for block in blocks if isinstance(block, gradio.HTML))
     assert "System settings" not in html and "Pool size" not in html, "The System settings section must be gone"
     warnings = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "stand-in-warnings")

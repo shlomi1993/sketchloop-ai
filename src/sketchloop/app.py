@@ -1,17 +1,16 @@
 """
-Framework-free controller and view records that the browser page calls to run and select rounds.
+Framework-free controller and view records that the browser page calls to run guided drawings.
 """
 
 import cv2
 import numpy as np
 import threading
 import time
-import uuid
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Final
@@ -21,32 +20,25 @@ from sketchloop.candidate_pool import DropReason, JobKind, PoolPolicy
 from sketchloop.candidate_runner import CandidateRunner, LiveFrame, RunnerState, describe_error
 from sketchloop.candidates import CandidateGenerator
 from sketchloop.capture import CapturedSketch, InvalidSketchError, encode_frame, encode_frame_jpeg, load_sketch_file
-from sketchloop.domain import (
-    ControlValue, Guidance, ImageRef, InvalidSelectionError, Iteration, Rotation, SelectionEvent, SketchLoopError, SketchSource,
-    Unavailable, first_line, record_no_selection, select_candidates)
+from sketchloop.domain import ImageRef, Rotation, SketchLoopError, SketchSource, Unavailable
 from sketchloop.drawing import INTERVAL_JPEG_QUALITY, GuidedDrawing
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REASON, CandidateEvent, CaptureRecord, DrawingEnd,
-                                    DrawingStudy, ExperimentStore, LassoStatus, PromptSuggestionFailure, PromptSuggestionRecord,
-                                    PromptSuggestionStatus, RevealRequest, RoundRecord, RoundStage, RoundStatus, StudyCondition,
-                                    SuggestionRecord, check_experiment_name, redact_paths)
+                                    DrawingStudy, ExperimentStore, LassoStatus, RevealRequest, StudyCondition, SuggestionRecord,
+                                    check_experiment_name)
 from sketchloop.follow import AlignedStrokeFollowDetector, CaptureScores, FollowDetector
 from sketchloop.generation import Generator
 from sketchloop.preprocessing import (FocusArea, PaperCanvas, Preprocessor, SheetStabilizer, encode_grayscale_png,
                                       find_focus_area_problem, flatten_shading, make_paper_canvas)
 from sketchloop.reveal import RevealParams, check_lasso
-from sketchloop.session import RoundOutcome, SketchSession
-from sketchloop.suggestion import (PromptSuggester, SuggestionError, TemplateSuggester, compute_sketch_signature,
-                                   has_sketch_changed)
+from sketchloop.session import SketchSession
 
 
-NO_SKETCH_MESSAGE: Final = "No sketch yet. Take a webcam picture or upload a PNG or JPEG, then generate."
 NO_FILES_MESSAGE: Final = "The browser interface shows saved image files, so it needs a store that keeps files in a folder."
 NO_DRAWING_MESSAGE: Final = "No drawing is open. Enter an experiment name and start a drawing first."
 NO_FRAME_MESSAGE: Final = "No sketch yet. Start the webcam or upload a PNG or JPEG, then try again."
 SUGGESTIONS_OFF_MESSAGE: Final = "Suggestions are off in this drawing."
 FAKE_CANDIDATES_WARNING: Final = "Suggestions come from the fake candidate generator, which draws test shapes. Use it only for dry runs."  # noqa: E501
-TEMPLATE_PROMPTS_WARNING: Final = 'Prompt suggestions come from the fixed style templates, which do not look at the drawing. Set [prompt_suggester] name = "florence" for a study.'  # noqa: E501
 DEFAULT_CANVAS_SIZE: Final = (512, 360)  # Paper frame width and height, A4 or Letter in landscape on the latent grid
 DEFAULT_SAVE_INTERVAL_SECONDS: Final = 2.0
 CAPTURE_DUE_SHARE: Final = 0.8  # An interval capture is due once this share of the interval passed, so timer jitter skips none
@@ -115,42 +107,6 @@ class CandidateStatusView:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CandidateView:
-    """
-    One candidate as the page shows it: its ID, caption, and stored image.
-    """
-    candidate_id: str  # Candidate ID sent back when the person selects it
-    label: str  # Caption such as "2", "2 (fake backend)", or "2, score 0.812"
-    image_path: Path  # Stored candidate image under the round folder
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RoundView:
-    """
-    A completed round as the page shows it, including the iteration ID a selection must name.
-    """
-    number: int  # Round number in the current session
-    iteration_id: str  # Iteration ID a selection must name, so a stale page cannot record a choice for another round
-    sketch_path: Path  # Sketch the generator received, processed or raw
-    candidates: tuple[CandidateView, ...]  # Candidates in display order
-    is_fake: bool  # Whether the fake backend produced the images
-    generation_seconds: float  # Generation time, without a first model load, which is recorded separately
-    total_seconds: float  # Capture plus the round's wall time until its files were saved
-    selection: str | None  # "1, 3" or "none" once recorded, None while not recorded
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class HistoryRow:
-    """
-    One row of the session history: round, status, prompt, and outcome.
-    """
-    number: int  # Round number
-    status: RoundStatus  # complete or failed
-    prompt: str | None  # Requested prompt, None when preprocessing failed before a request existed
-    outcome: str  # "selected 1, 3", "selected none", "not selected", or "failed during <stage>: <message>"
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class CaptureView:
     """
     A saved interval capture as the page may report it.
@@ -190,15 +146,6 @@ class ReceivedFrame:
     rotation: int  # Degrees to turn it clockwise
     frame_age_seconds: float | None  # Age of a webcam frame when it arrived, None for other sources
     arrived_seconds: float  # time.monotonic() when the controller received it
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class PromptSuggestionView:
-    """
-    A recorded prompt suggestion as the page writes it into its prompt box.
-    """
-    suggestion_id: str  # ID the page keeps with its prompt box and sends back with each use
-    text: str  # Suggested prompt to write into the box
 
 
 def add_next_step(problem: str) -> str:
@@ -249,69 +196,6 @@ def build_drawing_view(drawing: GuidedDrawing, experiment: str | None) -> Drawin
                        latest_suggestion_failed=bool(record.suggestions) and record.suggestions[-1].failure is not None)
 
 
-def describe_selection(iteration: Iteration, selection: SelectionEvent) -> str:
-    """
-    Turn a selection into the candidate numbers shown in the table, such as "1, 3", or "none" when nothing was picked.
-    """
-    selected_ids = selection.selected_candidate_ids
-    chosen = [str(candidate.index + 1) for candidate in iteration.result.candidates if candidate.id in selected_ids]
-    return ", ".join(chosen) or "none"
-
-
-def label_candidate(number: int, is_fake: bool, score: float | None) -> str:
-    """
-    Caption a candidate with its 1-based number, a fake-backend note, and its score when there is one.
-    """
-    fake_note = " (fake backend)" if is_fake else ""
-    score_note = "" if score is None else f", score {score:.3f}"
-    return f"{number}{fake_note}{score_note}"
-
-
-def build_round_view(outcome: RoundOutcome, selections: Mapping[str, SelectionEvent]) -> RoundView:
-    """
-    Turn a completed round into the view the page shows, with captions and the recorded selection.
-
-    Args:
-        outcome (RoundOutcome): The completed round.
-        selections (Mapping[str, SelectionEvent]): Recorded selections by iteration ID.
-
-    Returns:
-        RoundView: The round as the page shows it.
-    """
-    iteration = outcome.iteration
-    is_fake = iteration.result.backend.is_fake
-    candidates = tuple(CandidateView(candidate_id=candidate.id, image_path=outcome.folder / candidate.image.path,
-                                     label=label_candidate(candidate.index + 1, is_fake, outcome.scores.get(candidate.id)))
-                       for candidate in iteration.result.candidates)
-    selection = selections.get(iteration.id)
-    return RoundView(number=outcome.number, iteration_id=iteration.id, sketch_path=outcome.folder / iteration.request.sketch.path,
-                     candidates=candidates, is_fake=is_fake, generation_seconds=outcome.timings_seconds[RoundStage.GENERATION],
-                     total_seconds=outcome.total_seconds,
-                     selection=None if selection is None else describe_selection(iteration, selection))
-
-
-def build_history_row(record: RoundRecord) -> HistoryRow:
-    """
-    Summarize a saved round for the history table, as its selection or its failure.
-
-    Args:
-        record (RoundRecord): Saved round, complete or failed.
-
-    Returns:
-        HistoryRow: The round's history row.
-    """
-    # Describe a failure by its stage and message, and a completed round by its selection.
-    if record.failure is not None:
-        outcome = f"failed during {record.failure.stage}: {record.failure.message}"
-    elif record.selection is not None:
-        outcome = f"selected {describe_selection(record.iteration, record.selection)}"
-    else:
-        outcome = "not selected"
-
-    prompt = record.request.guidance.prompt if record.request is not None else None
-    return HistoryRow(number=record.number, status=record.status, prompt=prompt, outcome=outcome)
-
-
 def build_capture_view(drawing_number: int, capture: CaptureRecord) -> CaptureView:
     """
     Turn a saved interval capture into the view the page may report.
@@ -357,7 +241,7 @@ class AppController:
     Framework-free service the browser UI calls: one loaded generator and the current session, shared by all tabs.
     """
     def __init__(self, generator: Generator, store: ExperimentStore, evaluator: Evaluator | None = None, *,
-                 preprocessor: Preprocessor | None = None, suggester: PromptSuggester | None = None,
+                 preprocessor: Preprocessor | None = None,
                  generator_setup_seconds: float | Unavailable = Unavailable(SETUP_NOT_MEASURED_REASON),
                  canvas_size: tuple[int, int] = DEFAULT_CANVAS_SIZE,
                  save_interval_seconds: float = DEFAULT_SAVE_INTERVAL_SECONDS,
@@ -371,7 +255,6 @@ class AppController:
             store (ExperimentStore): Record and artifact storage.
             evaluator (Evaluator | None): Candidate evaluator or None for the default.
             preprocessor (Preprocessor | None): Sketch preprocessor or None for the default.
-            suggester (PromptSuggester | None): Prompt suggester or None for the default.
             generator_setup_seconds (float | Unavailable): Generator construction time in seconds or an unavailable
                 reason.
             canvas_size (tuple[int, int]): Canvas width and height in pixels.
@@ -392,7 +275,6 @@ class AppController:
         self.store = store
         self.evaluator = evaluator
         self.preprocessor = preprocessor
-        self.suggester = suggester or TemplateSuggester()
         self.canvas_size = canvas_size
         self.save_interval_seconds = save_interval_seconds
         self.follow_detector = follow_detector or AlignedStrokeFollowDetector()
@@ -415,56 +297,8 @@ class AppController:
         self.focus_area: FocusArea | None = None  # Area of the turned frame the next drawing looks for the sheet in, None for all
         self.generation_paused = False  # Whether the person paused generating suggestion images
         self._sheet_setup: tuple[str, int, tuple[int, int]] | None = None  # Source, rotation, and canvas size of the held sheet
-        self._suggestions: tuple[str, ...] = ()
-        self._suggestion_index = 0
-        self._suggested_signature: np.ndarray | None = None
         self.session = SketchSession(generator, store, evaluator, preprocessor=preprocessor,
                                      generator_setup_seconds=generator_setup_seconds)
-
-    @property
-    def max_candidates(self) -> int:
-        """
-        Return the most candidates the backend can make in one round.
-        """
-        return self.generator.capabilities.max_candidates
-
-    def describe_backend(self) -> str:
-        """
-        Return the backend's one-sentence description for the page header.
-        """
-        return self.generator.describe()
-
-    def _check_round_inputs(self, sketch: Path | np.ndarray | None, source: SketchSource, prompt: str, rotation: int,
-                            use_raw: bool, frame_age_seconds: float | None) -> None:
-        """
-        Validate generation inputs before capturing or loading a sketch.
-
-        Args:
-            sketch (Path | np.ndarray | None): Sketch path or captured frame.
-            source (SketchSource): Sketch input source.
-            prompt (str): Prompt text as supplied by the caller.
-            rotation (int): Clockwise rotation in degrees.
-            use_raw (bool): Whether to keep the sketch without preprocessing.
-            frame_age_seconds (float | None): Age of the captured frame in seconds or None.
-
-        Returns:
-            None: No return value.
-        """
-        # Refuse a missing sketch, a blank prompt, rotation settings that preprocessing cannot apply, and a misplaced age.
-        if sketch is None:
-            raise InvalidSketchError(NO_SKETCH_MESSAGE)
-
-        if not prompt.strip():
-            raise SketchLoopError("Enter a prompt, then generate.")
-
-        if rotation not in list(Rotation):
-            raise SketchLoopError(f"Rotation must be one of 0, 90, 180, or 270, got {rotation}.")
-
-        if rotation and use_raw:
-            raise SketchLoopError("Rotation cannot be combined with the raw sketch option, which skips preprocessing.")
-
-        if frame_age_seconds is not None and source != SketchSource.WEBCAM:
-            raise SketchLoopError(f"Only a streamed webcam frame has a frame age, got source {source}. Pass no frame age.")
 
     def preview_sketch(self, sketch: Path | np.ndarray | None, rotation: int, use_raw: bool) -> bytes | None:
         """
@@ -496,203 +330,11 @@ class AppController:
         drawings = self.session.drawings
         return drawings[-1] if drawings and drawings[-1].is_open else None
 
-    def _check_prompt_suggestions_allowed(self) -> None:
+    def list_stand_in_warnings(self) -> tuple[str, ...]:
         """
-        Refuse prompt suggestions when AI help is disabled for the open drawing.
-
-        Returns:
-            None: No return value.
+        Warn when the fake candidate generator stands in for a real one, so a study does not run with it by mistake.
         """
-        # The open drawing decides whether AI help is offered, and outside a drawing it always is.
-        drawing = self._find_open_drawing()
-        if drawing is not None and not drawing.record.suggestions_enabled:
-            raise SketchLoopError(SUGGESTIONS_OFF_MESSAGE)
-
-    def _record_failed_prompt_suggestion(self, requested_at: datetime, seconds: float,
-                                         error: Exception) -> PromptSuggestionFailure:
-        """
-        Record a failed prompt request with a redacted error and elapsed seconds.
-
-        Args:
-            requested_at (datetime): Timezone-aware request time.
-            seconds (float): Elapsed time in seconds.
-            error (Exception): Failure to describe or record.
-
-        Returns:
-            PromptSuggestionFailure: Redacted failure saved with the prompt request.
-        """
-        # Record the failed press with the error's class and first line, paths redacted, in the drawing or for the next round.
-        failure = PromptSuggestionFailure(error=type(error).__name__, message=redact_paths(first_line(error)))
-        record = PromptSuggestionRecord(number=1, id=uuid.uuid4().hex, status=PromptSuggestionStatus.FAILED,
-                                        requested_at=requested_at, shown_at=None, suggester=self.suggester.identity, text=None,
-                                        list_position=None, ran_suggester=True, suggester_seconds=seconds, after_capture=None,
-                                        failure=failure)
-        self.session.record_prompt_suggestion(record)
-        return failure
-
-    def _run_prompt_suggester(self, payload: bytes, requested_at: datetime) -> tuple[tuple[str, ...], float]:
-        """
-        Run and time prompt suggestions, recording failures before reporting them.
-
-        Args:
-            payload (bytes): Encoded image bytes.
-            requested_at (datetime): Timezone-aware request time.
-
-        Returns:
-            tuple[tuple[str, ...], float]: Suggested prompts and elapsed inference seconds.
-        """
-        # Run and time the suggester, recording a failure before passing it on as one line.
-        started = time.perf_counter()
-        try:
-            suggestions = tuple(self.suggester.suggest(payload))
-            if not suggestions:
-                raise SuggestionError("The prompt suggester returned no prompts. Retry, or type a prompt.")
-        except SketchLoopError as error:
-            self._record_failed_prompt_suggestion(requested_at, time.perf_counter() - started, error)
-            raise
-        except Exception as error:
-            failure = self._record_failed_prompt_suggestion(requested_at, time.perf_counter() - started, error)
-            raise SuggestionError(f"Prompt suggestion failed: {failure.message.rstrip('.')}. Retry, or type a prompt.") from error
-
-        return suggestions, time.perf_counter() - started
-
-    def request_prompt_suggestion(self, sketch: Path | np.ndarray | None, rotation: int, use_raw: bool) -> PromptSuggestionView:
-        """
-        Suggest one style prompt for the current sketch, the next style each time for the same drawing, and record it.
-
-        Args:
-            sketch (Path | np.ndarray | None): Sketch file, camera frame in OpenCV channel order, or None when missing.
-            rotation (int): Degrees to turn the sketch clockwise before processing.
-            use_raw (bool): Suggest from the raw sketch, which skips preprocessing.
-
-        Returns:
-            PromptSuggestionView: The suggested prompt and the ID the page sends back with the prompt it is written into.
-        """
-        # Refuse in a drawing without AI help, then compare raw frames, since preprocessing makes camera noise look like a change.
-        self._check_prompt_suggestions_allowed()
-        requested_at = datetime.now(timezone.utc)
-        raw_payload = self.preview_sketch(sketch, rotation, True)
-        if raw_payload is None:
-            raise InvalidSketchError(NO_SKETCH_MESSAGE)
-
-        # Caption a changed drawing as the generator would see it, falling back to the raw sketch when preprocessing finds none.
-        signature = compute_sketch_signature(raw_payload)
-        ran_suggester = has_sketch_changed(self._suggested_signature, signature) or not self._suggestions
-        if ran_suggester:
-            payload = raw_payload if use_raw else self.preview_sketch(sketch, rotation, False) or raw_payload
-            suggestions, seconds = self._run_prompt_suggester(payload, requested_at)
-            position = 0
-        else:
-            suggestions, seconds = self._suggestions, None
-            position = (self._suggestion_index + 1) % len(suggestions)
-
-        # Record the press, then keep the list, so a failed save leaves the next press where this one started.
-        shown = PromptSuggestionRecord(number=1, id=uuid.uuid4().hex, status=PromptSuggestionStatus.SHOWN,
-                                       requested_at=requested_at, shown_at=datetime.now(timezone.utc),
-                                       suggester=self.suggester.identity, text=suggestions[position], list_position=position,
-                                       ran_suggester=ran_suggester, suggester_seconds=seconds, after_capture=None, failure=None)
-        recorded = self.session.record_prompt_suggestion(shown)
-        self._suggestions, self._suggestion_index, self._suggested_signature = suggestions, position, signature
-        return PromptSuggestionView(suggestion_id=recorded.id, text=suggestions[position])
-
-    def describe_prompt_suggester(self) -> str:
-        """
-        Name the prompt suggester in one sentence for the experimenter, by its model or why it has none.
-        """
-        model = self.suggester.identity.model_id
-        return f"Prompt suggestions: {model.reason if isinstance(model, Unavailable) else model}."
-
-    def list_stand_in_warnings(self, *, include_prompt_suggester: bool = True) -> tuple[str, ...]:
-        """
-        Warn about each suggester that stands in for a real one, so a study does not run with them by mistake.
-
-        Args:
-            include_prompt_suggester (bool, optional): Also warn about template prompt suggestions. Defaults to True.
-
-        Returns:
-            tuple[str, ...]: One warning per stand-in, empty when none is used.
-        """
-        show_templates = include_prompt_suggester and isinstance(self.suggester, TemplateSuggester)
-        warnings = (FAKE_CANDIDATES_WARNING if self.candidate_generator.identity.is_fake else None,
-                    TEMPLATE_PROMPTS_WARNING if show_templates else None)
-        return tuple(warning for warning in warnings if warning is not None)
-
-    def run_round(self, sketch: Path | np.ndarray | None, source: SketchSource, prompt: str, *, n_candidates: int,
-                  seed: int | None = None, rotation: int = Rotation.DEG_000, use_raw: bool = False,
-                  frame_age_seconds: float | None = None, controls: Mapping[str, ControlValue] | None = None,
-                  prompt_suggestion_id: str | None = None) -> RoundView:
-        """
-        Check the inputs, then run a round from a sketch file or a camera frame and return its view.
-
-        Args:
-            sketch (Path | np.ndarray | None): Sketch file, camera frame in OpenCV channel order, or None when missing.
-            source (SketchSource): Where the sketch came from, recorded with the round.
-            prompt (str): Style prompt, recorded as typed.
-            n_candidates (int): Number of candidates to generate.
-            seed (int | None, optional): Base seed, or None for the backend default. Defaults to None.
-            rotation (int, optional): Degrees to turn the sketch clockwise before processing. Defaults to 0.
-            use_raw (bool, optional): Generate from the raw sketch and skip preprocessing. Defaults to False.
-            frame_age_seconds (float | None, optional): Age of a streamed webcam frame when the round was taken, only for
-                the webcam source. Defaults to None.
-            controls (Mapping[str, ControlValue] | None, optional): Requested backend controls, such as steps, or None
-                for the backend defaults. Defaults to None.
-            prompt_suggestion_id (str | None, optional): ID of the prompt suggestion the page wrote into its prompt box, or
-                None. Defaults to None.
-
-        Returns:
-            RoundView: The completed round.
-        """
-        # Check the inputs before reading any file, so a bad request writes nothing.
-        self._check_round_inputs(sketch, source, prompt, rotation, use_raw, frame_age_seconds)
-
-        # Load and time a sketch file or a camera frame, keeping the prompt as typed and recording the requested controls.
-        captured = capture_browser_sketch(sketch)
-        guidance = Guidance(prompt=prompt, controls=controls or {})
-        outcome = self.session.run_round(captured.image, captured.payload, guidance, source=source,
-                                         rotation=rotation, use_raw=use_raw, n_candidates=n_candidates, seed=seed,
-                                         capture_seconds=captured.capture_seconds, frame_age_seconds=frame_age_seconds,
-                                         prompt_suggestion_id=prompt_suggestion_id)
-        return build_round_view(outcome, self.session.selections)
-
-    def record_selection(self, iteration_id: str | None, candidate_ids: Sequence[str]) -> RoundView:
-        """
-        Record the person's choice for the round the page showed, refusing a stale page or a second choice.
-
-        Args:
-            iteration_id (str | None): Iteration ID of the round the page showed, or None when it showed none.
-            candidate_ids (Sequence[str]): Chosen candidate IDs, empty for an explicit choice of none.
-
-        Returns:
-            RoundView: The round with its recorded selection.
-        """
-        if not self.session.rounds:
-            raise InvalidSelectionError("No round to select from yet. Generate first.")
-
-        # Accept a selection only for the exact round the page showed, even across sessions, and only once.
-        latest = self.session.rounds[-1]
-        if iteration_id != latest.iteration.id:
-            raise InvalidSelectionError(f"This page shows an older round. Reload the page to see round {latest.number}.")
-
-        if latest.iteration.id in self.session.selections:
-            raise InvalidSelectionError(f"Round {latest.number} already has a recorded selection. Generate the next round.")
-
-        # Nothing ticked is an explicit choice of none.
-        chosen_ids = list(candidate_ids)
-        selection = select_candidates(latest.iteration, chosen_ids) if chosen_ids else record_no_selection(latest.iteration)
-        self.session.record_selection(selection)
-        return build_round_view(latest, self.session.selections)
-
-    def latest_round(self) -> RoundView | None:
-        """
-        Return the latest completed round's view, or None before the first, so a reload shows it again.
-        """
-        return build_round_view(self.session.rounds[-1], self.session.selections) if self.session.rounds else None
-
-    def list_history(self) -> tuple[HistoryRow, ...]:
-        """
-        List the current session's rounds, including failed ones, in order.
-        """
-        return tuple(build_history_row(record) for record in self.session.records)
+        return (FAKE_CANDIDATES_WARNING,) if self.candidate_generator.identity.is_fake else ()
 
     def _end_open_drawing(self) -> None:
         """
@@ -870,8 +512,6 @@ class AppController:
         offers_ai = study is None or study.condition == StudyCondition.AI
         drawing = self._start_candidate_drawing(session, offers_ai, study, initial_prompt)
 
-        # Forget the cached prompt list, so the first prompt suggestion of the experiment runs the suggester.
-        self._suggestions, self._suggestion_index, self._suggested_signature = (), 0, None
         return build_drawing_view(drawing, session.name)
 
     def _start_candidate_drawing(self, session: SketchSession, offers_ai: bool, study: DrawingStudy | None,
@@ -1460,14 +1100,3 @@ class AppController:
         # Return the session's latest drawing, open or finished, so a reload shows it again.
         drawings = self.session.drawings
         return build_drawing_view(drawings[-1], self.session.name) if drawings else None
-
-    def start_new_session(self) -> None:
-        """
-        Start a fresh session folder with the same loaded generator, store, evaluator, and preprocessor.
-        """
-        # End an open drawing first, since the session it belongs to is being replaced.
-        self._end_open_drawing()
-
-        # The generator is reused, so this session paid no setup, and repeating the first value would count it twice.
-        self.session = SketchSession(self.generator, self.store, self.evaluator, preprocessor=self.preprocessor,
-                                     generator_setup_seconds=Unavailable(SETUP_REUSED_REASON))

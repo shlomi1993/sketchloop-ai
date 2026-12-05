@@ -11,8 +11,7 @@ from rich.console import Console
 from rich.table import Table
 from typing import Final
 
-from sketchloop.app import describe_selection
-from sketchloop.cli.common import format_machine, format_timings
+from sketchloop.cli.common import describe_selection, format_machine, format_timings
 from sketchloop.domain import Unavailable
 from sketchloop.experiments import (SESSION_FILE, BenchmarkSummary, CandidateEventKind, DrawingRecord, ExperimentRecordError,
                                     PromptOrigin, PromptSuggestionRecord, RerunComparison, RevealRecord, RevealRequest,

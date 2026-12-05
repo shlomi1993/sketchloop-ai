@@ -28,8 +28,6 @@ MINIMUMS: Final[dict[str, int]] = {
     "capture.camera_index": 0,
     "run.candidates": 1,
     "run.seed": 0,
-    "ui.candidates": 1,
-    "ui.seed": 0,
 }
 
 # Paper canvas sides of guided sketching, which must fit the model's 8-pixel latent grid.
@@ -144,8 +142,6 @@ class UiSettings:
     """
     Defaults for the browser interface.
     """
-    candidates: int = 1  # Default candidates per round on the page
-    seed: int | None = None  # Default base seed, None for random
     capture_interval_seconds: float = 0.5  # Seconds between kept webcam frames
     source: str = "webcam"  # Sketch source the page starts with, webcam or file
     autostart_record: bool = True  # Start the webcam stream by itself when the webcam source is shown

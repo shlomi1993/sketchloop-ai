@@ -1404,7 +1404,7 @@ class SketchPage:
         """
         Warn the experimenter about each component that stands in for a real one, or show nothing when all are real.
         """
-        warnings = self.controller.list_stand_in_warnings(include_prompt_suggester=False)
+        warnings = self.controller.list_stand_in_warnings()
         return "".join(f'<p class="settings-warning">{escape(warning)}</p>' for warning in warnings)
 
     def _build_layout(self) -> tuple[ParticipantArea, ExperimenterPanel]:

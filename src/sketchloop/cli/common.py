@@ -12,7 +12,7 @@ from typing import Final
 
 from sketchloop.cli.arguments import Command
 from sketchloop.components import make_generator, make_store
-from sketchloop.domain import ControlValue, SketchLoopError, Unavailable
+from sketchloop.domain import ControlValue, Iteration, SelectionEvent, SketchLoopError, Unavailable
 from sketchloop.experiments import ExperimentStore, Hardware, RoundStage, format_value
 from sketchloop.generation import Generator
 from sketchloop.session import RoundOutcome
@@ -20,6 +20,15 @@ from sketchloop.settings import Settings, StorageSettings
 
 
 GIBIBYTE: Final = 1024**3
+
+
+def describe_selection(iteration: Iteration, selection: SelectionEvent) -> str:
+    """
+    Turn a selection into the chosen candidate numbers, such as "1, 3", or "none" when nothing was picked.
+    """
+    selected_ids = selection.selected_candidate_ids
+    chosen = [str(candidate.index + 1) for candidate in iteration.result.candidates if candidate.id in selected_ids]
+    return ", ".join(chosen) or "none"
 
 
 def make_configured_generator(settings: Settings, console: Console) -> tuple[Generator, float]:

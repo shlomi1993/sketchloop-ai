@@ -18,14 +18,13 @@ from sketchloop.app import AppController
 from sketchloop.cli.common import make_configured_generator
 from sketchloop.components import (make_candidate_generator, make_evaluator, make_pool_policy, make_preprocessor,
                                    make_reveal_params, make_store)
-from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import StudyCondition
 from sketchloop.settings import Settings, UiSettings
 
 
 def make_controller(settings: Settings, console: Console) -> AppController:
     """
-    Create the backend, candidate generator, and controller once, refusing a candidate count the backend cannot produce.
+    Create the backend, candidate generator, and controller once.
 
     Args:
         settings (Settings): Effective settings.
@@ -38,18 +37,13 @@ def make_controller(settings: Settings, console: Console) -> AppController:
     generator, setup_seconds = make_configured_generator(settings, console)
 
     drawing = settings.drawing
-    controller = AppController(generator, store, make_evaluator(settings),
-                               preprocessor=make_preprocessor(settings.preprocessing), generator_setup_seconds=setup_seconds,
-                               canvas_size=(drawing.canvas_width, drawing.canvas_height),
-                               save_interval_seconds=drawing.save_interval_seconds,
-                               candidate_generator=make_candidate_generator(settings),
-                               pool_policy=make_pool_policy(settings.candidates),
-                               reveal_params=make_reveal_params(settings.candidates))
-    limit, candidates = controller.max_candidates, settings.ui.candidates
-    if candidates > limit:
-        raise SketchLoopError(f"{candidates} candidates exceed the limit of {limit}. Lower --candidates or ui.candidates.")
-
-    return controller
+    return AppController(generator, store, make_evaluator(settings),
+                         preprocessor=make_preprocessor(settings.preprocessing), generator_setup_seconds=setup_seconds,
+                         canvas_size=(drawing.canvas_width, drawing.canvas_height),
+                         save_interval_seconds=drawing.save_interval_seconds,
+                         candidate_generator=make_candidate_generator(settings),
+                         pool_policy=make_pool_policy(settings.candidates),
+                         reveal_params=make_reveal_params(settings.candidates))
 
 
 def announce_study_mode(controller: AppController, console: Console) -> None:
@@ -57,7 +51,7 @@ def announce_study_mode(controller: AppController, console: Console) -> None:
     Say that the page is in study mode, and warn about each suggester that stands in for a real one.
     """
     console.print("Serving the study page: participants see the sketch, the prompt, and AI help only in the AI condition.")
-    for warning in controller.list_stand_in_warnings(include_prompt_suggester=False):
+    for warning in controller.list_stand_in_warnings():
         console.print(warning, style="yellow", markup=False, soft_wrap=True)
 
 

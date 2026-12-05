@@ -8,10 +8,9 @@ from enum import StrEnum
 from pathlib import Path
 from rich.console import Console
 
-from sketchloop.app import describe_selection
 from sketchloop.capture import CapturedSketch, CaptureSource, FileCapture
 from sketchloop.cli.arguments import Command
-from sketchloop.cli.common import make_configured_generator, require_folder_store, show_round
+from sketchloop.cli.common import describe_selection, make_configured_generator, require_folder_store, show_round
 from sketchloop.components import make_capture_source, make_evaluator, make_preprocessor
 from sketchloop.domain import (Guidance, Iteration, SelectionEvent, SketchLoopError, SketchSource, record_no_selection,
                                select_candidates)

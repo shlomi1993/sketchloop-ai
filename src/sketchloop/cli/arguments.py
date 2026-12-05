@@ -57,8 +57,6 @@ FLAG_SETTINGS: Final[dict[str, dict[str, str]]] = {
         "camera_index": "capture.camera_index",
     },
     Command.START: {
-        "candidates": "ui.candidates",
-        "seed": "ui.seed",
         "runs_dir": "storage.runs_dir",
         "capture_interval": "ui.capture_interval_seconds",
         "backend": "generator.backend",
@@ -280,8 +278,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
     # Serve the local browser interface.
     ui_parser = commands.add_parser(Command.START, help="open the local browser interface", description="Run sessions from a local browser page.", formatter_class=formatter)  # noqa: E501
-    ui_parser.add_argument("--candidates", type=make_int_parser(1), default=unset, help="default number of candidates per round. Defaults to 1")  # noqa: E501
-    ui_parser.add_argument("--seed", type=make_int_parser(0), default=unset, help="default base seed for reproducible candidates. Defaults to random")  # noqa: E501
     ui_parser.add_argument("--runs-dir", type=Path, default=unset, help="folder for run outputs. Defaults to runs")  # noqa: E501
     ui_parser.add_argument("--capture-interval", type=parse_positive_seconds, default=unset, help="seconds between webcam frames the page keeps, so Generate uses a fresh one. Defaults to 0.5")  # noqa: E501
     ui_parser.add_argument("--backend", choices=list(GENERATORS), default=unset, help="generation backend to use. Defaults to fake")  # noqa: E501

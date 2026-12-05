@@ -33,8 +33,6 @@ candidates = 4
 seed = 7  # base seed for reproducible candidates, and when omitted a random one
 
 [ui]
-candidates = 1
-seed = 7  # default base seed on the page, and when omitted a random one
 capture_interval_seconds = 0.5
 source = "webcam"  # webcam or file, the sketch source the page starts with
 autostart_record = false  # start the webcam stream by itself, or false to press record on the page
