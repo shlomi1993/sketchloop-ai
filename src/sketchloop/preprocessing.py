@@ -6,11 +6,13 @@ import cv2
 import hashlib
 import math
 import numpy as np
+import os
 import threading
 
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final, TypeAlias
 
@@ -68,6 +70,15 @@ SHEET_SWITCH_FRAMES: Final = 4
 # how far past the frame's edge a sum of fractions may round, as from a browser's floating-point arithmetic.
 FocusArea: TypeAlias = tuple[float, float, float, float]
 FOCUS_AREA_TOLERANCE: Final = 1e-6
+
+# The weights, out of 2**15, by which OpenCV's PNG decoder turns blue, green, and red into gray, so a frame converted here
+# matches its PNG decoded in grayscale exactly.
+GRAY_WEIGHTS: Final = (3737, 19234, 9797)
+GRAY_SHIFT: Final = 15
+
+# Rows each thread of a banded median blur takes, since OpenCV runs a large median on one thread.
+MEDIAN_BAND_ROWS: Final = 160
+MEDIAN_POOL: Final = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1), thread_name_prefix="median")
 
 # OpenCV rotation codes by clockwise angle in degrees.
 ROTATE_CODES: Final = {
@@ -128,6 +139,7 @@ class PaperCanvas:
     filled: ImageRef  # Mode L mask at the canvas size, 255 where the canvas was filled in rather than seen on the paper
     filled_payload: bytes  # PNG bytes of the filled mask
     geometry: SheetGeometry | None = None  # Sheet geometry the canvas was cut by, or None for a canvas not made from a frame
+    pixels: np.ndarray | None = field(default=None, compare=False, repr=False)  # Decoded image, so readers skip the PNG
 
 
 def odd_kernel_size(reference_pixels: int, scale: float) -> int:
@@ -144,19 +156,21 @@ def threshold_bright(gray: np.ndarray) -> np.ndarray:
     return cv2.threshold(cv2.GaussianBlur(gray, (5, 5), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
 
 
-def find_paper_corners(gray: np.ndarray) -> np.ndarray | None:
+def find_paper_corners(gray: np.ndarray, paper_mask: np.ndarray | None = None) -> np.ndarray | None:
     """
     Find the four corners of the largest light region when it is a convex quadrilateral of a plausible size.
 
     Args:
         gray (np.ndarray): Grayscale image.
+        paper_mask (np.ndarray | None, optional): The image's paper mask at its own scale, if already found. Defaults to None.
 
     Returns:
         np.ndarray | None: The corners as a 4x2 float array, or None when the paper's corners are not all visible.
     """
     # Take the outline of the paper's bright region and check that it is a plausible paper size.
     height, width = gray.shape
-    paper_mask = find_paper_mask(gray, max(height, width) / REFERENCE_LONG_SIDE_PIXELS)
+    if paper_mask is None:
+        paper_mask = find_paper_mask(gray, max(height, width) / REFERENCE_LONG_SIDE_PIXELS)
     contours = cv2.findContours(paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
     paper = max(contours, key=cv2.contourArea, default=None)
     area_ratio = 0.0 if paper is None else cv2.contourArea(paper) / (width * height)
@@ -344,7 +358,7 @@ def find_paper_mask(image: np.ndarray, scale: float) -> np.ndarray:
     return paper_mask
 
 
-def measure_sheet_tilt(gray: np.ndarray, scale: float, tilt_from_hull: bool) -> float:
+def measure_sheet_tilt(gray: np.ndarray, scale: float, tilt_from_hull: bool, paper_mask: np.ndarray | None = None) -> float:
     """
     Measure the sheet's tilt from its visible edges, skipping edges where the frame cuts it, and leave a level sheet.
 
@@ -353,11 +367,13 @@ def measure_sheet_tilt(gray: np.ndarray, scale: float, tilt_from_hull: bool) -> 
         scale (float): Ratio of the image's long side to the reference long side.
         tilt_from_hull (bool): Measure from the outline's convex hull, so a hand reaching in from the frame edge
             cannot turn the sheet.
+        paper_mask (np.ndarray | None, optional): The image's paper mask at this scale, if already found. Defaults to None.
 
     Returns:
         float: Clockwise tilt in degrees, 0 for no paper or a tilt below the minimum.
     """
-    contours = cv2.findContours(find_paper_mask(gray, scale), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+    paper_mask = find_paper_mask(gray, scale) if paper_mask is None else paper_mask
+    contours = cv2.findContours(paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
     if not contours:
         return 0.0
 
@@ -575,6 +591,62 @@ def decode_grayscale(payload: bytes) -> np.ndarray:
     return gray
 
 
+def convert_frame_to_grayscale(frame: np.ndarray) -> np.ndarray:
+    """
+    Turn a BGR frame to gray exactly as encoding it as PNG and decoding that in grayscale would, without either step.
+
+    Args:
+        frame (np.ndarray): BGR uint8 frame.
+
+    Returns:
+        np.ndarray: The gray image, equal pixel for pixel to the decoded PNG.
+    """
+    # Weigh the channels in fixed point, as the PNG decoder does.
+    blue, green, red = (frame[..., channel].astype(np.uint32) for channel in range(3))
+    blue *= GRAY_WEIGHTS[0]
+    blue += green * GRAY_WEIGHTS[1]
+    blue += red * GRAY_WEIGHTS[2]
+    return (blue >> GRAY_SHIFT).astype(np.uint8)
+
+
+def read_grayscale(source: bytes | np.ndarray) -> np.ndarray:
+    """
+    Decode encoded image bytes to gray, or convert a BGR or gray frame already in memory, giving the same pixels either way.
+    """
+    if isinstance(source, bytes):
+        return decode_grayscale(source)
+
+    return source if source.ndim == 2 else convert_frame_to_grayscale(source)
+
+
+def blur_median_in_bands(image: np.ndarray, kernel_size: int) -> np.ndarray:
+    """
+    Median-blur an image in overlapping bands of rows on several threads, giving exactly OpenCV's single-call result.
+
+    Args:
+        image (np.ndarray): Gray uint8 image.
+        kernel_size (int): Odd median kernel size.
+
+    Returns:
+        np.ndarray: The blurred image.
+    """
+    # Each band reads its kernel's reach of real rows beyond its edges, and the image's own edges replicate as in one call.
+    height = image.shape[0]
+    reach = kernel_size // 2
+    blurred = np.empty_like(image)
+
+    def blur_band(top: int) -> None:
+        """
+        Blur the band of rows that starts at the given row, reading its kernel's reach above and below.
+        """
+        bottom = min(top + MEDIAN_BAND_ROWS, height)
+        low, high = max(top - reach, 0), min(bottom + reach, height)
+        blurred[top:bottom] = cv2.medianBlur(image[low:high], kernel_size)[top - low:bottom - low]
+
+    list(MEDIAN_POOL.map(blur_band, range(0, height, MEDIAN_BAND_ROWS)))
+    return blurred
+
+
 def rotate_image(gray: np.ndarray, rotation: int) -> np.ndarray:
     """
     Rotate an image clockwise by 0, 90, 180, or 270 degrees.
@@ -759,7 +831,7 @@ def fill_outside_paper(paper_only: np.ndarray, paper_mask: np.ndarray, blur_size
     extended = paper_only[~outside][nearest - 1]
 
     # Smooth the copies with the median, so a stroke touching the paper's edge is not drawn out across the border.
-    return np.where(outside, cv2.medianBlur(extended, blur_size), paper_only).astype(np.uint8)
+    return np.where(outside, blur_median_in_bands(extended, blur_size), paper_only).astype(np.uint8)
 
 
 def crop_to_paper(paper_only: np.ndarray, box: tuple[int, int, int, int]) -> tuple[np.ndarray, dict[str, ControlValue]]:
@@ -875,6 +947,7 @@ class SheetStabilizer:
         self._held: SheetGeometry | None = None  # Sheet every canvas is cut by until a lasting move
         self._moved: SheetGeometry | None = None  # Latest of the consecutive detections away from the held sheet
         self._moved_frames = 0  # Number of consecutive detections the move has lasted
+        self.resets = 0  # Times the held sheet was forgotten, so a canvas cut before a reset is not reused after it
 
     def reset(self) -> None:
         """
@@ -882,6 +955,7 @@ class SheetStabilizer:
         """
         with self._lock:
             self._held, self._moved, self._moved_frames = None, None, 0
+            self.resets += 1
 
     def _adopt(self, detected: SheetGeometry) -> SheetGeometry:
         """
@@ -934,9 +1008,12 @@ def find_sheet_geometry(rotated: np.ndarray, rotation: int,
         tuple[SheetGeometry, tuple[np.ndarray, np.ndarray] | None]: The sheet, and the turned frame with its paper
             outline for reuse when the sheet has no corners.
     """
-    # Take the sheet's corners when all are visible, with the tilt they show.
+    # Find the paper mask once, since the corners, the tilt, and an untilted outline all read the same mask. The corners use
+    # the image's own scale, which differs from the frame's only inside a focus area.
     height, width = rotated.shape
-    corners = find_paper_corners(rotated)
+    same_scale = max(height, width) / REFERENCE_LONG_SIDE_PIXELS == scale
+    paper_mask = find_paper_mask(rotated, scale) if same_scale else None
+    corners = find_paper_corners(rotated, paper_mask)
     if corners is not None:
         ordered, tilt = order_corners(corners)
         points = tuple((float(x), float(y)) for x, y in ordered)
@@ -946,9 +1023,10 @@ def find_sheet_geometry(rotated: np.ndarray, rotation: int,
 
     # Otherwise level the sheet by its outline's convex hull, so a hand reaching in from the frame edge cannot turn it, and
     # box it by its shrunk outline, returning the turned frame and outline for reuse.
-    tilt = measure_sheet_tilt(rotated, scale, tilt_from_hull=True)
+    paper_mask = find_paper_mask(rotated, scale) if paper_mask is None else paper_mask
+    tilt = measure_sheet_tilt(rotated, scale, tilt_from_hull=True, paper_mask=paper_mask)
     turned = turn_by_tilt(rotated, tilt)
-    outline = find_paper_mask(turned, scale)
+    outline = paper_mask if turned is rotated else find_paper_mask(turned, scale)
     crop = cv2.boundingRect(whiten_outside_paper(turned, outline, scale)[1])
     geometry = SheetGeometry(frame_width=width, frame_height=height, rotation=rotation, corners=None, tilt_degrees=tilt,
                              crop=crop)
@@ -1076,13 +1154,13 @@ def crop_to_focus_area(rotated: np.ndarray, focus_area: FocusArea) -> tuple[np.n
     return rotated[top:bottom, left:right], params
 
 
-def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int,
+def make_paper_canvas(payload: bytes | np.ndarray, rotation: int, width: int, height: int,
                       stabilizer: SheetStabilizer | None = None, focus_area: FocusArea | None = None) -> PaperCanvas:
     """
     Straighten and resize the physical sheet into a fixed grayscale canvas.
 
     Args:
-        payload (bytes): Encoded image bytes.
+        payload (bytes | np.ndarray): Encoded image bytes, or a BGR frame, which gives the same canvas as its PNG.
         rotation (int): Clockwise rotation in degrees.
         width (int): Canvas width in pixels. Together with height, approximates the physical paper's aspect ratio.
         height (int): Canvas height in pixels. Together with width, approximates the physical paper's aspect ratio.
@@ -1101,7 +1179,7 @@ def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int,
         raise ValueError(f"Canvas size {width}x{height} is not supported. Use positive sides, such as 512x360.")
 
     # Decode to grayscale and turn the photo upright, as for generation.
-    rotated = rotate_image(decode_grayscale(payload), rotation)
+    rotated = rotate_image(read_grayscale(payload), rotation)
     steps = [
         PreprocessingStep(name="grayscale", params={}),
         PreprocessingStep(name="rotate", params={"degrees_clockwise": rotation}),
@@ -1150,7 +1228,7 @@ def make_paper_canvas(payload: bytes, rotation: int, width: int, height: int,
     message = "Paper canvas mask cannot be encoded as PNG. Capture again."
     filled_image, filled_payload = encode_grayscale_png(filled_canvas, CANVAS_FILLED_FILE, message)
     return PaperCanvas(image=image, payload=canvas_payload, steps=tuple(steps), filled=filled_image,
-                       filled_payload=filled_payload, geometry=geometry)
+                       filled_payload=filled_payload, geometry=geometry, pixels=resized)
 
 
 def extract_canvas_strokes(canvas_payload: bytes) -> PreprocessedSketch:

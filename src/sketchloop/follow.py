@@ -3,6 +3,7 @@ Follow detection: align each later capture of a drawing to a suggestion's baseli
 """
 
 import cv2
+import functools
 import math
 import numpy as np
 
@@ -481,6 +482,25 @@ def find_new_strokes(baseline_darkness: np.ndarray, aligned_darkness: np.ndarray
     return np.isin(labels, kept)
 
 
+@functools.lru_cache(maxsize=24)
+def read_canvas_maps(canvas_payload: bytes) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Decode a canvas with its occluders and darkness map, kept for canvases scored again, as a piece's baseline is each capture.
+
+    Args:
+        canvas_payload (bytes): Encoded grayscale canvas.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, np.ndarray]: The canvas, its occluder mask, and its darkness map, all read-only.
+    """
+    # Read-only, since every caller shares the same arrays.
+    gray = decode_grayscale(canvas_payload)
+    maps = (gray, find_occluders(gray), make_darkness_map(gray))
+    for array in maps:
+        array.setflags(write=False)
+    return maps
+
+
 def decode_mask(payload: bytes | None, shape: tuple[int, ...], label: str) -> np.ndarray:
     """
     Decode a same-sized mask, treating an absent mask as all false.
@@ -677,7 +697,9 @@ class AlignedStrokeFollowDetector(FollowDetector):
             tuple[Alignment, int | None, tuple[PartScores, ...]]: Alignment result, new-stroke count, and ordered
                 part scores.
         """
-        baseline, capture = decode_grayscale(baseline_canvas), decode_grayscale(capture_canvas)
+        # The baseline's maps are kept between captures, and the capture's between the pieces it is scored against.
+        baseline, baseline_occluders, baseline_darkness = read_canvas_maps(baseline_canvas)
+        capture, capture_occluders, capture_darkness = read_canvas_maps(capture_canvas)
         if baseline.shape != capture.shape:
             raise ValueError(f"Capture canvas is {capture.shape[1]}x{capture.shape[0]}, not the baseline's {baseline.shape[1]}x{baseline.shape[0]}.")  # noqa: E501
 
@@ -685,10 +707,9 @@ class AlignedStrokeFollowDetector(FollowDetector):
         capture_filled_mask = decode_mask(capture_filled, baseline.shape, "Capture filled mask")
 
         # Hide occluders and filled areas in both canvases, and align near baseline strokes so no new stroke steers ECC either.
-        baseline_hidden = find_occluders(baseline) | decode_mask(baseline_filled, baseline.shape, "Baseline filled mask")
-        capture_hidden = find_occluders(capture) | capture_filled_mask
+        baseline_hidden = baseline_occluders | decode_mask(baseline_filled, baseline.shape, "Baseline filled mask")
+        capture_hidden = capture_occluders | capture_filled_mask
         occluded_share, filled_share = float(capture_hidden.mean()), float(capture_filled_mask.mean())
-        baseline_darkness, capture_darkness = make_darkness_map(baseline), make_darkness_map(capture)
         aligned_on, *regions = choose_alignment_pixels(baseline_darkness, capture_darkness, ~baseline_hidden, ~capture_hidden)
         correlation, baseline_to_capture = align_to_baseline(baseline_darkness, capture_darkness, *regions)
 

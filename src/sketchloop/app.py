@@ -9,6 +9,7 @@ import time
 import uuid
 
 from collections.abc import Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -31,7 +32,7 @@ from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REAS
                                     SuggestionRecord, check_experiment_name, redact_paths)
 from sketchloop.follow import AlignedStrokeFollowDetector, CaptureScores, FollowDetector
 from sketchloop.generation import Generator
-from sketchloop.preprocessing import (FocusArea, Preprocessor, SheetStabilizer, decode_grayscale, encode_grayscale_png,
+from sketchloop.preprocessing import (FocusArea, PaperCanvas, Preprocessor, SheetStabilizer, encode_grayscale_png,
                                       find_focus_area_problem, flatten_shading, make_paper_canvas)
 from sketchloop.reveal import RevealParams, check_lasso
 from sketchloop.session import RoundOutcome, SketchSession
@@ -406,6 +407,10 @@ class AppController:
         self._generator_readiness = GeneratorReadiness.STARTING
         self._generator_problem: str | None = None  # Why the candidate generator could not start
         self._capture_lock = threading.Lock()
+        self._canvas_lock = threading.Lock()  # One canvas is made at a time, so a frame's second reader waits and reuses it
+        self._latest_canvas: tuple[Path | np.ndarray, tuple[object, ...], PaperCanvas] | None = None  # Frame, settings, canvas
+        self._observer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="observe")  # Runs the runner's watch off the page
+        self._observing: Future[None] | None = None  # The runner's watch of the newest preview, while it runs
         self.sheet_stabilizer = SheetStabilizer()  # Holds the sheet every canvas is cut by while the setup stays still
         self.focus_area: FocusArea | None = None  # Area of the turned frame the next drawing looks for the sheet in, None for all
         self.generation_paused = False  # Whether the person paused generating suggestion images
@@ -1053,7 +1058,8 @@ class AppController:
 
         # Capture the frame, record the lasso, and reveal from the pool, which an unavailable generator still offers.
         capture, canvas = drawing.take_reveal_capture(capture_browser_sketch(sketch), source=source, rotation=rotation,
-                                                      frame_age_seconds=frame_age_seconds)
+                                                      frame_age_seconds=frame_age_seconds,
+                                                      canvas=self._reuse_live_canvas(drawing, sketch, rotation))
         lasso = drawing.record_lasso(checked, capture.number).number
         reveal = drawing.reveal(lasso, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
                                 candidates=runner.snapshot())
@@ -1093,7 +1099,8 @@ class AppController:
 
         # The fresh capture is the new piece's baseline, and only candidates not yet shown in the lasso compete.
         capture, canvas = drawing.take_reveal_capture(capture_browser_sketch(sketch), source=source, rotation=rotation,
-                                                      frame_age_seconds=frame_age_seconds)
+                                                      frame_age_seconds=frame_age_seconds,
+                                                      canvas=self._reuse_live_canvas(drawing, sketch, rotation))
         reveal = drawing.reveal(lasso, request=RevealRequest.ANOTHER, baseline_capture=capture.number, canvas=canvas,
                                 candidates=runner.snapshot())
         if reveal is None:
@@ -1273,6 +1280,7 @@ class AppController:
         """
         # Stop the open drawing's runner and save its drops, leaving the drawing open on disk, then stop the generator.
         drawing = self._find_open_drawing()
+        self._observer.shutdown(wait=True)
         self._close_runner(drawing)
         try:
             if drawing is not None:
@@ -1319,6 +1327,54 @@ class AppController:
         finally:
             self._capture_lock.release()
 
+    def _make_live_canvas(self, sketch: Path | np.ndarray, rotation: int, canvas_size: tuple[int, int],
+                          focus_area: FocusArea | None) -> PaperCanvas:
+        """
+        Make the frame's paper canvas once, so the preview and a lasso on the same frame share it and hold the sheet once.
+
+        Args:
+            sketch (Path | np.ndarray): Webcam frame or uploaded file.
+            rotation (int): Degrees to turn the sketch clockwise.
+            canvas_size (tuple[int, int]): Canvas width and height.
+            focus_area (FocusArea | None): Area of the turned frame to look for the sheet in, or None for all of it.
+
+        Returns:
+            PaperCanvas: The frame's canvas, made now or earlier for the same frame and settings.
+        """
+        # A webcam frame is a new array each time, so the same array is the same frame, while an upload is named by its path.
+        settings = (rotation, canvas_size, focus_area, self.sheet_stabilizer.resets)
+        with self._canvas_lock:
+            latest = self._latest_canvas
+            same_frame = latest is not None and (latest[0] is sketch or isinstance(sketch, Path) and latest[0] == sketch)
+            if same_frame and latest[1] == settings:
+                return latest[2]
+
+            # A BGR frame is read in memory, which gives the canvas its PNG would, and anything else goes through its bytes.
+            is_frame = isinstance(sketch, np.ndarray)
+            is_bgr_frame = is_frame and sketch.dtype == np.uint8 and sketch.ndim == 3 and sketch.shape[2] == 3
+            source = sketch if is_bgr_frame else (encode_frame(sketch) if is_frame else load_sketch_file(sketch))[1]
+            canvas = make_paper_canvas(source, rotation, *canvas_size, stabilizer=self.sheet_stabilizer, focus_area=focus_area)
+            self._latest_canvas = (sketch, settings, canvas)
+            return canvas
+
+    def _reuse_live_canvas(self, drawing: GuidedDrawing, sketch: Path | np.ndarray, rotation: int) -> PaperCanvas | None:
+        """
+        Return the drawing's canvas of this frame, made by the preview or now, or None to let the drawing record a failure.
+        """
+        # Any failure is left to the drawing, which keeps it in the capture's record.
+        try:
+            canvas_size = (drawing.record.canvas_width, drawing.record.canvas_height)
+            return self._make_live_canvas(sketch, rotation, canvas_size, drawing.focus_area)
+        except Exception:
+            return None
+
+    def _watch_in_background(self, runner: CandidateRunner, canvas: PaperCanvas) -> None:
+        """
+        Let the runner watch the canvas on its own thread, skipping it while the previous watch still runs.
+        """
+        if self._observing is None or self._observing.done():
+            self._observing = self._observer.submit(runner.observe, canvas)
+
     def preview_guided_sketch(self, sketch: Path | np.ndarray | None, rotation: int) -> bytes | None:
         """
         Compose the live sketch in the paper frame with the visible reveals' overlay.
@@ -1340,18 +1396,18 @@ class AppController:
         focus_area = self.focus_area if drawing is None else drawing.focus_area
         self._follow_sheet_setup(sketch, rotation, canvas_size)
         try:
-            _, payload = encode_frame(sketch) if isinstance(sketch, np.ndarray) else load_sketch_file(sketch)
-            canvas = make_paper_canvas(payload, rotation, *canvas_size, stabilizer=self.sheet_stabilizer, focus_area=focus_area)
+            canvas = self._make_live_canvas(sketch, rotation, canvas_size, focus_area)
             if drawing is None:
-                flattened = flatten_shading(decode_grayscale(canvas.payload))
+                flattened = flatten_shading(canvas.pixels)
                 return encode_grayscale_png(flattened, "preview.png", "The sketch preview cannot be encoded as PNG.")[1]
 
             preview = drawing.compose_preview(canvas)
 
-            # The open drawing's runner watches the same frames to tell drawing from settling.
+            # The open drawing's runner watches the same frames to tell drawing from settling, on its own thread, so the
+            # preview reaches the page without waiting for it.
             runner = self._runner
             if runner is not None:
-                runner.observe(canvas)
+                self._watch_in_background(runner, canvas)
             return preview
         except (SketchLoopError, OSError, ValueError):
             return None

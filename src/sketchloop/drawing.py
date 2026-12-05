@@ -477,7 +477,8 @@ class GuidedDrawing:
         return tuple(scores)
 
     def _take_capture(self, captured: CapturedSketch, source: SketchSource, rotation: int, frame_age_seconds: float | None,
-                      trigger: CaptureTrigger) -> tuple[CaptureRecord, PaperCanvas | None, Exception | None]:
+                      trigger: CaptureTrigger,
+                      canvas: PaperCanvas | None = None) -> tuple[CaptureRecord, PaperCanvas | None, Exception | None]:
         """
         Record a frame and its paper canvas, retaining canvas-processing failures.
 
@@ -487,6 +488,7 @@ class GuidedDrawing:
             rotation (int): Clockwise rotation in degrees.
             frame_age_seconds (float | None): Age of the captured frame in seconds or None.
             trigger (CaptureTrigger): Reason for taking the drawing capture.
+            canvas (PaperCanvas | None, optional): The frame's canvas when already made, or None to make it. Defaults to None.
 
         Returns:
             tuple[CaptureRecord, PaperCanvas | None, Exception | None]: Capture record, optional paper canvas, and
@@ -502,10 +504,11 @@ class GuidedDrawing:
         number = len(self._record.captures) + 1
         raw_path, canvas_path, filled_path = name_capture_files(number, captured.image.path)
         started = time.perf_counter()
-        canvas, error = None, None
+        error = None
         try:
-            canvas = make_paper_canvas(captured.payload, rotation, self._record.canvas_width, self._record.canvas_height,
-                                       stabilizer=self.sheet_stabilizer, focus_area=self.focus_area)
+            if canvas is None:
+                canvas = make_paper_canvas(captured.payload, rotation, self._record.canvas_width, self._record.canvas_height,
+                                           stabilizer=self.sheet_stabilizer, focus_area=self.focus_area)
         except Exception as caught:
             error = caught
         timings = {CAPTURE_TIMING: captured.capture_seconds, SuggestionStage.CANVAS: time.perf_counter() - started}
@@ -562,7 +565,8 @@ class GuidedDrawing:
             self._lock.release()
 
     def take_reveal_capture(self, captured: CapturedSketch, *, source: SketchSource, rotation: int,
-                            frame_age_seconds: float | None = None) -> tuple[CaptureRecord, PaperCanvas]:
+                            frame_age_seconds: float | None = None,
+                            canvas: PaperCanvas | None = None) -> tuple[CaptureRecord, PaperCanvas]:
         """
         Save a PNG capture as a reveal's baseline, refusing a frame whose paper canvas could not be made.
 
@@ -571,6 +575,7 @@ class GuidedDrawing:
             source (SketchSource): Where the frame came from.
             rotation (int): Degrees to turn the frame clockwise before making the canvas.
             frame_age_seconds (float | None, optional): Age of a streamed webcam frame, or None. Defaults to None.
+            canvas (PaperCanvas | None, optional): The frame's canvas when the preview already made it, or None. Defaults to None.
 
         Returns:
             tuple[CaptureRecord, PaperCanvas]: The saved capture and its canvas.
@@ -579,7 +584,8 @@ class GuidedDrawing:
             self._require_candidates()
 
             # Keep the frame as PNG and save it, then refuse a frame whose paper canvas could not be made.
-            capture, canvas, error = self._take_capture(captured, source, rotation, frame_age_seconds, CaptureTrigger.REVEAL)
+            trigger = CaptureTrigger.REVEAL
+            capture, canvas, error = self._take_capture(captured, source, rotation, frame_age_seconds, trigger, canvas)
             self._save({})
             if error is not None:
                 raise error
@@ -941,7 +947,7 @@ class GuidedDrawing:
             bytes: PNG bytes of the preview.
         """
         # Read the overlay without the lock, so a preview never waits for a reveal that is still running.
-        gray = decode_grayscale(canvas.payload)
+        gray = canvas.pixels if canvas.pixels is not None else decode_grayscale(canvas.payload)
         size = (self._record.canvas_width, self._record.canvas_height)
         if (gray.shape[1], gray.shape[0]) != size:
             raise ValueError(f"Preview canvas is {gray.shape[1]}x{gray.shape[0]}, not the drawing's {size[0]}x{size[1]}.")
