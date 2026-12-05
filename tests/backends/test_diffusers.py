@@ -85,11 +85,14 @@ def test_diffusers_maps_request() -> None:
     assert description.startswith("Using the diffusers backend with "), f"The description must name diffusers, got {description}"
     assert "on CPU in quality mode and float32, running 20 steps" in description, f"Unexpected description {description}"
 
-    # The runtime facts name the torch thread count on every device and the GPU on CUDA only.
+    # The runtime facts name the torch thread count and attention slicing on every device, which slices only on MPS, and the
+    # GPU on CUDA only.
     torch_stub = SimpleNamespace(get_num_threads=lambda: 6, cuda=SimpleNamespace(get_device_name=lambda index: "Synthetic GPU"))
-    assert describe_torch_runtime(torch_stub, TorchDevice.MPS) == {"torch_threads": 6}, "MPS must record only threads"
+    mps = describe_torch_runtime(torch_stub, TorchDevice.MPS)
+    assert mps == {"torch_threads": 6, "attention_slicing": True}, f"MPS must record threads and slicing, got {mps}"
     cuda = describe_torch_runtime(torch_stub, TorchDevice.CUDA)
-    assert cuda == {"torch_threads": 6, "accelerator": "Synthetic GPU"}, f"CUDA must add the accelerator, got {cuda}"
+    expected_cuda = {"torch_threads": 6, "attention_slicing": False, "accelerator": "Synthetic GPU"}
+    assert cuda == expected_cuda, f"CUDA must add the accelerator without slicing, got {cuda}"
 
 
 def test_diffusers_precision() -> None:
