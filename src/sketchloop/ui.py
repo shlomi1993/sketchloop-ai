@@ -11,7 +11,7 @@ import time
 import webbrowser
 
 from base64 import b64encode
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -1204,6 +1204,33 @@ class SketchPage:
 
         return *self.reveal_calmly(reveal, choice, upload_path, rotation_degrees), ""
 
+    def stream_gesture(self, payload: str | None, choice: str, upload_path: str | None, rotation_degrees: int,
+                       shown_drawing: DrawingSignature) -> Iterator[tuple[object, ...]]:
+        """
+        Handle a gesture, first showing the sketch view without the piece a right click hides, before its record is saved.
+
+        Args:
+            payload (str | None): The lasso or click ui.js wrote.
+            choice (str): Chosen sketch source.
+            upload_path (str | None): Uploaded sketch file, if any.
+            rotation_degrees (int): Degrees to turn the sketch clockwise.
+            shown_drawing (DrawingSignature): Drawing shown in the tab, used to reject stale gestures.
+
+        Returns:
+            Iterator[tuple[object, ...]]: The early view after a hit, then the result handle_gesture gives.
+        """
+        # A right click on a piece takes it off the view at once, since saving the dismiss capture takes a moment more.
+        gesture = parse_pointer_payload(payload)
+        if gesture is not None and gesture[0] == "dismiss" and shown_drawing is not None and shown_drawing[2]:
+            try:
+                hidden = self.controller.hide_piece_at(*gesture[1], experiment=shown_drawing[0], drawing_number=shown_drawing[1])
+            except SketchLoopError:
+                hidden = None
+            if hidden is not None:
+                yield *self.show_after_reveal(choice, upload_path, rotation_degrees), gr.skip()
+
+        yield self.handle_gesture(payload, choice, upload_path, rotation_degrees, shown_drawing)
+
     def show_another(self, choice: str, upload_path: str | None, rotation_degrees: int,
                      shown_drawing: DrawingSignature) -> tuple[object, ...]:
         """
@@ -1572,7 +1599,7 @@ class SketchPage:
 
         # A lasso or click from ui.js, and Another suggestion, show their result at once, with a small timer on the status.
         help_outputs = [participant.status, participant.sketch_view, participant.another, participant.shown_help]
-        participant.send_gesture.click(self.handle_gesture, [participant.gesture, *sketch_inputs, participant.shown_drawing],
+        participant.send_gesture.click(self.stream_gesture, [participant.gesture, *sketch_inputs, participant.shown_drawing],
                                        [*help_outputs, participant.gesture], concurrency_id="session", concurrency_limit=1,
                                        show_progress="minimal", show_progress_on=[participant.status])
         participant.another.click(self.show_another, [*sketch_inputs, participant.shown_drawing], help_outputs,

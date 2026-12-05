@@ -395,11 +395,12 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     # A left click reaches show_next_at and a right click dismiss_at at their positions, and Another suggestion applies to
     # the latest lasso.
     page.handle_gesture('{"kind": "click", "x": 40, "y": 50}', "webcam", None, 0, shown)
-    page.handle_gesture('{"kind": "dismiss", "x": 60, "y": 70}', "webcam", None, 0, shown)
+    missed = list(page.stream_gesture('{"kind": "dismiss", "x": 60, "y": 70}', "webcam", None, 0, shown))
     page.show_another("webcam", None, 0, shown)
     routed = [(name, kwargs.get("x"), kwargs.get("y"), kwargs.get("lasso")) for name, kwargs in calls[1:]]
     expected_routes = [("show_next_at", 40, 50, None), ("dismiss_at", 60, 70, None), ("reveal_another", None, None, 1)]
     assert routed == expected_routes, f"Unexpected calls {calls[1:]}"
+    assert len(missed) == 1, f"A right click that hits no piece must answer once, got {len(missed)} answers"
 
     # A status tick that finds nothing new changes nothing.
     assert page.refresh_help(page.describe_help()[2]) == (gradio.skip(),) * 3, "An unchanged status must not be resent"

@@ -399,6 +399,15 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     assert pooled and image.shape == (height, width, 3) and newest is not None, f"Expected a canvas image, got {image.shape}"
     assert position == 1, f"Expected the newest image first, got position {position}"
 
+    # Dismissing the latest lasso's piece leaves Another suggestion nothing to replace, until a new lasso shows a piece.
+    drawing = controller.session.drawings[0]
+    hit = next((x, y) for y in range(225, 340, 2) for x in range(170, 330, 2) if drawing.find_piece_at(x, y) is not None)
+    controller.dismiss_at(sheet_frame, "webcam", rotation=0, x=hit[0], y=hit[1], **shown)
+    after_dismissal = controller.describe_candidates().latest_lasso
+    controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
+    assert after_dismissal is None and wait_for_outcome(controller, RevealOutcome.REVEALED) == RevealOutcome.REVEALED, \
+        f"Expected no latest lasso after the dismissal, got {after_dismissal}"
+
     # A paused reset empties the pool and the sketch view, and the pool stays empty while paused, even with a new frame.
     controller.set_generation_paused(True)
     controller.reset_suggestions(**shown)
@@ -415,7 +424,8 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     resumed = wait_until(lambda: controller.describe_candidates().pool_count >= 1)
     record = controller.session.drawings[0].record
     reset_drops = [event for event in record.candidate_events if event.reason == DropReason.RESET]
-    assert resumed and record.reveals[0].window.end == WindowEnd.RESET and reset_drops, "Expected the reset recorded"
+    ends = [reveal.window.end for reveal in record.reveals]
+    assert resumed and ends == [WindowEnd.DISMISSED, WindowEnd.RESET] and reset_drops, f"Expected the reset recorded, got {ends}"
 
 
 def test_app_no_ai_drawing_keeps_the_prompt_and_refuses_reveals(tmp_path: Path, sheet_frame: np.ndarray) -> None:

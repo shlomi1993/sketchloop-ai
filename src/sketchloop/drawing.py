@@ -257,6 +257,7 @@ class GuidedDrawing:
         self._pending_files: dict[str, bytes] = {}
         self._overlay: np.ndarray | None = None
         self._visible: dict[int, VisibleReveal] = {}
+        self._hiding: set[int] = set()  # Pieces already off the overlay whose dismissal is still being recorded
 
         # The drawing starts with its Initial prompt, an empty Guidance prompt as version 1, and empty candidate lists.
         generator = candidate_generator
@@ -312,7 +313,7 @@ class GuidedDrawing:
         """
         # Wait for a reveal in progress, which saves the lasso's status before it adds the piece.
         with self._lock:
-            return len(self._visible)
+            return len(self._visible) - len(self._hiding)
 
     @property
     def seconds_since_last_capture(self) -> float | None:
@@ -665,8 +666,8 @@ class GuidedDrawing:
             None: No return value.
         """
         # Show every visible piece of the hidden image in its color, newer on top, and a thin gray outline around a waiting lasso.
-        overlay = paint_patches([visible.patch for visible in self._visible.values()], self._record.canvas_width,
-                                self._record.canvas_height)
+        patches = [visible.patch for number, visible in self._visible.items() if number not in self._hiding]
+        overlay = paint_patches(patches, self._record.canvas_width, self._record.canvas_height)
         for lasso in self._record.lassos or ():
             if lasso.status == LassoStatus.PENDING:
                 cv2.polylines(overlay, [np.array(lasso.points, dtype=np.int32)], True, LASSO_OUTLINE, 1)
@@ -825,8 +826,41 @@ class GuidedDrawing:
             ended = self._end_reveal(self._record.reveals[hit - 1], WindowEnd.DISMISSED, datetime.now(timezone.utc))
             self._save_change(replace(self._record, reveals=merge_numbered(self._record.reveals, ended)), {})
             del self._visible[hit]
+            self._hiding.discard(hit)
             self._refresh_reveal_overlay()
             return ended
+
+    def hide_piece_at(self, x: int, y: int) -> int | None:
+        """
+        Take the newest visible piece near a click off the overlay at once, before dismiss records its dismissal.
+
+        Args:
+            x (int): Click column in canvas pixels.
+            y (int): Click row in canvas pixels.
+
+        Returns:
+            int | None: Number of the hidden piece, or None when the click hit no piece.
+        """
+        # Leave the piece in the record and in the follow scores, so the dismiss capture still scores it.
+        with self._lock:
+            masks = {number: visible.mask for number, visible in self._visible.items() if number not in self._hiding}
+            hit = find_dismissed(masks, x, y, self.reveal_params)
+            if hit is not None:
+                self._hiding.add(hit)
+                self._refresh_reveal_overlay()
+            return hit
+
+    def show_hidden_pieces(self) -> None:
+        """
+        Put back on the overlay every piece hidden for a dismissal that was not recorded.
+
+        Returns:
+            None: No return value.
+        """
+        with self._lock:
+            if self._hiding:
+                self._hiding.clear()
+                self._refresh_reveal_overlay()
 
     def find_piece_at(self, x: int, y: int) -> int | None:
         """
@@ -854,7 +888,7 @@ class GuidedDrawing:
             if waiting:
                 record = replace(record, lassos=merge_numbered(record.lassos, *waiting))
             self._save_change(record, {})
-            self._visible = {}
+            self._visible, self._hiding = {}, set()
             self._refresh_reveal_overlay()
 
     def save(self) -> None:
@@ -933,7 +967,7 @@ class GuidedDrawing:
 
             # Save the end in one change, which a failed save undoes, so the person can press finish again.
             self._save_change(changed, {})
-            self._overlay, self._visible = None, {}
+            self._overlay, self._visible, self._hiding = None, {}, set()
             return self._record
 
     def compose_preview(self, canvas: PaperCanvas) -> bytes:

@@ -305,6 +305,7 @@ def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndar
     scored = drawing.record_capture(with_piece, source=SketchSource.UPLOAD, rotation=0)
     rows, columns = np.nonzero(decode_grayscale(mask))
     missed = drawing.dismiss(with_piece, source=SketchSource.UPLOAD, rotation=0, x=500, y=5)
+    hidden = (drawing.hide_piece_at(500, 5), drawing.hide_piece_at(int(columns[0]), int(rows[0])), drawing.visible_reveal_count)
     dismissed = drawing.dismiss(with_piece, source=SketchSource.UPLOAD, rotation=0, x=int(columns[0]), y=int(rows[0]))
     nothing = reveal_in(drawing, sheet_capture, pool, points=EMPTY_LASSO)
     pending_preview = compose_preview_of(drawing, sheet_frame)
@@ -326,6 +327,9 @@ def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndar
     triggers = [capture.trigger for capture in record.captures]
     expected_triggers = [CaptureTrigger.REVEAL] * 3 + [CaptureTrigger.INTERVAL, CaptureTrigger.DISMISS, CaptureTrigger.REVEAL]
     assert missed is None and dismissed.number == 1 and triggers == expected_triggers, f"Unexpected captures {triggers}"
+
+    # A right click takes its piece off the overlay before the dismissal is recorded, which then scores it as before.
+    assert hidden == (None, 1, 1), f"Expected the first piece hidden ahead and one piece left, got {hidden}"
     windows = [(reveal.window.end, reveal.window.last_capture) for reveal in record.reveals]
     assert windows == [(WindowEnd.DISMISSED, 5), (WindowEnd.REPLACED, 3), (WindowEnd.FINISHED, 6)], f"Bad windows {windows}"
     assert record.reveals[0].decision.result == FollowResult.FOLLOWED, f"The drawn piece was followed, got {record.reveals[0]}"

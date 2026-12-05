@@ -782,12 +782,41 @@ class AppController:
         Returns:
             int | None: Number of the dismissed reveal, or None when the click hit no piece.
         """
-        # A click on a visible piece hides it and ends its window, with a capture taken only on a hit.
+        # A click on a visible piece hides it and ends its window, with a capture taken only on a hit. A piece hidden ahead
+        # by hide_piece_at comes back when its dismissal cannot be recorded.
         drawing, _ = self._find_runner(experiment, drawing_number)
-        self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
-        dismissed = drawing.dismiss(capture_browser_sketch(sketch), source=source, rotation=rotation, x=x, y=y,
-                                    frame_age_seconds=frame_age_seconds)
-        return dismissed.number if dismissed is not None else None
+        try:
+            self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
+            dismissed = drawing.dismiss(capture_browser_sketch(sketch), source=source, rotation=rotation, x=x, y=y,
+                                        frame_age_seconds=frame_age_seconds)
+        except Exception:
+            drawing.show_hidden_pieces()
+            raise
+
+        # Another suggestion applies to the latest lasso, so it has nothing to replace once that lasso's piece is gone.
+        if dismissed is None:
+            drawing.show_hidden_pieces()
+            return None
+
+        if self._latest_reveal is not None and self._latest_reveal[0] == dismissed.lasso:
+            self._latest_reveal = None
+        return dismissed.number
+
+    def hide_piece_at(self, x: int, y: int, *, experiment: str | None, drawing_number: int) -> int | None:
+        """
+        Take the visible piece under a right click off the sketch view at once, before dismiss_at records the dismissal.
+
+        Args:
+            x (int): Click column in canvas pixels.
+            y (int): Click row in canvas pixels.
+            experiment (str | None): Experiment name the tab shows.
+            drawing_number (int): Drawing number the tab shows.
+
+        Returns:
+            int | None: Number of the hidden piece, or None when the click hit no piece.
+        """
+        drawing, _ = self._find_runner(experiment, drawing_number)
+        return drawing.hide_piece_at(x, y)
 
     def show_next_at(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int, x: int, y: int,
                      experiment: str | None, drawing_number: int, frame_age_seconds: float | None = None) -> RevealView | None:
