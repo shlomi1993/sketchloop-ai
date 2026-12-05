@@ -9,6 +9,7 @@ from pathlib import Path
 from sketchloop.backends.diffusers import MODEL_SOURCES, ModelSource, first_line
 from sketchloop.backends.t2i_adapter import T2I_ADAPTER_MODEL
 from sketchloop.components import EVALUATOR_MODELS
+from sketchloop.hands import PALM_MODEL
 from sketchloop.settings import Settings, SettingsError, find_settings_file, load_settings
 from sketchloop.suggestion import FLORENCE_MODEL
 
@@ -20,6 +21,7 @@ HUB_MODELS = {
     "sd15": MODEL_SOURCES,
     "t2i-adapter": (T2I_ADAPTER_MODEL,),
     "florence": (FLORENCE_MODEL,),
+    "palm": (PALM_MODEL,),
     **{name: (model,) for name, model in EVALUATOR_MODELS.items()},
 }
 MODEL_NAMES = tuple(HUB_MODELS)
@@ -81,7 +83,7 @@ def find_settings(config: Path | None) -> Settings:
 
 def list_required_models(settings: Settings) -> list[str]:
     """
-    Name the models the settings' image backend, evaluator, and candidate generator need, none for stand-ins.
+    Name the models the settings' image backend, evaluator, candidate generator, and sketching light need, none for stand-ins.
 
     Args:
         settings (Settings): Settings that choose the components.
@@ -89,7 +91,8 @@ def list_required_models(settings: Settings) -> list[str]:
     Returns:
         list[str]: Model names, such as sd15 or t2i-adapter, in download order.
     """
-    # The image backend, evaluator, and candidate generator the settings choose need weights, and stand-ins need none.
+    # The image backend, evaluator, candidate generator, and sketching light the settings choose need weights, and stand-ins
+    # need none.
     names = []
     if settings.generator.backend in ("diffusers", "t2i-adapter") or settings.candidates.generator == "sketch-to-lines":
         names.append("sd15")
@@ -97,6 +100,8 @@ def list_required_models(settings: Settings) -> list[str]:
         names.append("t2i-adapter")
     if settings.evaluator.name in EVALUATOR_MODELS:
         names.append(settings.evaluator.name)
+    if settings.debug.show_sketching_light:
+        names.append("palm")
     return names
 
 
@@ -119,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(description="Download model weights into the models.dir folder, skipping files already present.")  # noqa: E501
     parser.add_argument("--config", type=Path, help="settings file to read explicitly. Omitted means built-in defaults")  # noqa: E501
-    parser.add_argument("--models", nargs="+", choices=MODEL_NAMES, metavar="NAME", help=f"models to download, from {', '.join(MODEL_NAMES)}. Defaults to the models the settings need: sd15 for the diffusers backend, sd15 and t2i-adapter for t2i-adapter, the CLIP evaluator named, and sd15 for the controlnet candidate generator")  # noqa: E501
+    parser.add_argument("--models", nargs="+", choices=MODEL_NAMES, metavar="NAME", help=f"models to download, from {', '.join(MODEL_NAMES)}. Defaults to the models the settings need: sd15 for the diffusers backend, sd15 and t2i-adapter for t2i-adapter, the CLIP evaluator named, sd15 for the sketch-to-lines candidate generator, and palm for the sketching light")  # noqa: E501
     args = parser.parse_args(argv)
 
     # Import the download library only after parsing, so --help works before installation.

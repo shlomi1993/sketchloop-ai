@@ -13,6 +13,7 @@ from download_models import convert_pickled_weights
 from download_models import main as download_main
 from sketchloop.backends.diffusers import MODEL_SOURCES
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL
+from sketchloop.hands import PALM_MODEL
 from sketchloop.suggestion import FLORENCE_MODEL
 
 
@@ -77,6 +78,12 @@ def test_download_defaults_to_required_models(tmp_path: Path, monkeypatch: pytes
     requested.clear()
     config.write_text("[models]\ndir = \"models\"", encoding="utf-8")
     assert download_main(["--config", str(config)]) == 0 and not requested, f"Stand-ins need no weights, got {requested}"
+
+    # The debug sketching light needs only the palm detector.
+    config.write_text("[models]\ndir = \"models\"\n[debug]\nshow_sketching_light = true", encoding="utf-8")
+    assert download_main(["--config", str(config)]) == 0, "The palm download must succeed"
+    assert [repo_id for repo_id, _, _ in requested] == [PALM_MODEL.repo_id], f"Expected only the palm model, got {requested}"
+    requested.clear()
 
     # The ControlNet candidate generator needs SD 1.5 even with the fake image backend.
     config.write_text("[models]\ndir = \"models\"\n[candidates]\ngenerator = \"sketch-to-lines\"", encoding="utf-8")
