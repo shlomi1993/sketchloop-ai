@@ -66,7 +66,7 @@ CONDITION_WORDS: Final = {StudyCondition.AI: "with AI", StudyCondition.NO_AI: "w
 CHOOSE_CONDITION_MESSAGE: Final = "Choose a condition, then start the drawing."
 NO_EXPERIMENT_STATUS: Final = "No experiment started yet. Enter a name, choose a condition, and press **Start drawing**."
 EXPERIMENTER_LABEL: Final = "Experimenter"
-CAMERA_STOPPED_NOTICE: Final = "**The webcam stopped sending frames, so nothing is being saved.** Open this panel and restart it."
+CAMERA_STOPPED_NOTICE: Final = "**The webcam stopped sending frames, so nothing is being saved.** Press Record under the camera."
 START_LABEL: Final = "Start drawing"
 FINISH_LABEL: Final = "\u25a0\ufe0e Finish Drawing"  # A square, like a music player's stop
 

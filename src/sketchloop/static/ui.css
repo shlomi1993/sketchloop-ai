@@ -67,8 +67,8 @@
                                  color: var(--body-text-color); font-size: 1rem; box-shadow: var(--shadow-drop-lg); }
 #study-sketch-view .help-popup[hidden] { display: none; }
 
-/* A current problem shows as a red popup at the bottom right until it clears or is closed. ui.js adds it. */
-#problem-popup { position: fixed; right: 24px; bottom: 24px; z-index: 1000; display: flex; align-items: flex-start; gap: 12px;
+/* A current problem shows as a red popup at the top right, clear of Finish and Record, until it clears or is closed. */
+#problem-popup { position: fixed; right: 24px; top: 24px; z-index: 1000; display: flex; align-items: flex-start; gap: 12px;
                  max-width: min(420px, calc(100vw - 48px)); padding: 12px 14px 12px 16px;
                  border: 1px solid #ef4444; border-left-width: 6px; border-radius: var(--block-radius);
                  background: var(--block-background-fill); color: #dc2626; box-shadow: var(--shadow-drop-lg); }

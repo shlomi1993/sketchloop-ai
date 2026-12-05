@@ -531,7 +531,7 @@ window.sketchloop = {
         popup.textContent = status;
     },
 
-    // Show a current problem as a red popup at the bottom right until it clears or is closed, and again when it changes.
+    // Show a current problem as a red popup at the top right until it clears or is closed, and again when it changes.
     showProblem() {
         const problem = document.querySelector("#capture-notice .prose")?.textContent.trim() ?? "";
         if (problem === this.shownProblem) return;
