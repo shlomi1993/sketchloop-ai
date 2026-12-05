@@ -32,14 +32,6 @@ LOWER_LASSO = [[170, 225], [330, 225], [330, 340], [170, 340]]  # Below the shee
 CORNER_LASSO = [[10, 10], [100, 10], [100, 60], [10, 60]]  # Blank paper at the top left, where the fake draws nothing
 
 
-@pytest.fixture
-def controller(tmp_path: Path) -> AppController:
-    """
-    Provide a controller with the deterministic fake backend and a runs folder under tmp_path.
-    """
-    return AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
-
-
 def test_app_guided_drawing_in_named_folder(tmp_path: Path, sheet_frame: np.ndarray) -> None:
     """
     Starting a drawing names the session folder and keeps its Initial prompt.

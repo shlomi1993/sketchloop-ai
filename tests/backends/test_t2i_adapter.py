@@ -3,12 +3,10 @@ Tests of the T2I-Adapter sketch backend with an injected pipeline, plus one opt-
 """
 
 import cv2
-import hashlib
 import numpy as np
 import pytest
 
 from pathlib import Path
-from typing import Any
 
 from sketchloop.backends.diffusers import GenerationBackendError, PipelineRunner
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
@@ -19,44 +17,13 @@ from sketchloop.preprocessing import preprocess_sketch
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class RecordingRunner(PipelineRunner):
-    """
-    Test-only stand-in for the Diffusers pipeline that records each call and returns a flat gray image.
-    """
-
-    def __init__(self) -> None:
-        """
-        Start with no recorded calls.
-        """
-        self.calls: list[dict[str, Any]] = []
-
-    def __call__(self, seed: int, **pipeline_kwargs: Any) -> np.ndarray:
-        """
-        Record the seed and pipeline arguments and return a gray RGB image of the requested size.
-        """
-        self.calls.append({"seed": seed, **pipeline_kwargs})
-        return np.full((pipeline_kwargs["height"], pipeline_kwargs["width"], 3), 0.5, dtype=np.float32)
-
-
-def make_sketch() -> tuple[ImageRef, bytes]:
-    """
-    Build a 64 x 48 white sketch with one black square, and its PNG reference and bytes.
-    """
-    pixels = np.full((48, 64), 255, dtype=np.uint8)
-    pixels[10:20, 10:20] = 0
-    payload = cv2.imencode(".png", pixels)[1].tobytes()
-    sketch = ImageRef(path="sketch.png", width=64, height=48, mode="L", media_type="image/png",
-                      sha256=hashlib.sha256(payload).hexdigest())
-    return sketch, payload
-
-
-def test_t2i_adapter_maps_request() -> None:
+def test_t2i_adapter_maps_request(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     A request maps to adapter arguments with a white-on-black PIL sketch and the adapter scale, and fast mode adds the LoRA.
     """
-    runner = RecordingRunner()
+    runner = recording_runner()
     generator = T2IAdapterSketchGenerator(mode="quality", device="cpu", runner=runner)
-    sketch, payload = make_sketch()
+    sketch, payload = small_sketch
     guidance = Guidance(prompt="chair", negative_prompt="blurry", controls={"steps": 10, "conditioning_scale": 0.8})
     output = generator.generate(GenerationRequest(sketch=sketch, guidance=guidance, n_candidates=2, seed=7), payload)
 
@@ -85,7 +52,7 @@ def test_t2i_adapter_maps_request() -> None:
     assert recorded == expected_settings, f"Unexpected effective settings {recorded}"
 
     # Fast mode uses the LCM settings and a default adapter scale of 1.0.
-    runner = RecordingRunner()
+    runner = recording_runner()
     generator = T2IAdapterSketchGenerator(mode="fast", device="cpu", runner=runner)
     output = generator.generate(GenerationRequest(sketch=sketch, guidance=Guidance(prompt="chair"), seed=1), payload)
     call = runner.calls[0]
@@ -102,13 +69,13 @@ def test_t2i_adapter_maps_request() -> None:
     assert "on CPU in fast mode and float32, running 4 steps" in description, f"Unexpected description {description}"
 
 
-def test_t2i_adapter_missing_model(tmp_path: Path) -> None:
+def test_t2i_adapter_missing_model(tmp_path: Path, small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     A missing adapter folder fails with one line that names the folder and the download script.
     """
     (tmp_path / "stable-diffusion-v1-5").mkdir()
     generator = T2IAdapterSketchGenerator(tmp_path, mode="quality", device="cpu")
-    sketch, payload = make_sketch()
+    sketch, payload = small_sketch
 
     # Generating without the adapter folder fails with a backend error.
     with pytest.raises(GenerationBackendError) as raised:

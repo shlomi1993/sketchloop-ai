@@ -3,7 +3,6 @@ Tests of the diffusers backend with an injected pipeline, plus one opt-in real-m
 """
 
 import cv2
-import hashlib
 import numpy as np
 import pytest
 
@@ -20,44 +19,13 @@ from sketchloop.preprocessing import preprocess_sketch
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class RecordingRunner(PipelineRunner):
-    """
-    Test-only stand-in for the Diffusers pipeline that records each call and returns a flat gray image.
-    """
-
-    def __init__(self) -> None:
-        """
-        Start with no recorded calls.
-        """
-        self.calls: list[dict[str, Any]] = []
-
-    def __call__(self, seed: int, **pipeline_kwargs: Any) -> np.ndarray:
-        """
-        Record the seed and pipeline arguments and return a gray RGB image of the requested size.
-        """
-        self.calls.append({"seed": seed, **pipeline_kwargs})
-        return np.full((pipeline_kwargs["height"], pipeline_kwargs["width"], 3), 0.5, dtype=np.float32)
-
-
-def make_sketch() -> tuple[ImageRef, bytes]:
-    """
-    Build a 64 x 48 white sketch with one black square, and its PNG reference and bytes.
-    """
-    pixels = np.full((48, 64), 255, dtype=np.uint8)
-    pixels[10:20, 10:20] = 0
-    payload = cv2.imencode(".png", pixels)[1].tobytes()
-    sketch = ImageRef(path="sketch.png", width=64, height=48, mode="L", media_type="image/png",
-                      sha256=hashlib.sha256(payload).hexdigest())
-    return sketch, payload
-
-
-def test_diffusers_maps_request() -> None:
+def test_diffusers_maps_request(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     A request maps to pipeline arguments with an inverted 512 px scribble, seed + index seeds, and recorded settings.
     """
-    runner = RecordingRunner()
+    runner = recording_runner()
     generator = DiffusersSketchGenerator(mode="quality", device="cpu", runner=runner)
-    sketch, payload = make_sketch()
+    sketch, payload = small_sketch
     guidance = Guidance(prompt="chair", negative_prompt="blurry", controls={"steps": 10})
     output = generator.generate(GenerationRequest(sketch=sketch, guidance=guidance, n_candidates=2, seed=7), payload)
 
@@ -98,13 +66,13 @@ def test_diffusers_maps_request() -> None:
     assert cuda == expected_cuda, f"CUDA must add the accelerator without slicing, got {cuda}"
 
 
-def test_diffusers_precision() -> None:
+def test_diffusers_precision(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     float16 is the default on a GPU, and the precision is recorded as the effective dtype and named in the description.
     """
     expected = "float16"
-    generator = DiffusersSketchGenerator(mode="quality", device="mps", runner=RecordingRunner())
-    sketch, payload = make_sketch()
+    generator = DiffusersSketchGenerator(mode="quality", device="mps", runner=recording_runner())
+    sketch, payload = small_sketch
     output = generator.generate(GenerationRequest(sketch=sketch, guidance=Guidance(prompt="chair"), seed=1), payload)
 
     # The record and the description both name the precision the models ran in.
@@ -113,7 +81,7 @@ def test_diffusers_precision() -> None:
     assert f"and {expected}," in generator.describe(), f"The description must name {expected}"
 
 
-def test_diffusers_refuses_float16_on_cpu_and_names_missing_weights(tmp_path: Path) -> None:
+def test_diffusers_refuses_float16_on_cpu_and_names_missing_weights(tmp_path: Path, small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     float16 on the CPU is refused before any model loads, and a missing model folder fails with one helpful line.
     """
@@ -122,7 +90,7 @@ def test_diffusers_refuses_float16_on_cpu_and_names_missing_weights(tmp_path: Pa
 
     # Generating without the model folder fails with a backend error.
     generator = DiffusersSketchGenerator(tmp_path, mode="fast", device="cpu")
-    sketch, payload = make_sketch()
+    sketch, payload = small_sketch
     with pytest.raises(GenerationBackendError) as raised:
         generator.generate(GenerationRequest(sketch=sketch, guidance=Guidance(prompt="chair")), payload)
 
@@ -145,17 +113,18 @@ class FailingRunner(PipelineRunner):
 
 
 @pytest.mark.usefixtures("counting_clock")
-def test_diffusers_reports_model_load(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_diffusers_reports_model_load(monkeypatch: pytest.MonkeyPatch, recording_runner: type[PipelineRunner],
+                                     small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     An injected runner loads nothing, a lazy load is timed in the first call only, and a later failure keeps the load time.
     """
-    sketch, payload = make_sketch()
+    sketch, payload = small_sketch
     request = GenerationRequest(sketch=sketch, guidance=Guidance(prompt="chair"), seed=1)
-    injected = DiffusersSketchGenerator(mode="quality", device="cpu", runner=RecordingRunner()).generate(request, payload)
+    injected = DiffusersSketchGenerator(mode="quality", device="cpu", runner=recording_runner()).generate(request, payload)
 
     # Patch the load to return a stub, which the counting clock times as one 7 s step.
     lazy = DiffusersSketchGenerator(mode="quality", device="cpu")
-    monkeypatch.setattr(lazy, "_load_runner", RecordingRunner)
+    monkeypatch.setattr(lazy, "_load_runner", recording_runner)
     first, second = lazy.generate(request, payload), lazy.generate(request, payload)
 
     # Only the call that loaded reports the load, and an injected runner never does.

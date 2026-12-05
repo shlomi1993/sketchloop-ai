@@ -1,5 +1,5 @@
 """
-Shared pytest fixtures and test doubles for evaluators, generators, clocks, guided drawing frames, and legacy drawings.
+Shared pytest fixtures and test doubles for evaluators, generators, pipelines, clocks, guided drawing frames, and legacy drawings.
 """
 
 import cv2
@@ -14,15 +14,17 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
+from sketchloop.app import AppController
+from sketchloop.backends.diffusers import PipelineRunner
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.candidate_pool import JobKind, PooledCandidate
 from sketchloop.candidate_runner import CandidateRunner
 from sketchloop.candidates import CandidateRequest, GeneratedCandidate
 from sketchloop.capture import CapturedSketch, encode_frame
-from sketchloop.domain import Candidate, GenerationRequest, SketchSource
+from sketchloop.domain import Candidate, GenerationRequest, ImageRef, SketchSource
 from sketchloop.drawing import GuidedDrawing
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SESSION_FILE, DrawingEnd, DrawingStudy, FolderStore, PromptSuggestionRecord,
@@ -67,6 +69,25 @@ def stop_candidate_workers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for worker in workers:
         worker.join(timeout=10)
         assert not worker.is_alive(), f"Candidate worker {worker.name} did not stop after test cleanup"
+
+
+class RecordingRunner(PipelineRunner):
+    """
+    Test-only stand-in for the Diffusers pipeline that records each call and returns a flat gray image.
+    """
+
+    def __init__(self) -> None:
+        """
+        Start with no recorded calls.
+        """
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, seed: int, **pipeline_kwargs: Any) -> np.ndarray:
+        """
+        Record the seed and pipeline arguments and return a gray RGB image of the requested size.
+        """
+        self.calls.append({"seed": seed, **pipeline_kwargs})
+        return np.full((pipeline_kwargs["height"], pipeline_kwargs["width"], 3), 0.5, dtype=np.float32)
 
 
 class ConstantEvaluator(Evaluator):
@@ -203,6 +224,35 @@ class CountingClock:
         Move the clock forward without a read, standing in for time that passes between reads.
         """
         self.now += seconds
+
+
+@pytest.fixture
+def controller(tmp_path: Path) -> AppController:
+    """
+    Provide a controller with the deterministic fake backend and a runs folder under tmp_path.
+    """
+    return AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
+
+
+@pytest.fixture(name="recording_runner")
+def provide_recording_runner() -> type[RecordingRunner]:
+    """
+    Provide the recording pipeline stand-in class, so a test can make one runner per generator.
+    """
+    return RecordingRunner
+
+
+@pytest.fixture
+def small_sketch() -> tuple[ImageRef, bytes]:
+    """
+    Provide a 64 x 48 white PNG sketch with one black square, as its reference and bytes.
+    """
+    pixels = np.full((48, 64), 255, dtype=np.uint8)
+    pixels[10:20, 10:20] = 0
+    payload = cv2.imencode(".png", pixels)[1].tobytes()
+    sketch = ImageRef(path="sketch.png", width=64, height=48, mode="L", media_type="image/png",
+                      sha256=hashlib.sha256(payload).hexdigest())
+    return sketch, payload
 
 
 @pytest.fixture

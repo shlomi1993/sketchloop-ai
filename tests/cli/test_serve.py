@@ -1,15 +1,12 @@
 """
-Tests that the ui subcommand launches the page with telemetry off and the settings applied.
+Tests that the start command launches the page with telemetry off and the settings applied.
 """
 
-import os
 import pytest
 import sys
-import types
 
 from pathlib import Path
 
-import sketchloop
 from sketchloop.app import AppController
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
@@ -22,29 +19,6 @@ pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 
 EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
-
-
-@pytest.fixture
-def launches(monkeypatch: pytest.MonkeyPatch) -> list[tuple[AppController, dict[str, object]]]:
-    """
-    Replace sketchloop.ui with a stub whose launch_app records its arguments and the telemetry settings, without gradio.
-    """
-    monkeypatch.delenv("GRADIO_ANALYTICS_ENABLED", raising=False)
-    monkeypatch.delenv("HF_HUB_DISABLE_TELEMETRY", raising=False)
-    calls: list[tuple[AppController, dict[str, object]]] = []
-
-    def record_launch(controller: AppController, **options: object) -> None:
-        """
-        Record a launch instead of starting a server.
-        """
-        telemetry = {name: os.environ.get(name) for name in ("GRADIO_ANALYTICS_ENABLED", "HF_HUB_DISABLE_TELEMETRY")}
-        calls.append((controller, options | telemetry))
-
-    stub = types.ModuleType("sketchloop.ui")
-    stub.launch_app = record_launch
-    monkeypatch.setitem(sys.modules, "sketchloop.ui", stub)
-    monkeypatch.setattr(sketchloop, "ui", stub, raising=False)
-    return calls
 
 
 def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

@@ -9,25 +9,15 @@ import re
 import socket
 
 from datetime import datetime
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_INITIAL_PROMPT_MESSAGE, AppController, CandidateStatusView,
                            DrawingView, RevealOutcome)
-from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_pool import JobKind
 from sketchloop.candidate_runner import RunnerState
-from sketchloop.experiments import FolderStore, StoreError, StudyCondition, load_session
+from sketchloop.experiments import StoreError, StudyCondition, load_session
 from sketchloop.reveal import LASSO_MESSAGE
-
-
-@pytest.fixture
-def controller(tmp_path: Path) -> AppController:
-    """
-    Provide a controller with the deterministic fake backend and a runs folder under tmp_path.
-    """
-    return AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
 
 
 def test_last_tab_disconnect_stops_server_after_reload_grace(controller: AppController,

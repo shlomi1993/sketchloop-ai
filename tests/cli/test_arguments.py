@@ -2,17 +2,12 @@
 Tests of command-line parsing and how flags override the settings file.
 """
 
-import os
 import pytest
 import re
-import sys
-import types
 
 from pathlib import Path
 from typing import Final
 
-import sketchloop
-from sketchloop.app import AppController
 from sketchloop.cli import main
 from sketchloop.cli.arguments import parse_args
 
@@ -22,29 +17,6 @@ pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 
 EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
-
-
-@pytest.fixture
-def launches(monkeypatch: pytest.MonkeyPatch) -> list[tuple[AppController, dict[str, object]]]:
-    """
-    Replace sketchloop.ui with a stub whose launch_app records its arguments and the telemetry settings, without gradio.
-    """
-    monkeypatch.delenv("GRADIO_ANALYTICS_ENABLED", raising=False)
-    monkeypatch.delenv("HF_HUB_DISABLE_TELEMETRY", raising=False)
-    calls: list[tuple[AppController, dict[str, object]]] = []
-
-    def record_launch(controller: AppController, **options: object) -> None:
-        """
-        Record a launch instead of starting a server.
-        """
-        telemetry = {name: os.environ.get(name) for name in ("GRADIO_ANALYTICS_ENABLED", "HF_HUB_DISABLE_TELEMETRY")}
-        calls.append((controller, options | telemetry))
-
-    stub = types.ModuleType("sketchloop.ui")
-    stub.launch_app = record_launch
-    monkeypatch.setitem(sys.modules, "sketchloop.ui", stub)
-    monkeypatch.setattr(sketchloop, "ui", stub, raising=False)
-    return calls
 
 
 # Commands with one mistake each: the command, its extra flags, a settings file text or None, and the error it must print.
@@ -134,16 +106,3 @@ def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
     assert file_keys == ("file", False, "portrait", 90, "p1_car", "no_ai", "a car", file_area, True), f"Bad file keys {file_keys}"
     assert flag_keys == ("webcam", True, "landscape", 0, "p2_chair", "ai", "a chair", flag_area, False), f"Bad flags {flag_keys}"
     assert default_keys == ("webcam", True, "landscape", None, None, None, None, None, False), f"Bad defaults {default_keys}"
-
-
-def test_cli_ui_rejects_removed_suggester_flags() -> None:
-    """
-    The removed stroke and prompt suggester flags are rejected, and start keeps the default prompt suggester.
-    """
-    settings = parse_args(["start"]).settings
-    assert settings.prompt_suggester.name == "templates", f"Expected the default templates, got {settings.prompt_suggester.name}"
-
-    # Neither removed suggester has a page option.
-    for flag, value in (("--stroke-suggester", "controlnet"), ("--prompt-suggester", "florence")):
-        with pytest.raises(SystemExit):
-            parse_args(["start", flag, value])
