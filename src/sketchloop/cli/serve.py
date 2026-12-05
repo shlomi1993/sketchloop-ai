@@ -116,12 +116,22 @@ def launch_ui(args: argparse.Namespace, console: Console) -> None:
     controller.set_canvas_orientation(settings.ui.orientation.capitalize())
     controller.set_focus_area(settings.ui.focus_area)
 
+    # Stop on a terminate signal as on Ctrl+C, so the cleanup below runs and temporary runs are deleted. Only the main
+    # thread can set a handler, and the previous one comes back after serving.
+    previous_terminate = signal.getsignal(signal.SIGTERM)
+    try:
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
+    except ValueError:
+        previous_terminate = None
+
     # Open the configured drawing, which the page shows as started, then serve until the person stops the server, and
     # stop any runner and the candidate generator's worker even when the drawing cannot open.
     try:
         open_configured_drawing(controller, settings.ui, console)
         launch_app(controller, page_settings=settings.ui, show_hidden_images=settings.debug.show_hidden_images)
     finally:
+        if previous_terminate is not None:
+            signal.signal(signal.SIGTERM, previous_terminate)
         controller.close()
         if temporary_dir is not None:
             shutil.rmtree(temporary_dir, ignore_errors=True)
