@@ -71,6 +71,7 @@ FLAG_SETTINGS: Final[dict[str, dict[str, str]]] = {
         "initial_prompt": "ui.initial_prompt",
         "focus_area": "ui.focus_area",
         "show_hidden_images": "debug.show_hidden_images",
+        "show_sketching_light": "debug.show_sketching_light",
         "temporary_runs": "debug.temporary_runs",
     },
     Command.RERUN: {"runs_dir": "storage.runs_dir"},
@@ -293,6 +294,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ui_parser.add_argument("--initial-prompt", type=parse_prompt, default=unset, help="Initial prompt the page starts with. Defaults to empty")  # noqa: E501
     ui_parser.add_argument("--focus-area", type=parse_focus_area, default=unset, help="camera area to find the sheet in, as x,y,width,height fractions of the turned frame such as 0.1,0.05,0.8,0.9, or none. Defaults to the whole frame")  # noqa: E501
     ui_parser.add_argument("--show-hidden-images", action=argparse.BooleanOptionalAction, default=unset, help="show the open drawing's hidden candidate images below the experimenter controls. Defaults to off")  # noqa: E501
+    ui_parser.add_argument("--show-sketching-light", action=argparse.BooleanOptionalAction, default=unset, help="show a light under the help icon that turns green while sketching is detected. Defaults to off")  # noqa: E501
     ui_parser.add_argument("--temporary-runs", action=argparse.BooleanOptionalAction, default=unset, help="save runs in a temporary folder that is deleted when the server stops. Defaults to off")  # noqa: E501
 
     # Export the study's final drawings under random codes, or summarize its drawings.

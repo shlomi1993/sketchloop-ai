@@ -30,3 +30,4 @@ focus_area = [0.1665, 0.0512, 0.6898, 0.8434]  # fractions of the turned frame f
 [debug]
 temporary_runs = true  # runs go to a temporary folder that is deleted when the server stops
 show_hidden_images = true  # show the hidden images below the experimenter controls
+show_sketching_light = true  # show a light under the help icon that turns green while sketching is detected

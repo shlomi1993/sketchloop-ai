@@ -480,7 +480,7 @@ window.sketchloop = {
     },
 
     // Put a help icon on the sketch view that opens the participant's status in a popup, closed by a second press, Escape,
-    // or a press elsewhere.
+    // or a press elsewhere, and in debug the sketching light under it, named in a small popup on hover.
     syncHelp() {
         const view = document.getElementById("study-sketch-view");
         if (!view || view.querySelector(".help-button")) return;
@@ -490,6 +490,12 @@ window.sketchloop = {
         button.setAttribute("aria-label", "Help");
         button.setAttribute("aria-expanded", "false");
         Object.assign(popup, {id: "help-popup", className: "help-popup", hidden: true});
+        const lamp = document.createElement("span");
+        Object.assign(lamp, {className: "sketching-lamp", tabIndex: 0, hidden: true});
+        lamp.dataset.tip = "Sketching indicator";
+        lamp.dataset.state = "off";
+        lamp.setAttribute("role", "img");
+        lamp.setAttribute("aria-label", "Sketching indicator, off");
         popup.setAttribute("role", "status");
         const toggle = open => {
             popup.hidden = !open;
@@ -503,8 +509,9 @@ window.sketchloop = {
             if (!popup.hidden && !popup.contains(event.target) && event.target !== button) toggle(false);
         });
         document.addEventListener("keydown", event => event.key === "Escape" && toggle(false));
-        view.append(button, popup);
+        view.append(button, lamp, popup);
         this.shownStatus = null;
+        this.shownSketching = null;
     },
 
     // Fill the Suggest button with the next suggestion's progress and show the ready count, such as 7/10, on it. The fill
@@ -520,6 +527,19 @@ window.sketchloop = {
         button.style.setProperty("--fill", `${percent}%`);
         button.dataset.ready = ready;
         button.dataset.progressKey = `${ready} ${percent}`;
+    },
+
+    // Show the sketching lamp only when the page has its hidden state, which it has in debug, and light it green while
+    // that state says the camera sees the person drawing.
+    showSketching() {
+        const lamp = document.querySelector("#study-sketch-view .sketching-lamp");
+        const source = document.getElementById("sketching-light");
+        if (lamp) lamp.hidden = !source;
+        const state = source?.querySelector("[data-sketching]")?.dataset.sketching ?? "off";
+        if (!lamp || state === this.shownSketching) return;
+        this.shownSketching = state;
+        lamp.dataset.state = state;
+        lamp.setAttribute("aria-label", `Sketching indicator, ${state}`);
     },
 
     // Fill the help popup with the participant's status.
@@ -550,14 +570,15 @@ window.sketchloop = {
         popup.hidden = !problem;
     },
 
-    // Copy the hidden status into the help popup, the hidden problem into its popup, and the hidden progress onto the
-    // Suggest button, each only when it changed, so none flickers.
+    // Copy the hidden status into the help popup, the hidden problem into its popup, the hidden progress onto the Suggest
+    // button, and the hidden sketching state onto its lamp, each only when it changed, so none flickers.
     watchStatus() {
         new MutationObserver(() => {
             this.syncHelp();
             this.syncLabelIcons();
             this.showProgress();
             this.showHelp();
+            this.showSketching();
             this.showProblem();
         }).observe(document.body, {subtree: true, childList: true, characterData: true});
     },

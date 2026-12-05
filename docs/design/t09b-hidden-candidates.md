@@ -268,7 +268,7 @@ min_reveal_pixels = 150           # at least 1, study.toml uses 25
 require_attachment = true         # study.toml shows any lines inside the lasso
 ```
 
-`components` builds `PoolPolicy` and `RevealParams` from `[candidates]`, so the controller never reads TOML. `[ui]` sets the page's starting source, webcam autostart, orientation, rotation, experiment, condition, and Initial prompt. `[debug]` holds `temporary_runs` and `show_hidden_images`, which `debug.toml` turns on and `study.toml` leaves off.
+`components` builds `PoolPolicy` and `RevealParams` from `[candidates]`, so the controller never reads TOML. `[ui]` sets the page's starting source, webcam autostart, orientation, rotation, experiment, condition, and Initial prompt. `[debug]` holds `temporary_runs`, `show_hidden_images`, and `show_sketching_light`, which `debug.toml` turns on and `study.toml` leaves off.
 
 ## Page
 
@@ -279,7 +279,7 @@ The `frontend-developer` owns these details, and the `ux-reviewer` checks them.
 - **Buttons:** Another suggestion for the latest lasso, shown only in an open AI drawing, and Reset Suggestions and Pause or Resume Suggestions in one row of the experimenter column. A drawing without AI has nothing to reset, which the controller explains.
 - **Orientation:** changing it during a drawing asks for confirmation, then restarts the drawing.
 - **Status:** a timer reads `describe_candidates` for the participant's status line and the experimenter's alert, while the overlay arrives with each preview.
-- **Debug view:** with `show_hidden_images`, the open drawing's hidden images show below the experimenter controls.
+- **Debug view:** with `show_hidden_images`, the open drawing's hidden images show below the experimenter controls. With `show_sketching_light`, a round light under the sketch view's help icon turns green while the camera sees strokes change or a hand move, and goes out about a second after both stop.
 
 Touch input is out of scope, and the overlay uses pointer events so it can be added later without a contract change.
 

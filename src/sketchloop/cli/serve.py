@@ -128,7 +128,8 @@ def launch_ui(args: argparse.Namespace, console: Console) -> None:
     # stop any runner and the candidate generator's worker even when the drawing cannot open.
     try:
         open_configured_drawing(controller, settings.ui, console)
-        launch_app(controller, page_settings=settings.ui, show_hidden_images=settings.debug.show_hidden_images)
+        launch_app(controller, page_settings=settings.ui, show_hidden_images=settings.debug.show_hidden_images,
+                   show_sketching_light=settings.debug.show_sketching_light)
     finally:
         if previous_terminate is not None:
             signal.signal(signal.SIGTERM, previous_terminate)

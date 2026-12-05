@@ -160,6 +160,7 @@ class DebugSettings:
     """
     temporary_runs: bool = False  # Save runs in a temporary folder that is deleted when the server stops
     show_hidden_images: bool = False  # Show the open drawing's hidden candidate images below the experimenter controls
+    show_sketching_light: bool = False  # Show a light under the help icon that turns green while sketching is detected
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

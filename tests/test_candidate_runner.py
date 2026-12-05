@@ -120,12 +120,22 @@ def test_runner_keeps_the_pool_full_and_replaces_stale_candidates(sheet_frame: n
     source_seconds = pool[0].source_seconds
     assert abs(source_seconds - 4.5) < 0.5, f"The source must be the canvas settled at 4.5 s, got {source_seconds}"
 
-    # A long new line far from the rectangle leaves its candidates misaligned, so each stays until a new one replaces it.
+    # Draw a long new line far from the rectangle, watching the sketching light as it appears and settles.
     extended = sheet_frame.copy()
     cv2.line(extended, (90, 80), (90, 400), (30, 30, 30), 4)
     image, payload = encode_frame(extended)
-    observe_for_two_seconds(runner, clock, CapturedSketch(image=image, payload=payload, capture_seconds=0.01))
+    line_capture = CapturedSketch(image=image, payload=payload, capture_seconds=0.01)
+    before_line = runner.describe().sketching
+    observe_once(runner, line_capture)
+    drawing_line = runner.describe().sketching
+    observe_for_two_seconds(runner, clock, line_capture)
     line_batch = [runner.step(), runner.step(), runner.step()]
+
+    # The sketching light is off before the line, on once it appears, and off a second after strokes stop changing.
+    sketching = (before_line, drawing_line, runner.describe().sketching)
+    assert sketching == (False, True, False), f"Expected the light off, on, then off, got {sketching}"
+
+    # The line leaves the rectangle's candidates misaligned, so each stays until a new one replaces it.
     generated = (CandidateEventKind.GENERATED, JobKind.BATCH, None)
     misaligned = (CandidateEventKind.DROPPED, JobKind.BATCH, DropReason.MISALIGNED)
     expected = [generated, generated, generated, misaligned, generated, misaligned]
@@ -314,6 +324,27 @@ def test_runner_reports_a_fault_after_generation_and_takes_the_next_job(sheet_ca
     kinds = [event.kind for event in drawing.record.candidate_events]
     assert recovered and kinds == [CandidateEventKind.GENERATED], f"Expected the next job generated, got {kinds}"
     assert after.problem is None, f"A generated candidate must clear the fault, got {after.problem}"
+
+
+def test_sketching_light_follows_a_moving_hand_but_not_a_resting_one(sheet_frame: np.ndarray,
+                                                                      sheet_capture: CapturedSketch) -> None:
+    """
+    A hand that moves onto the paper lights the sketching light at once, and the light goes out while the hand rests.
+    """
+    _, runner, clock = start_runner(FakeCandidateGenerator())
+    observe_for_two_seconds(runner, clock, sheet_capture)
+    before_hand = runner.describe().sketching
+    hand = sheet_frame.copy()
+    cv2.ellipse(hand, (470, 330), (90, 60), 30, 0, 360, (120, 100, 90), -1)
+    image, payload = encode_frame(hand)
+    hand_capture = CapturedSketch(image=image, payload=payload, capture_seconds=0.01)
+    observe_once(runner, hand_capture)
+    hand_arrived = runner.describe().sketching
+    observe_for_two_seconds(runner, clock, hand_capture)
+
+    # The light is off before the hand, on as it arrives, and off once it has rested for a second.
+    sketching = (before_hand, hand_arrived, runner.describe().sketching)
+    assert sketching == (False, True, False), f"Expected the light off, on, then off, got {sketching}"
 
 
 def test_moved_stroke_pixels_ignore_flicker_and_count_new_lines() -> None:

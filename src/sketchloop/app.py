@@ -104,6 +104,7 @@ class CandidateStatusView:
     latest_outcome: RevealOutcome | None  # Outcome of the latest lasso, which changes when a waiting lasso resolves
     visible_reveals: int  # Pieces on the overlay
     problem: str | None  # One line for the experimenter's alert, None when nothing is wrong
+    sketching: bool = False  # Whether the camera sees the person drawing, False without a runner
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -861,7 +862,7 @@ class AppController:
         return CandidateStatusView(state=status.state, job_kind=status.job_kind, pool_count=status.pool_count,
                                    pool_size=status.pool_size, job_seconds=status.job_seconds,
                                    typical_job_seconds=status.typical_job_seconds, latest_lasso=lasso, latest_outcome=outcome,
-                                   visible_reveals=drawing.visible_reveal_count, problem=problem)
+                                   visible_reveals=drawing.visible_reveal_count, problem=problem, sketching=status.sketching)
 
     def _start_generator(self) -> None:
         """

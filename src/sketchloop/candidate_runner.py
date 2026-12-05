@@ -31,6 +31,8 @@ from sketchloop.reveal import (CandidateFit, RevealParams, decode_candidate, fin
 
 IDLE_WAIT_SECONDS: Final = 0.5  # The thread looks for work at least this often while idle
 RECENT_JOB_COUNT: Final = 5  # Latest candidates whose durations give the typical time of a job
+SKETCHING_HOLD_SECONDS: Final = 1.0  # The sketching light stays on this long after the last change, across quiet frames
+HAND_MOTION_SHARE: Final = 0.01  # Share of the canvas a hand's outline must move between frames to light the sketching light
 
 
 class RunnerState(StrEnum):
@@ -56,6 +58,7 @@ class RunnerStatus:
     typical_job_seconds: float | None  # Median seconds of the drawing's recent candidates, None before the first
     pool_size: int  # Most candidates the pool keeps
     problem: str | None  # Latest failure while unavailable, or a fault outside generation until the next candidate, else None
+    sketching: bool  # Whether the camera saw strokes change or a hand move within the last SKETCHING_HOLD_SECONDS
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -209,6 +212,7 @@ class CandidateRunner:
         self._pool: tuple[PooledCandidate, ...] = ()
         self._latest: Observation | None = None  # Newest observed frame
         self._latest_occluders: np.ndarray | None = None  # Hands and shadows covering the newest frame's paper
+        self._last_active_at: float | None = None  # Clock time strokes changed or a hand moved, None before either
         self._settled: Observation | None = None  # Frame at the latest settle, which jobs and pool upkeep use
         self._fitted_to: Observation | None = None  # Settled frame the pool's fits belong to
         self._fits: dict[str, CandidateFit | None] | None = None  # Fits to that frame by candidate ID, None without strokes
@@ -299,16 +303,22 @@ class CandidateRunner:
         observation = self._observe_canvas(canvas, at)
         occluders = find_occluders(decode_grayscale(canvas.payload))
         previous, previous_occluders = self._latest, self._latest_occluders
-        moved = 0
+        moved = hand_moved = 0
         if previous is not None and previous_occluders is not None:
             moved = count_moved_stroke_pixels(previous.strokes, observation.strokes, occluders | previous_occluders)
+            hand_moved = int(np.count_nonzero(occluders ^ previous_occluders))
         active = moved > ACTIVITY_STROKE_PIXELS
+
+        # The sketching light also follows a moving hand, since fresh strokes stay hidden under the hand that draws them.
+        sketching = active or hand_moved > HAND_MOTION_SHARE * occluders.size
         with self._lock:
             if self._closed:
                 return
 
             self._latest, self._latest_occluders = observation, occluders
             settled = self._scheduler.observe(at, active=active, has_strokes=bool(observation.strokes.any()))
+            if sketching:
+                self._last_active_at = at
             if settled:
                 self._settled = observation
             source = self._batch_source
@@ -419,7 +429,9 @@ class CandidateRunner:
             typical = float(np.median(self._job_durations)) if self._job_durations else None
             return RunnerStatus(state=state, pool_count=len(self._pool), waiting_lasso=self._scheduler.waiting_lasso,
                                 job_kind=job_kind, job_seconds=job_seconds, typical_job_seconds=typical,
-                                pool_size=self._policy.pool_size, problem=problem)
+                                pool_size=self._policy.pool_size, problem=problem,
+                                sketching=self._last_active_at is not None
+                                and self._clock() - self._last_active_at < SKETCHING_HOLD_SECONDS)
 
     def _list_finish_drops(self) -> tuple[CandidateEvent, ...]:
         """

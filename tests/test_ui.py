@@ -254,6 +254,12 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     warnings = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "stand-in-warnings")
     assert FAKE_CANDIDATES_WARNING in warnings.value, "The fake candidate generator must be warned about"
 
+    # The sketching light is built only in debug.
+    debug_blocks = ui.SketchPage(controller, show_sketching_light=True).build().blocks.values()
+    debug_ids = {getattr(block, "elem_id", None) for block in debug_blocks}
+    lights = ("sketching-light" in {getattr(block, "elem_id", None) for block in blocks}, "sketching-light" in debug_ids)
+    assert lights == (False, True), f"The sketching light must be built only in debug, got {lights}"
+
     # Finish follows the experiment status in the layout rather than sitting beside Start.
     experiment_status = next(block for block in blocks if getattr(block, "elem_id", None) == "experimenter-status")
     assert blocks.index(buttons[ui.FINISH_LABEL]) > blocks.index(experiment_status), "Finish must follow the experiment status"

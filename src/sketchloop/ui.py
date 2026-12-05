@@ -69,6 +69,7 @@ EXPERIMENTER_LABEL: Final = "Experimenter"
 CAMERA_STOPPED_NOTICE: Final = "**The webcam stopped sending frames, so nothing is being saved.** Press Record under the camera."
 START_LABEL: Final = "Start drawing"
 FINISH_LABEL: Final = "\u25a0\ufe0e Finish Drawing"  # A square, like a music player's stop
+SKETCHING_LIGHT_INTERVAL_SECONDS: Final = 0.5  # How often the page checks the sketching light
 
 # Hidden candidate texts for an open drawing with AI. Each lasso text names the screen and the mouse, so no one circles on paper.
 ANOTHER_LABEL: Final = "\u2726\ufe0e Suggest"  # A four-pointed sparkle for AI, showing another suggestion in the latest lasso
@@ -325,6 +326,13 @@ def describe_candidate_progress(view: DrawingView | None, candidates: CandidateS
     return f'<div data-ready="{candidates.pool_count}/{candidates.pool_size}" data-progress="{percent}"></div>'
 
 
+def describe_sketching_light(sketching: bool) -> str:
+    """
+    Give the sketching light's state, on while the camera sees the person drawing, which ui.js shows on the sketch view.
+    """
+    return f'<div data-sketching="{"on" if sketching else "off"}"></div>'
+
+
 def parse_pointer_payload(payload: str | None) -> PointerGesture | None:
     """
     Read the lasso or click the page script wrote, skipping lasso points without numbers.
@@ -519,6 +527,7 @@ class ExperimenterPanel:
     webcam: gr.Image  # Live webcam preview that streams frames
     upload: gr.Image  # Uploaded sketch file, for dry runs
     focus_area: gr.Textbox  # Hidden shared focus area as JSON, which ui.js draws over the webcam preview
+    sketching_light: gr.HTML | None  # Hidden sketching state, which ui.js shows under the help icon, None outside debug
 
 
 class SketchPage:
@@ -527,7 +536,7 @@ class SketchPage:
     """
 
     def __init__(self, controller: AppController, *, page_settings: UiSettings = UiSettings(),
-                 show_hidden_images: bool = False) -> None:
+                 show_hidden_images: bool = False, show_sketching_light: bool = False) -> None:
         """
         Store the controller and the page defaults.
 
@@ -537,6 +546,8 @@ class SketchPage:
                 to the built-in page settings.
             show_hidden_images (bool, optional): Show the open drawing's hidden candidate images below the experimenter
                 controls. Defaults to False.
+            show_sketching_light (bool, optional): Show a light under the help icon that turns green while sketching is
+                detected. Defaults to False.
 
         Returns:
             None: No return value.
@@ -544,6 +555,7 @@ class SketchPage:
         self.controller = controller
         self.page_settings = page_settings
         self.show_hidden_images = show_hidden_images
+        self.show_sketching_light = show_sketching_light
         self.capture_interval_seconds = page_settings.capture_interval_seconds
 
         # The newest webcam frame in BGR order and when it arrived, shared by all tabs and read together under the lock.
@@ -1058,6 +1070,12 @@ class SketchPage:
         return (*self.refresh_help(shown_help), *self.refresh_progress(shown_progress), self.show_canvas_orientation(),
                 self.show_focus_area())
 
+    def refresh_sketching_light(self) -> str:
+        """
+        Give the sketching light's current state.
+        """
+        return describe_sketching_light(self.controller.describe_candidates().sketching)
+
     def show_after_reveal(self, choice: str, upload_path: str | None, rotation_degrees: int,
                           calm_line: str | None = None) -> tuple[object, ...]:
         """
@@ -1439,6 +1457,8 @@ class SketchPage:
                 gesture = gr.Textbox(label="Gesture", visible="hidden", elem_id="lasso-gesture")
                 send_gesture = gr.Button("Send gesture", visible="hidden", elem_id="lasso-send")
                 experimenter_status = gr.Markdown(NO_EXPERIMENT_STATUS, elem_id="experimenter-status")
+                sketching_light = (gr.HTML(describe_sketching_light(False), visible="hidden", elem_id="sketching-light")
+                                   if self.show_sketching_light else None)
                 # Reset and pause share one row, half each.
                 with gr.Row(equal_height=True):
                     reset = gr.Button("\u21ba\ufe0e Reset Suggestions", variant="secondary", elem_id="reset-suggestions", scale=1)
@@ -1465,7 +1485,7 @@ class SketchPage:
                                          finish=finish,
                                          status=experimenter_status, capture_notice=capture_notice, source=source,
                                          orientation=orientation, rotation=rotation, webcam=webcam, upload=upload,
-                                         focus_area=focus_area)
+                                         focus_area=focus_area, sketching_light=sketching_light)
 
         # A focus area dragged on the camera view, or cleared, arrives from ui.js, which asks first during a drawing.
         send_focus.click(self.change_focus_area, focus_change, [focus_area, focus_change], concurrency_id="session",
@@ -1546,6 +1566,11 @@ class SketchPage:
         status_timer.tick(self.refresh_status, [participant.shown_help, participant.shown_progress],
                           [participant.status, participant.another, participant.shown_help, *progress_outputs,
                            experimenter.orientation, experimenter.focus_area], show_progress="hidden")
+
+        # In debug, follow the sketching light twice a second, so it goes out soon after drawing stops.
+        if experimenter.sketching_light is not None:
+            gr.Timer(SKETCHING_LIGHT_INTERVAL_SECONDS).tick(self.refresh_sketching_light, None, experimenter.sketching_light,
+                                                             show_progress="hidden")
 
         # Follow the paper at the capture interval, and save, check the camera, and follow other tabs at the save interval.
         frame_timer = gr.Timer(self.capture_interval_seconds)
@@ -1628,7 +1653,8 @@ def serve_app(app: gr.Blocks, controller: AppController, page: "SketchPage") -> 
         app.close()
 
 
-def launch_app(controller: AppController, *, page_settings: UiSettings = UiSettings(), show_hidden_images: bool = False) -> None:
+def launch_app(controller: AppController, *, page_settings: UiSettings = UiSettings(), show_hidden_images: bool = False,
+               show_sketching_light: bool = False) -> None:
     """
     Build the page for the controller and serve it on this machine.
 
@@ -1638,9 +1664,12 @@ def launch_app(controller: AppController, *, page_settings: UiSettings = UiSetti
             the built-in page settings.
         show_hidden_images (bool, optional): Show the open drawing's hidden candidate images below the experimenter
             controls. Defaults to False.
+        show_sketching_light (bool, optional): Show a light under the help icon that turns green while sketching is
+            detected. Defaults to False.
 
     Returns:
         None: No return value.
     """
-    page = SketchPage(controller, page_settings=page_settings, show_hidden_images=show_hidden_images)
+    page = SketchPage(controller, page_settings=page_settings, show_hidden_images=show_hidden_images,
+                      show_sketching_light=show_sketching_light)
     serve_app(page.build(), controller, page)
