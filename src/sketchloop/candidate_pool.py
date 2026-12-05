@@ -24,7 +24,7 @@ class JobKind(StrEnum):
     Why a candidate generation job runs.
     """
     BATCH = "batch"  # One of the batch queued by Start, a prompt change, or a settled change
-    TOP_UP = "top_up"  # One more while the person is idle and the pool is not full or holds a stale candidate
+    TOP_UP = "top_up"  # One more while the pool is not full or holds a stale candidate
     LASSO = "lasso"  # Generated now for a lasso with no usable candidate
 
 
@@ -241,7 +241,7 @@ class CandidateScheduler:
 
     def take_job(self, at: float, *, pool_count: int, stale_count: int = 0) -> Job | None:
         """
-        Start the next job when one may run: a waiting lasso first, then batch jobs, then a top-up while settled.
+        Start the next job when one may run: a waiting lasso first, then batch jobs, then a top-up.
 
         Args:
             at (float): Clock time in seconds.
@@ -255,8 +255,8 @@ class CandidateScheduler:
         if self._running is not None or self.is_unavailable or (self._retry_at is not None and at < self._retry_at):
             return None
 
-        # A waiting lasso goes first, then batch jobs even while drawing, then top-up only while settled with strokes, until
-        # the pool is full of current, aligned candidates.
+        # A waiting lasso goes first, then batch jobs, then top-up once strokes exist, even while a hand or a shadow is on the
+        # paper, until the pool is full of current, aligned candidates.
         self._adopt_prompt(at)
         needs_candidate = pool_count < self._policy.pool_size or stale_count > 0
         if self._waiting_lasso is not None:
@@ -264,7 +264,7 @@ class CandidateScheduler:
         elif self._batch_left > 0:
             self._batch_left -= 1
             self._running = Job(kind=JobKind.BATCH, prompt_version=self._prompt_version, lasso=None)
-        elif self._settled and self._has_strokes and needs_candidate:
+        elif self._has_strokes and needs_candidate:
             self._running = Job(kind=JobKind.TOP_UP, prompt_version=self._prompt_version, lasso=None)
         return self._running
 

@@ -106,10 +106,9 @@ def test_settled_change_queues_a_batch_at_the_threshold(new_stroke_pixels: int |
     assert queued == (expected is not None), f"record_change must report the queued batch, got {queued}"
 
 
-def test_top_up_runs_one_at_a_time_until_full_and_pauses_while_drawing() -> None:
+def test_top_up_runs_one_at_a_time_until_full_even_while_drawing() -> None:
     """
-    Top-up runs only while settled, one job at a time, until the pool is full of current, aligned candidates, and drawing pauses
-    it after the running job.
+    Top-up runs one job at a time until the pool is full of current, aligned candidates, and drawing does not pause it.
     """
     scheduler = drained_scheduler()
     settled_at = settle(scheduler, 1.0)
@@ -119,15 +118,11 @@ def test_top_up_runs_one_at_a_time_until_full_and_pauses_while_drawing() -> None
     assert running.kind == JobKind.TOP_UP, f"Expected a top-up job, got {running}"
     assert scheduler.take_job(settled_at, pool_count=2) is None, "A second job must wait for the running one"
 
-    # Drawing again lets the running job finish but starts no further top-up.
+    # Drawing, or a hand or shadow on the paper, does not pause top-up, which stops only when the pool is full.
     scheduler.observe(settled_at + 0.5, active=True, has_strokes=True)
     scheduler.finish_job(running, settled_at + 0.6, succeeded=True)
-    assert scheduler.take_job(settled_at + 0.6, pool_count=3) is None, "Top-up must pause while the person draws"
-
-    # Settled again, top-up resumes until the pool is full.
-    settled_at = settle(scheduler, settled_at + 1.0)
+    assert run_job(scheduler, settled_at + 0.6, pool_count=3).kind == JobKind.TOP_UP, "Top-up must go on while drawing"
     assert scheduler.take_job(settled_at, pool_count=POLICY.pool_size) is None, "A full pool must get no top-up"
-    assert run_job(scheduler, settled_at, pool_count=POLICY.pool_size - 1).kind == JobKind.TOP_UP, "Top-up must resume"
 
     # A full pool still tops up while it holds a misaligned or old-Prompt candidate.
     stale = run_job(scheduler, settled_at, pool_count=POLICY.pool_size, stale_count=1)

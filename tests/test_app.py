@@ -250,8 +250,10 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
     """
     A lasso before any usable candidate is prepared and revealed later, stale tabs and bad loops are refused, and close stops.
     """
+    # A pool of two holds only the Start batch, so a third suggestion finds none.
     generator = gated_candidate_generator
-    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=generator)
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=generator,
+                               pool_policy=PoolPolicy(pool_size=2))
     before_start = controller.generator_readiness
     controller.start_candidate_generator()
     ready = wait_until(lambda: controller.generator_readiness == GeneratorReadiness.READY)
@@ -279,7 +281,7 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
     assert (preparing.state, preparing.job_kind, preparing.latest_lasso) == expected_status, f"Unexpected status {preparing}"
     assert revealed == RevealOutcome.REVEALED and status.visible_reveals == 1, f"Expected a revealed piece, got {status}"
 
-    # Once the batch's second candidate is pooled, a left click on the piece shows it in that lasso, a third finds none, and
+    # Once the batch's second candidate fills the pool, a left click on the piece shows it in that lasso, a third finds none, and
     # clicks away from the pieces show and dismiss nothing.
     batch_done = wait_until(lambda: controller.describe_candidates().pool_count == 2)
     first_mask = controller.session.folder / "drawing-1" / controller.session.drawings[0].record.reveals[0].mask.path
