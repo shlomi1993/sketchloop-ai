@@ -15,6 +15,7 @@ from sketchloop.candidates import (MODEL_INPUT_FILE, OUTPUT_FILE, CandidateGener
 from sketchloop.domain import (BackendIdentity, ColorMode, EffectiveSettings, GenerationRequest, Guidance, ImageRef,
                                Unavailable)
 from sketchloop.generation import Generator
+from sketchloop.pausing import count_held_seconds
 from sketchloop.preprocessing import TARGET_LONG_SIDE_PIXELS
 
 
@@ -98,14 +99,15 @@ class SketchToImageCandidateGenerator(CandidateGenerator):
         input_ref, input_payload = encode_png(model_input, MODEL_INPUT_FILE)
         prompt = build_image_prompt(request.prompt, request.guidance)
         generation_request = GenerationRequest(sketch=input_ref, guidance=Guidance(prompt=prompt), seed=request.seed)
-        started = time.perf_counter()
+        # Time the generation without any pause it waited through, so a paused image records only its work.
+        started, held_before = time.perf_counter(), count_held_seconds()
         try:
             with self._lock:
                 output = self._generator.generate(generation_request, input_payload)
         except Exception as error:
             raise CandidateGenerationError(f"The image backend failed: {error}") from error
 
-        seconds = time.perf_counter() - started
+        seconds = time.perf_counter() - started - (count_held_seconds() - held_before)
 
         # Keep the one image, which must cover the canvas exactly so it lies over the sketch.
         candidate = output.result.candidates[0]

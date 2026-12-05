@@ -19,6 +19,7 @@ from sketchloop.domain import SketchSource
 from sketchloop.drawing import GuidedDrawing
 from sketchloop.experiments import CandidateEventKind, LassoStatus, MemoryStore, RevealRequest
 from sketchloop.follow import AlignedStrokeFollowDetector
+from sketchloop.pausing import pass_step
 from sketchloop.preprocessing import make_paper_canvas
 from sketchloop.reveal import RevealParams
 
@@ -423,6 +424,81 @@ def test_a_candidate_made_while_the_sketch_changed_is_dropped(sheet_frame: np.nd
     expected = [(CandidateEventKind.SKETCH_CHANGED, None), (CandidateEventKind.GENERATED, None),
                 (CandidateEventKind.DROPPED, DropReason.SKETCH_CHANGED)]
     assert kinds == expected and runner.snapshot() == (), f"Expected the old sketch's candidate dropped, got {kinds}"
+
+
+class SteppingGenerator(FakeCandidateGenerator):
+    """
+    Test-only generator that makes each image in three steps with the step gate between them, waiting after the first.
+    """
+
+    def __init__(self) -> None:
+        """
+        Start with no steps made and the first step not yet allowed to go on.
+        """
+        super().__init__()
+        self.steps = 0
+        self.first_step = threading.Event()
+        self.go_on = threading.Event()
+
+    def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
+        """
+        Make three steps, signalling the first and waiting for the test before the gate, then generate as the fake does.
+        """
+        for step in range(3):
+            self.steps += 1
+            if step == 0:
+                self.first_step.set()
+                self.go_on.wait(10)
+            pass_step()
+        return super().generate(request, strokes_payload)
+
+
+def start_held_step(generator: SteppingGenerator, runner: CandidateRunner) -> threading.Thread:
+    """
+    Run the runner's next job on a thread, pause it after the image's first step, and let it reach the gate.
+    """
+    generator.first_step.clear()
+    generator.go_on.clear()
+    stepping = threading.Thread(target=runner.step)
+    stepping.start()
+    assert generator.first_step.wait(10), "The image's first step must run"
+    runner.set_paused(True)
+    generator.go_on.set()
+    return stepping
+
+
+def test_pause_holds_an_image_between_its_steps_and_resume_goes_on_from_there(sheet_capture: CapturedSketch) -> None:
+    """
+    Pause holds the image being made after its current step, its progress stands still, Resume finishes it from there,
+    and a reset while held stops it without a failure.
+    """
+    generator = SteppingGenerator()
+    drawing, runner, clock = start_runner(generator)
+    observe_once(runner, sheet_capture)
+    stepping = start_held_step(generator, runner)
+    threading.Event().wait(0.2)
+    held = (generator.steps, runner.describe().job_seconds)
+    clock.now += 5.0
+    still_held = (generator.steps, runner.describe().job_seconds)
+    runner.set_paused(False)
+    stepping.join(10)
+
+    # The image stopped after its first step for as long as the pause lasted, and the pause added nothing to its time.
+    assert held == still_held == (1, 0.0), f"Expected the image held after one step, got {held} then {still_held}"
+
+    # Resume made the remaining two steps, not a new image, and the candidate joined the pool with its work time only.
+    status = runner.describe()
+    finished = (generator.steps, status.pool_count, status.typical_job_seconds)
+    assert finished == (3, 1, 0.0), f"Expected one image of three steps without the pause's time, got {finished}"
+
+    # Closing the runner while an image is held stops it at the gate, with no failure recorded and nothing pooled.
+    stepping = start_held_step(generator, runner)
+    threading.Event().wait(0.2)
+    runner.close()
+    stepping.join(10)
+    events = list_events(drawing)
+    assert not stepping.is_alive() and generator.steps == 4, f"Expected the held image stopped, got {generator.steps} steps"
+    assert events == [(CandidateEventKind.GENERATED, JobKind.BATCH, None)], f"Expected no failure, got {events}"
 
 
 def test_moved_stroke_pixels_ignore_flicker_and_count_new_lines() -> None:

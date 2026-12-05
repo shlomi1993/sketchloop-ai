@@ -4,6 +4,7 @@ Real generation backend running Stable Diffusion 1.5 with the scribble ControlNe
 
 import cv2
 import hashlib
+import inspect
 import numpy as np
 import random
 import time
@@ -20,6 +21,7 @@ from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import (BackendIdentity, Candidate, ColorMode, ControlValue, EffectiveSettings, ExecutionKind,
                                GenerationRequest, GenerationResult, ImageRef, SketchLoopError, first_line)
 from sketchloop.generation import ControlKind, ControlSpec, GenerationOutput, Generator, GeneratorCapabilities, validate_request
+from sketchloop.pausing import find_step_gate, pass_step
 from sketchloop.preprocessing import STROKE_CONTRAST
 
 
@@ -130,6 +132,21 @@ class PipelineRunner(ABC):
         ...
 
 
+def accepts_step_callback(pipeline: Any) -> bool:
+    """
+    Tell whether a Diffusers pipeline takes a callback after each denoising step.
+    """
+    return "callback_on_step_end" in inspect.signature(pipeline.__call__).parameters
+
+
+def wait_between_steps(pipeline: Any, step: int, timestep: Any, callback_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """
+    Wait at the thread's step gate after a denoising step, then hand the step's tensors back unchanged.
+    """
+    pass_step()
+    return callback_kwargs
+
+
 class DiffusersRunner(PipelineRunner):
     """
     Runs a loaded Diffusers pipeline with a fresh CPU random generator per seed.
@@ -153,7 +170,10 @@ class DiffusersRunner(PipelineRunner):
         Returns:
             np.ndarray: RGB image of shape (height, width, 3) with values in [0, 1].
         """
+        # Wait at the thread's step gate between denoising steps, so a paused image holds mid-way and resumes from there.
         generator = self._torch.Generator(TorchDevice.CPU).manual_seed(seed)
+        if find_step_gate() is not None and accepts_step_callback(self._pipeline):
+            pipeline_kwargs = {**pipeline_kwargs, "callback_on_step_end": wait_between_steps}
         return self._pipeline(**pipeline_kwargs, generator=generator, output_type="np").images[0]
 
 

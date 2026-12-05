@@ -21,6 +21,7 @@ from sketchloop.candidates import (MODEL_INPUT_FILE, OUTPUT_FILE, CandidateGener
                                    CandidateRequest, GeneratedCandidate, decode_strokes, encode_png)
 from sketchloop.domain import (BackendIdentity, ColorMode, ControlValue, EffectiveSettings, ExecutionKind, ImageRef,
                                Unavailable, first_line)
+from sketchloop.pausing import count_held_seconds
 
 
 ADAPTER_NAME: Final = "sketchloop.controlnet-candidates"  # Saved with every candidate, so never rename it
@@ -285,12 +286,12 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
         prompt = build_line_drawing_prompt(request.prompt, request.guidance)
         pipeline_kwargs = self._build_pipeline_kwargs(strokes, prompt)
 
-        # One generation at a time, loading the pipeline first when start did not.
+        # One generation at a time, loading the pipeline first when start did not, timed without any pause it waited through.
         with self._call_lock:
             self._ensure_loaded()
-            started = time.perf_counter()
+            started, held_before = time.perf_counter(), count_held_seconds()
             line_drawing = self._run_pipeline(request.seed, pipeline_kwargs)
-            generation_seconds = time.perf_counter() - started
+            generation_seconds = time.perf_counter() - started - (count_held_seconds() - held_before)
 
         # A drawing of another size would not lie over the canvas.
         if line_drawing.shape[:2] != strokes.shape:

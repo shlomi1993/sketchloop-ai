@@ -24,6 +24,7 @@ from sketchloop.domain import ImageRef, SketchLoopError, SketchSource, first_lin
 from sketchloop.drawing import GuidedDrawing
 from sketchloop.experiments import CandidateEvent, CandidateEventKind, LassoStatus, RevealRequest, redact_paths
 from sketchloop.follow import FollowDetector, find_occluders, make_ellipse
+from sketchloop.pausing import GenerationCancelled, gate_steps
 from sketchloop.preprocessing import CANVAS_STROKES_FILE, PaperCanvas, decode_grayscale, encode_grayscale_png
 from sketchloop.reveal import (CandidateFit, RevealParams, decode_candidate, find_sketch_strokes, fit_to_sketch,
                                keep_thin_strokes)
@@ -292,6 +293,8 @@ class CandidateRunner:
         self._lasso: tuple[int, int, Observation] | None = None  # Waiting lasso, its baseline capture, and its canvas
         self._running: Job | None = None
         self._job_started: float | None = None  # Clock time the running job started
+        self._job_held_seconds = 0.0  # Seconds the running job has been held by a pause, finished holds only
+        self._held_since: float | None = None  # Clock time the running job's current hold began, None when not held
         self._job_durations: deque[float] = deque(maxlen=RECENT_JOB_COUNT)  # Seconds of the latest generated candidates
         self._generator_started = False
         self._problem: str | None = None
@@ -488,9 +491,10 @@ class CandidateRunner:
 
     def set_paused(self, paused: bool) -> None:
         """
-        Pause or resume taking new jobs, keeping the pool for lassos.
+        Pause or resume generating, keeping the pool for lassos and holding an image being made at its next step.
         """
-        # A paused runner takes no new jobs, keeps its pool for lassos, and finishes a candidate already being generated.
+        # A paused runner takes no new jobs, keeps its pool for lassos, and holds a candidate being generated at its next
+        # step, which goes on from there on resume.
         with self._lock:
             self._paused = paused
             self._wake.notify_all()
@@ -538,7 +542,7 @@ class CandidateRunner:
                 state = RunnerState.GENERATING if self._running is not None else RunnerState.IDLE
             problem = self._problem if state == RunnerState.UNAVAILABLE else self._fault
             job_kind = self._running.kind if self._running is not None else None
-            job_seconds = self._clock() - self._job_started if self._running is not None else None
+            job_seconds = self._measure_job_seconds(self._clock()) if self._running is not None else None
             typical = float(np.median(self._job_durations)) if self._job_durations else None
             return RunnerStatus(state=state, pool_count=len(self._pool), waiting_lasso=self._scheduler.waiting_lasso,
                                 job_kind=job_kind, job_seconds=job_seconds, typical_job_seconds=typical,
@@ -700,6 +704,32 @@ class CandidateRunner:
             with self._lock:
                 self._problem = describe_error(error)
 
+    def _measure_job_seconds(self, at: float) -> float:
+        """
+        Return the seconds the running job has worked, without the time a pause held it.
+        """
+        holding = at - self._held_since if self._held_since is not None else 0.0
+        return at - self._job_started - self._job_held_seconds - holding
+
+    def _hold_while_paused(self) -> None:
+        """
+        Hold the image being made between its steps while generation is paused, and stop it once the runner closed.
+
+        Returns:
+            None: No return value.
+        """
+        # Wait for Resume without losing the steps already made, and give up the image once nobody can use it.
+        with self._wake:
+            if self._paused and not self._closed:
+                self._held_since = self._clock()
+                while self._paused and not self._closed:
+                    self._wake.wait()
+
+                self._job_held_seconds += self._clock() - self._held_since
+                self._held_since = None
+            if self._closed:
+                raise GenerationCancelled("The suggestions were reset or the drawing ended, so this image is not needed.")
+
     def step(self) -> bool:
         """
         Run the next job, or refit the pool to the latest settled frame, and say whether any work was done.
@@ -721,7 +751,7 @@ class CandidateRunner:
                 pool, settled = self._pool, self._settled
                 change = self._settle_lasso(None, False)
             else:
-                self._running, self._job_started = job, at
+                self._running, self._job_started, self._job_held_seconds = job, at, 0.0
 
         # Run the job, or refit the pool, with no lock held.
         if job is not None:
@@ -814,7 +844,8 @@ class CandidateRunner:
             request = CandidateRequest(strokes=strokes_image, prompt=self._initial_prompt, guidance=guidance, seed=seed)
             self._generator.start()
             self._generator_started = True
-            result = self._generator.generate(request, strokes_payload)
+            with gate_steps(self._hold_while_paused):
+                result = self._generator.generate(request, strokes_payload)
             check_candidate_fits_request(result, request)
             candidate_gray = decode_candidate(result)
         except Exception as error:
@@ -874,7 +905,7 @@ class CandidateRunner:
 
             at = self._clock()
             seconds = self._seconds(at)
-            self._job_durations.append(at - self._job_started)
+            self._job_durations.append(self._measure_job_seconds(at))
             pooled = PooledCandidate(id=uuid.uuid4().hex, job=job.kind, prompt_version=job.prompt_version, prompt=guidance,
                                      seed=result.seed, source_seconds=source.seconds, after_capture=source.after_capture,
                                      generated_seconds=seconds, result=result, candidate_gray=candidate_gray, fit=None)
