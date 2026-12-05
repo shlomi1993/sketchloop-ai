@@ -150,3 +150,36 @@
 #another-suggestion:disabled { opacity: 1; filter: none; background: var(--background-fill-secondary);
                                border-color: var(--border-color-primary); color: var(--body-text-color-subdued);
                                box-shadow: none; }
+
+/* Motion: quick, quiet feedback so every press and change reads as one smooth step. Off under reduced motion, below. */
+
+/* Buttons rise slightly under the pointer and press in when clicked, so a press shows before the server answers. */
+button, .theme-options button { transition: transform 0.12s ease, box-shadow 0.18s ease, background-color 0.18s ease,
+                                            color 0.18s ease, border-color 0.18s ease, opacity 0.18s ease; }
+button:not(:disabled):hover { transform: translateY(-1px); }
+button:not(:disabled):active { transform: translateY(0) scale(0.97); transition-duration: 0.05s; }
+#another-suggestion:not(:disabled):hover { box-shadow: 0 6px 18px -8px rgba(79, 70, 229, 0.65); }
+#finish-drawing:not(:disabled):hover { box-shadow: 0 6px 18px -8px rgba(220, 38, 38, 0.6); }
+
+/* The theme switch cross-fades the page instead of flashing between palettes. */
+body, .gradio-container, .card, .block, input, textarea { transition: background-color 0.25s ease, border-color 0.25s ease,
+                                                                     color 0.25s ease; }
+
+/* The sketch view softens while its framing changes, as after a new orientation, rotation, or focus area. ui.js sets it. */
+#study-sketch-view img { transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.22s ease; }
+#study-sketch-view.reorienting img { opacity: 0.35; transform: scale(0.96); filter: blur(3px); }
+
+/* The participant's status fades in when its words change. ui.js restarts the animation. */
+#participant-status.status-changed { animation: status-in 0.35s ease-out; }
+@keyframes status-in { from { opacity: 0.2; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+/* The ready bar glides between the server's once-a-second values instead of jumping. */
+#candidate-progress progress::-webkit-progress-value { transition: width 1s linear; }
+
+/* The webcam frame's turn and the alert's colors ease too. */
+#capture-notice, #experimenter { transition: color 0.25s ease, background-color 0.25s ease, border-color 0.25s ease; }
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+    button:not(:disabled):hover, button:not(:disabled):active { transform: none; }
+}

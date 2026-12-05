@@ -95,11 +95,46 @@ window.sketchloop = {
         }
 
         // Keep a sent outline while ui.py marks the status as waiting, and clear it once the answer shows.
+        this.settleSentLasso(layer);
+    },
+
+    // Clear the sent outline once the answer arrived, fading the circled area out so the new piece seems to appear from it.
+    settleSentLasso(layer) {
         const waiting = document.querySelector("#participant-status.lasso-pending");
-        if (this.sent && !waiting && (this.gestureBox()?.value === "" || Date.now() - this.sent.at > 5000)) {
-            this.sent = null;
-            this.drawLasso(layer);
-        }
+        const answered = this.gestureBox()?.value === "";
+        if (!this.sent || waiting || !(answered || Date.now() - this.sent.at > 5000)) return;
+        if (answered) this.addEffect({kind: "fade", path: this.sent.screen});
+        this.sent = null;
+        this.drawLasso(layer);
+    },
+
+    // Start a short effect over the sketch, such as a click's ripple or an answered lasso's fade, and keep frames coming.
+    addEffect(effect) {
+        if (this.reducedMotion()) return;
+        (this.effects ??= []).push({...effect, at: performance.now()});
+        this.animate();
+    },
+
+    reducedMotion() {
+        return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    },
+
+    // Redraw the lasso layer every frame while a lasso waits or an effect plays, then stop, so an idle page draws nothing.
+    animate() {
+        if (this.animating) return;
+        this.animating = true;
+        const step = () => {
+            const layer = document.querySelector("#study-sketch-view canvas.lasso-layer");
+            const now = performance.now();
+            this.effects = (this.effects ?? []).filter(effect => now - effect.at < 450);
+            if (layer) {
+                this.settleSentLasso(layer);
+                this.drawLasso(layer);
+            }
+            if (layer && (this.sent || this.effects.length)) requestAnimationFrame(step);
+            else this.animating = false;
+        };
+        requestAnimationFrame(step);
     },
 
     // Map a pointer over the layer to sketch pixels, since the image keeps its shape inside its box. The sketch's size is
@@ -116,19 +151,62 @@ window.sketchloop = {
         return [Math.min(Math.max(x, 0), width - 1), Math.min(Math.max(y, 0), height - 1)];
     },
 
-    // Draw the sent outline and the one being dragged, dashed in indigo so neither looks like pencil.
+    // Trace a path of screen points on the layer, closing it when asked.
+    tracePath(context, path, closed) {
+        context.beginPath();
+        context.moveTo(...path[0]);
+        path.slice(1).forEach(point => context.lineTo(...point));
+        if (closed) context.closePath();
+    },
+
+    // Draw the sent outline and the one being dragged, dashed in indigo so neither looks like pencil. A sent outline's dashes
+    // march and its inside glows softly while the suggestion is prepared, and effects play over both.
     drawLasso(layer) {
         const context = layer.getContext("2d");
+        const now = performance.now();
+        const still = this.reducedMotion();
         context.clearRect(0, 0, layer.width, layer.height);
-        Object.assign(context, {strokeStyle: "#4f46e5", lineWidth: 3, lineCap: "round", lineJoin: "round"});
-        context.setLineDash([10, 7]);
-        for (const [path, closed] of [[this.sent?.screen, true], [this.lasso?.screen, false]]) {
-            if (!path?.length) continue;
-            context.beginPath();
-            context.moveTo(...path[0]);
-            path.slice(1).forEach(point => context.lineTo(...point));
-            if (closed) context.closePath();
+        Object.assign(context, {lineWidth: 3, lineCap: "round", lineJoin: "round"});
+        if (this.sent?.screen?.length) {
+            const pulse = still ? 0.5 : 0.5 + 0.5 * Math.sin(now / 260);
+            this.tracePath(context, this.sent.screen, true);
+            context.fillStyle = `rgba(79, 70, 229, ${0.06 + 0.06 * pulse})`;
+            context.fill();
+            context.setLineDash([10, 7]);
+            context.lineDashOffset = still ? 0 : -now / 40;
+            context.strokeStyle = "#4f46e5";
             context.stroke();
+        }
+        if (this.lasso?.screen?.length) {
+            this.tracePath(context, this.lasso.screen, false);
+            context.setLineDash([10, 7]);
+            context.lineDashOffset = 0;
+            context.strokeStyle = "#4f46e5";
+            context.stroke();
+        }
+        this.drawEffects(context, now);
+    },
+
+    // Draw each playing effect at its share done: a ring growing from a click, or an answered lasso's glow fading out.
+    drawEffects(context, now) {
+        context.setLineDash([]);
+        for (const effect of this.effects ?? []) {
+            const share = Math.min((now - effect.at) / 450, 1);
+            const fade = 1 - share;
+            if (effect.kind === "ripple") {
+                context.beginPath();
+                context.arc(effect.x, effect.y, 6 + 22 * share, 0, 2 * Math.PI);
+                context.strokeStyle = effect.color.replace("ALPHA", (0.8 * fade).toFixed(3));
+                context.lineWidth = 3 * fade + 1;
+                context.stroke();
+            } else if (effect.kind === "fade" && effect.path?.length) {
+                this.tracePath(context, effect.path, true);
+                context.fillStyle = `rgba(79, 70, 229, ${(0.16 * fade).toFixed(3)})`;
+                context.fill();
+                context.strokeStyle = `rgba(79, 70, 229, ${fade.toFixed(3)})`;
+                context.lineWidth = 3;
+                context.stroke();
+            }
         }
     },
 
@@ -187,6 +265,7 @@ window.sketchloop = {
         if (!point) return;
         const [x, y] = point;
         this.lasso = null;
+        this.addEffect({kind: "ripple", x: event.offsetX, y: event.offsetY, color: "rgba(220, 38, 38, ALPHA)"});
         this.drawLasso(layer);
         this.sendGesture({kind: "dismiss", x, y});
     },
@@ -202,6 +281,8 @@ window.sketchloop = {
         }
         if (lasso.reach < 6) {
             const [x, y] = lasso.points[0];
+            const [screenX, screenY] = lasso.screen[0];
+            this.addEffect({kind: "ripple", x: screenX, y: screenY, color: "rgba(79, 70, 229, ALPHA)"});
             this.drawLasso(layer);
             this.sendGesture({kind: "click", x, y});
             return;
@@ -210,6 +291,7 @@ window.sketchloop = {
         const points = lasso.points.filter((point, index) => index % step === 0);
         this.sent = {screen: lasso.screen, at: Date.now()};
         this.drawLasso(layer);
+        this.animate();
         this.sendGesture({kind: "lasso", points});
     },
 
@@ -246,8 +328,11 @@ window.sketchloop = {
             webcam.style.position = "relative";
             webcam.appendChild(layer);
         }
+        // Resizing clears the canvas, so resize only when the box changed.
         const box = webcam.getBoundingClientRect();
-        Object.assign(layer, {width: Math.round(box.width), height: Math.round(box.height)});
+        if (layer.width !== Math.round(box.width) || layer.height !== Math.round(box.height)) {
+            Object.assign(layer, {width: Math.round(box.width), height: Math.round(box.height)});
+        }
 
         // Forget a sent area once the server answered, which empties the change box, or after a few seconds without an answer.
         const change = document.querySelector("#focus-area-change textarea, #focus-area-change input");
@@ -349,6 +434,7 @@ window.sketchloop = {
             return;
         }
         this.focusSent = {area, at: Date.now()};
+        this.markReorienting();
         this.drawFocus();
         this.sendGesture(area, "focus-area-change", "focus-area-send");
     },
@@ -358,6 +444,38 @@ window.sketchloop = {
         if (event.target.tagName !== "VIDEO") return;
         event.preventDefault();
         if (!this.focusDrag && this.currentFocus()) this.requestFocus(null);
+    },
+
+    // Soften the sketch view while its framing changes, as after a new orientation, rotation, or focus area, until the next
+    // picture arrives, so the jump reads as one smooth change.
+    markReorienting() {
+        const view = document.getElementById("study-sketch-view");
+        if (!view || this.reducedMotion()) return;
+        const shownSource = view.querySelector("img")?.currentSrc;
+        view.classList.add("reorienting");
+        clearInterval(this.reorientWatch);
+        const startedAt = Date.now();
+        this.reorientWatch = setInterval(() => {
+            const changed = view.querySelector("img")?.currentSrc !== shownSource;
+            if ((changed && Date.now() - startedAt > 250) || Date.now() - startedAt > 2500) {
+                view.classList.remove("reorienting");
+                clearInterval(this.reorientWatch);
+            }
+        }, 60);
+    },
+
+    // Fade the participant's status in whenever its words change, so a new line is noticed without a jump.
+    watchStatus() {
+        let shown = null;
+        new MutationObserver(() => {
+            const status = document.getElementById("participant-status");
+            const text = status?.textContent.trim();
+            if (!status || text === shown) return;
+            shown = text;
+            status.classList.remove("status-changed");
+            void status.offsetWidth;
+            status.classList.add("status-changed");
+        }).observe(document.body, {subtree: true, childList: true, characterData: true});
     },
 
     // Start the stream each time the webcam input becomes visible, including the first time, unless the page settings
@@ -378,3 +496,4 @@ window.sketchloop = {
 // Gradio adds this script after the page's load event, so start watching now.
 window.sketchloop.initializeTheme();
 window.sketchloop.watchWebcam();
+window.sketchloop.watchStatus();

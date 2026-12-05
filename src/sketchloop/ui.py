@@ -149,8 +149,13 @@ DrawingSignature: TypeAlias = tuple[str | None, int, bool, int] | None
 CONFIRM_ORIENTATION_SCRIPT: Final = """(orientation) => {
     const open = document.querySelector("#experimenter .locked-field");
     const message = "Changing the orientation finishes this drawing and starts a new one in the same experiment. Continue?";
-    return open && !window.confirm(message) ? "Cancel" : orientation;
+    if (open && !window.confirm(message)) return "Cancel";
+    window.sketchloop?.markReorienting();
+    return orientation;
 }"""
+
+# Soften the sketch view while a new rotation turns it, passing the rotation on unchanged.
+MARK_REORIENTING_SCRIPT: Final = "(degrees) => { window.sketchloop?.markReorienting(); return degrees; }"
 
 
 def label_generation_button(paused: bool) -> str:
@@ -585,6 +590,10 @@ class SketchPage:
 
         # The waiting lasso, by experiment, drawing, and number, and when the page first saw it wait, shared by all tabs.
         self.pending_lasso: tuple[tuple[str | None, int, int | None], float] | None = None
+
+        # Each tab's session and when its webcam stream last brought a frame, whose answer carries the preview, so the frame
+        # timer leaves that tab's preview alone.
+        self.streaming_tabs: dict[str, float] = {}
 
         # Each open tab's session and when it last sent a status tick, since extra tabs starve the browser's connections.
         self.open_tabs: dict[str, float] = {}
@@ -1217,6 +1226,44 @@ class SketchPage:
 
         return self.reveal_calmly(reveal, choice, upload_path, rotation_degrees)
 
+    def stream_study_preview(self, frame: np.ndarray | None, choice: str, upload_path: str | None, rotation_degrees: int,
+                             request: gr.Request | None = None) -> np.ndarray | dict:
+        """
+        Keep the streamed frame and answer with its preview at once, so a stroke shows as soon as its frame arrives.
+
+        Args:
+            frame (np.ndarray | None): The streamed webcam frame in RGB order, or None.
+            choice (str): Chosen sketch source.
+            upload_path (str | None): Uploaded sketch file, if any.
+            rotation_degrees (int): Degrees to turn the sketch clockwise.
+            request (gr.Request | None, optional): The tab's request, which names its session. Defaults to None.
+
+        Returns:
+            np.ndarray | dict: The preview, or a skip when there is none or the file source is chosen.
+        """
+        self.store_frame(frame)
+        session = getattr(request, "session_hash", None)
+        if frame is None or SketchSource(choice) != SketchSource.WEBCAM:
+            return gr.skip()
+
+        # Mark this tab as streaming, so its frame timer leaves the preview to the stream.
+        if session:
+            self.streaming_tabs[session] = time.monotonic()
+        return self.refresh_study_preview(choice, upload_path, rotation_degrees)
+
+    def refresh_timed_preview(self, choice: str, upload_path: str | None, rotation_degrees: int,
+                              request: gr.Request | None = None) -> np.ndarray | dict:
+        """
+        Refresh the preview on the frame timer, except in a tab whose own webcam stream brings it with each frame.
+        """
+        # A tab streaming recently gets its preview from the stream, and any other tab follows the shared frame here.
+        streamed_at = self.streaming_tabs.get(getattr(request, "session_hash", None) or "")
+        stream_is_live = streamed_at is not None and time.monotonic() - streamed_at < 3 * self.capture_interval_seconds
+        if stream_is_live and SketchSource(choice) == SketchSource.WEBCAM:
+            return gr.skip()
+
+        return self.refresh_study_preview(choice, upload_path, rotation_degrees)
+
     def refresh_study_preview(self, choice: str, upload_path: str | None, rotation_degrees: int) -> np.ndarray | dict:
         """
         Show the paper with the open suggestion's overlay, leaving the view as it is outside a drawing or without paper.
@@ -1477,11 +1524,13 @@ class SketchPage:
         sketch_inputs = [experimenter.source, experimenter.upload, experimenter.rotation]
         experimenter.source.change(self.toggle_source, [experimenter.source],
                                    [experimenter.webcam, experimenter.upload, experimenter.rotation])
-        experimenter.rotation.change(self.turn_preview, experimenter.rotation, [experimenter.webcam], show_progress="hidden")
+        experimenter.rotation.change(self.turn_preview, experimenter.rotation, [experimenter.webcam], show_progress="hidden",
+                                     js=MARK_REORIENTING_SCRIPT)
         # Every tab streams in its own slot, since a shared one stays held by another tab or a reloaded tab's ended stream.
-        experimenter.webcam.stream(self.store_frame, [experimenter.webcam], None, stream_every=self.capture_interval_seconds,
-                                   show_progress="hidden", time_limit=None, concurrency_id="webcam-stream",
-                                   concurrency_limit=None)
+        # Each frame's answer is its preview, so the sketch follows the pencil with no timer in between.
+        experimenter.webcam.stream(self.stream_study_preview, [experimenter.webcam, *sketch_inputs], [participant.sketch_view],
+                                   stream_every=self.capture_interval_seconds, show_progress="hidden", time_limit=None,
+                                   concurrency_id="webcam-stream", concurrency_limit=None)
 
         # Apply only user-triggered orientation changes, with Start and Finish sharing the same mutation queue.
         experimenter.orientation.input(self.change_canvas_orientation, [experimenter.orientation], [experimenter.orientation],
@@ -1532,7 +1581,7 @@ class SketchPage:
 
         # Follow the paper at the capture interval, and save, check the camera, and follow other tabs at the save interval.
         frame_timer = gr.Timer(self.capture_interval_seconds)
-        frame_timer.tick(self.refresh_study_preview, sketch_inputs, [participant.sketch_view], show_progress="hidden")
+        frame_timer.tick(self.refresh_timed_preview, sketch_inputs, [participant.sketch_view], show_progress="hidden")
         capture_timer = gr.Timer(self.controller.save_interval_seconds)
         capture_outputs = [experimenter.capture_notice, experimenter.panel, *state_outputs]
         capture_timer.tick(self.save_study_capture, [*sketch_inputs, experimenter.capture_notice, participant.shown_drawing],
