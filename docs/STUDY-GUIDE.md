@@ -18,7 +18,7 @@ This guide explains how to run the user study. Five participants each draw four 
 sketchloop start --config study.toml
 ```
 
-Wait until the terminal prints the page address, which can take a little while. Open it if the browser did not. Fix any yellow warning before you start. The Experimenter panel says when the suggestion model is ready, and an AI drawing should start only after that.
+Wait until the terminal prints the page address, which can take a little while. Open it if the browser did not. Fix any yellow warning before you start. The first suggestions of a session take a little longer while the suggestion model loads.
 
 ## Each drawing
 
@@ -28,7 +28,7 @@ Wait until the terminal prints the page address, which can take a little while. 
 4. The participant draws. In an AI drawing they may type an optional Guidance prompt that names a part to add, such as "two round wheels", which steers the suggestions made after a short pause in typing. A drawing without AI has no Guidance box. Before their first AI drawing, read them the script below.
 5. When they are done, press Finish once to save the final frame and the Guidance prompt. A failed capture or save leaves the drawing open for retry.
 
-Use one browser tab only, and close tabs left from earlier sessions, since extra tabs slow the sketch and the lasso. The Experimenter panel warns when more than one tab is open. Reloading the page within eight seconds is safe. Closing the last tab stops the server after an eight-second grace period. Finish the drawing first to save its final frame. With temporary runs enabled, stopping the server deletes those runs. If a red alert appears in the Experimenter panel, fix its cause before continuing. Once it clears, a gray line names it until the next Start.
+Use one browser tab only, and close tabs left from earlier sessions, since extra tabs slow the sketch and the lasso. A red popup warns when more than one tab is open. Reloading the page within eight seconds is safe. Closing the last tab stops the server after an eight-second grace period. Finish the drawing first to save its final frame. With temporary runs enabled, stopping the server deletes those runs. If a red popup appears at the bottom right, fix its cause before continuing. It closes by itself once the problem clears.
 
 For correct drawing proportions, keep all four paper corners visible inside the camera focus area and choose the matching Portrait or Landscape orientation. The perspective correction uses the configured canvas proportions, which approximate A4 by default. For another paper format, set `drawing.canvas_width` and `drawing.canvas_height` to matching proportions. Without visible or previously detected corners, the page can level and crop the sheet but cannot remove camera foreshortening.
 
