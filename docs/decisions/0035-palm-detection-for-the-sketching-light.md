@@ -17,7 +17,7 @@ Hand detection by shape meets that need. MediaPipe's palm detector is published 
 
 ## Decision
 
-The sketching light is on while strokes change away from any hand or shadow, or while a palm's center lies on the sheet, and it stays on for a second after the last such frame. It no longer follows moving dark shapes.
+The sketching light is on while strokes change away from any hand or shadow between two canvases cut by the same sheet, or while a palm's center lies on the sheet, and it stays on for a second after the last such frame. It no longer follows moving dark shapes.
 
 - **Detector:** `sketchloop.hands.PalmDetector` runs `palm_detection_mediapipe_2023feb.onnx` through `cv2.dnn`. Each frame is padded to the model's 192 px square input. A palm counts at a score of 0.5 or more. `HandDetector` is the abstract interface, so tests use a stand-in.
 - **Pin:** `scripts/download_models.py` fetches the model and its license from the Hugging Face repository `opencv/palm_detection_mediapipe` at commit `233e619dcea1759bf6de707b9b904fe30881ea55` into `models/palm-detection-mediapipe/`. Its name is `palm`, and it is required whenever `[debug] show_sketching_light` is on.

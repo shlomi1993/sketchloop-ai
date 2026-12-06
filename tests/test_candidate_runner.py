@@ -117,9 +117,10 @@ def test_runner_keeps_the_pool_full_and_replaces_stale_candidates(sheet_frame: n
     # No candidate came from no frame or a blank page, and the first frame with strokes started the batch.
     assert before_frames == blank_page == [False, False], f"Expected no job before strokes, got {before_frames}, {blank_page}"
     assert before_strokes == (), f"Expected no candidate before strokes, got {before_strokes}"
+    # The sheet's first canvas is the source, since a sheet found anew is not drawing.
     assert sheet_batch == [True, True, False], f"Expected the rectangle's batch, got steps {sheet_batch}"
     source_seconds = pool[0].source_seconds
-    assert abs(source_seconds - 4.5) < 0.5, f"The source must be the canvas settled at 4.5 s, got {source_seconds}"
+    assert abs(source_seconds - 2.0) < 0.5, f"The source must be the sheet's first canvas at 2 s, got {source_seconds}"
 
     # Draw a long new line far from the rectangle, watching the sketching light as it appears and settles.
     extended = sheet_frame.copy()
@@ -330,11 +331,21 @@ def test_runner_reports_a_fault_after_generation_and_takes_the_next_job(sheet_ca
 def test_sketching_light_follows_a_hand_on_the_sheet_but_not_a_moving_shadow(sheet_frame: np.ndarray,
                                                                                sheet_capture: CapturedSketch) -> None:
     """
-    A dark shape moving over the paper leaves the sketching light off, a hand on the sheet lights it at once, and the light
-    goes out a second after the hand leaves.
+    A dark shape moving over the paper or a sheet found anew leaves the sketching light off, a hand on the sheet lights it at
+    once, and the light goes out a second after the hand leaves.
     """
     _, runner, clock = start_runner(FakeCandidateGenerator())
     observe_for_two_seconds(runner, clock, sheet_capture)
+
+    # Paper beside the sheet joins its outline, so the sheet is found anew and the rectangle moves on the canvas.
+    beside = sheet_frame.copy()
+    cv2.rectangle(beside, (580, 250), (639, 330), tuple(int(level) for level in sheet_frame[70, 80]), -1)
+    widened_canvas = make_paper_canvas(encode_frame(beside)[1], 0, 512, 360)
+    runner.observe(widened_canvas)
+    widened = runner.describe().sketching
+    observe_for_two_seconds(runner, clock, sheet_capture)
+
+    # A shadow arrives on the sheet as found before, then a hand is found on it.
     shadow = sheet_frame.copy()
     cv2.ellipse(shadow, (470, 330), (90, 60), 30, 0, 360, (120, 100, 90), -1)
     shadow_canvas = make_paper_canvas(encode_frame(shadow)[1], 0, 512, 360)
@@ -344,9 +355,10 @@ def test_sketching_light_follows_a_hand_on_the_sheet_but_not_a_moving_shadow(she
     hand_found = runner.describe().sketching
     observe_for_two_seconds(runner, clock, sheet_capture)
 
-    # The light stays off as the shadow arrives, turns on with the hand, and is off a second after the hand left.
-    sketching = (shadow_arrived, hand_found, runner.describe().sketching)
-    assert sketching == (False, True, False), f"Expected the light off, on, then off, got {sketching}"
+    # The light stays off as the sheet is found anew and as the shadow arrives, turns on with the hand, and is off a second
+    # after the hand left.
+    sketching = (widened, shadow_arrived, hand_found, runner.describe().sketching)
+    assert sketching == (False, False, True, False), f"Expected the light off, off, on, then off, got {sketching}"
 
 
 def redraw_sheet(sheet_frame: np.ndarray, draw: Callable[[np.ndarray], None]) -> CapturedSketch:

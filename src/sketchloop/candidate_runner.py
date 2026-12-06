@@ -25,7 +25,7 @@ from sketchloop.drawing import GuidedDrawing
 from sketchloop.experiments import CandidateEvent, CandidateEventKind, LassoStatus, RevealRequest, redact_paths
 from sketchloop.follow import FollowDetector, find_occluders, make_ellipse
 from sketchloop.pausing import GenerationCancelled, gate_steps
-from sketchloop.preprocessing import CANVAS_STROKES_FILE, PaperCanvas, decode_grayscale, encode_grayscale_png
+from sketchloop.preprocessing import CANVAS_STROKES_FILE, PaperCanvas, decode_grayscale, encode_grayscale_png, is_same_sheet
 from sketchloop.reveal import (CandidateFit, RevealParams, decode_candidate, find_sketch_strokes, fit_to_sketch,
                                keep_thin_strokes)
 
@@ -165,6 +165,16 @@ def count_moved_stroke_pixels(previous: np.ndarray, current: np.ndarray, hidden:
     added = (current > 0) & (cv2.dilate(previous, reach) == 0) & visible
     removed = (previous > 0) & (cv2.dilate(current, reach) == 0) & visible
     return int(np.count_nonzero(added) + np.count_nonzero(removed))
+
+
+def is_cut_alike(previous: PaperCanvas, current: PaperCanvas) -> bool:
+    """
+    Tell whether two canvases were cut by about the same sheet, or both without one, within the stabilizer's tolerances.
+    """
+    if previous.geometry is None or current.geometry is None:
+        return previous.geometry is current.geometry
+
+    return is_same_sheet(previous.geometry, current.geometry)
 
 
 def find_canvas_strokes(canvas: PaperCanvas) -> np.ndarray:
@@ -377,13 +387,14 @@ class CandidateRunner:
             None: No return value.
         """
         # A frame is active when its strokes changed from the previous frame's away from any hand or shadow in either frame,
-        # since a resting hand or an arm's shadow is not drawing.
+        # since a resting hand or an arm's shadow is not drawing, and only when both were cut by the same sheet, since a sheet
+        # found anew, as when paper beside it joins its outline, moves every stroke on the canvas at once.
         at = self._clock()
         observation = self._observe_canvas(canvas, at)
         occluders = find_occluders(decode_grayscale(canvas.payload))
         previous, previous_occluders = self._latest, self._latest_occluders
         moved = 0
-        if previous is not None and previous_occluders is not None:
+        if previous is not None and previous_occluders is not None and is_cut_alike(previous.canvas, canvas):
             moved = count_moved_stroke_pixels(previous.strokes, observation.strokes, occluders | previous_occluders)
         active = moved > ACTIVITY_STROKE_PIXELS
 
