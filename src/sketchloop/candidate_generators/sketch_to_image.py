@@ -19,7 +19,15 @@ from sketchloop.pausing import count_held_seconds
 from sketchloop.preprocessing import TARGET_LONG_SIDE_PIXELS
 
 
-PROMPT_TEMPLATE: Final = "sketch-image-v4"  # Name recorded with every candidate, bumped when the prompt or framing changes
+PROMPT_TEMPLATE: Final = "sketch-image-v5"  # Name recorded with every candidate, bumped when the prompt or framing changes
+OBJECT_STYLE: Final = "a single complete object, product design rendering, isolated on a plain white background"
+OBJECT_NEGATIVE_PROMPT: Final = ("room, interior, floor, wall, carpet, window, scenery, landscape, sky, background, people, "
+                                 "multiple objects")
+
+# Looser than the backend's defaults, so the model completes and adds parts beyond the strokes while keeping their place.
+# A trial on a chair sketch kept the chair on the strokes at these values, and a scale of 0.6 moved and resized it.
+SKETCH_CONTROLS: Final = {"conditioning_scale": 0.7, "control_end": 0.8}
+
 LATENT_GRID: Final = 8  # Model input sides are multiples of this
 MIN_MODEL_SIDE: Final = 64  # Shortest model input side, for a long thin drawing
 WARM_UP_STEPS: Final = 2  # Sampling steps of the start-up image, enough to set up every kernel the real images use
@@ -36,10 +44,12 @@ def size_model_input(width: int, height: int) -> tuple[int, int]:
 
 def build_image_prompt(initial_prompt: str, guidance_prompt: str) -> str:
     """
-    Join the Initial prompt and the Guidance prompt, or use the Initial prompt alone when the guidance is empty.
+    Join the Initial prompt and any Guidance prompt, then ask for the object alone, so the image improves the object
+    rather than drawing a room or a landscape around it.
     """
     # The Initial prompt names the object, and the Guidance adds the part the person asked for.
-    return f"{initial_prompt.strip()}, {guidance_prompt.strip()}" if guidance_prompt.strip() else initial_prompt.strip()
+    subject = f"{initial_prompt.strip()}, {guidance_prompt.strip()}" if guidance_prompt.strip() else initial_prompt.strip()
+    return f"{subject}, {OBJECT_STYLE}"
 
 
 class SketchToImageCandidateGenerator(CandidateGenerator):
@@ -80,6 +90,22 @@ class SketchToImageCandidateGenerator(CandidateGenerator):
         with self._lock:
             self._generator.generate(GenerationRequest(sketch=sketch_ref, guidance=guidance, seed=0), payload)
 
+    def _build_guidance(self, prompt: str) -> Guidance:
+        """
+        Ask the backend for the object alone, with the negative prompt and looser sketch controls where it takes them.
+
+        Args:
+            prompt (str): Joined prompt for the image.
+
+        Returns:
+            Guidance: The prompt with the backend's supported negative prompt and controls.
+        """
+        capabilities = self._generator.capabilities
+        names = {spec.name for spec in capabilities.controls}
+        controls = {name: value for name, value in SKETCH_CONTROLS.items() if name in names}
+        negative_prompt = OBJECT_NEGATIVE_PROMPT if capabilities.supports_negative_prompt else None
+        return Guidance(prompt=prompt, negative_prompt=negative_prompt, controls=controls)
+
     def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
         """
         Generate one image of the whole paper from the strokes and the prompts, so it continues beyond the drawing too.
@@ -98,7 +124,7 @@ class SketchToImageCandidateGenerator(CandidateGenerator):
         model_input = cv2.resize(strokes, size_model_input(width, height), interpolation=cv2.INTER_AREA)
         input_ref, input_payload = encode_png(model_input, MODEL_INPUT_FILE)
         prompt = build_image_prompt(request.prompt, request.guidance)
-        generation_request = GenerationRequest(sketch=input_ref, guidance=Guidance(prompt=prompt), seed=request.seed)
+        generation_request = GenerationRequest(sketch=input_ref, guidance=self._build_guidance(prompt), seed=request.seed)
         # Time the generation without any pause it waited through, so a paused image records only its work.
         started, held_before = time.perf_counter(), count_held_seconds()
         try:

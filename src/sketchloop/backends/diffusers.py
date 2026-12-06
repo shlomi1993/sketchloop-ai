@@ -331,6 +331,7 @@ class DiffusersSketchGenerator(Generator):
     ADAPTER_NAME: ClassVar[str] = "sketchloop.diffusers"
     BACKEND_NAME: ClassVar[str] = "diffusers"  # Name in generator.backend and --backend
     MODEL_LABEL: ClassVar[str] = "Stable Diffusion 1.5 and ControlNet scribble"
+    GUIDES_STEP_SHARE: ClassVar[bool] = True  # Whether the pipeline can let the sketch guide only the first share of steps
 
     def __init__(self, model_dir: Path = Path("models"), *, mode: GenerationMode | None = None,
                  device: TorchDevice | None = None, precision: TorchPrecision | None = None,
@@ -367,7 +368,9 @@ class DiffusersSketchGenerator(Generator):
         controls = (
             ControlSpec(name="steps", kind=ControlKind.INT, minimum=1, maximum=50, default=settings.steps),
             ControlSpec(name="guidance_scale", kind=ControlKind.FLOAT, minimum=0, maximum=20, default=settings.guidance_scale),
-            ControlSpec(name="conditioning_scale", kind=ControlKind.FLOAT, minimum=0, maximum=2, default=1.0)
+            ControlSpec(name="conditioning_scale", kind=ControlKind.FLOAT, minimum=0, maximum=2, default=1.0),
+            *((ControlSpec(name="control_end", kind=ControlKind.FLOAT, minimum=0, maximum=1, default=1.0),)
+              if self.GUIDES_STEP_SHARE else ())
         )
         supports_negative_prompt = self.mode == GenerationMode.QUALITY
         self._capabilities = GeneratorCapabilities(controls=controls, max_candidates=8,
@@ -484,6 +487,10 @@ class DiffusersSketchGenerator(Generator):
             "num_inference_steps": controls["steps"], "guidance_scale": controls["guidance_scale"],
             **self._build_conditioning_kwargs(conditioning, controls["conditioning_scale"])
         }
+
+        # Let the sketch guide only the first share of the steps when asked, so later steps may add parts beyond the strokes.
+        if "control_end" in controls:
+            pipeline_kwargs["control_guidance_end"] = controls["control_end"]
 
         # Pass a negative prompt only when one was given, since the fast mode does not support it.
         if request.guidance.negative_prompt is not None:

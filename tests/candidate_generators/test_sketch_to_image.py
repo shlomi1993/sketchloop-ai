@@ -9,8 +9,9 @@ import pytest
 from typing import Any, Final
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, PipelineRunner
-from sketchloop.candidate_generators.sketch_to_image import (PROMPT_TEMPLATE, SketchToImageCandidateGenerator,
-                                                             build_image_prompt, size_model_input)
+from sketchloop.candidate_generators.sketch_to_image import (OBJECT_NEGATIVE_PROMPT, OBJECT_STYLE, PROMPT_TEMPLATE,
+                                                             SketchToImageCandidateGenerator, build_image_prompt,
+                                                             size_model_input)
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, encode_png
 
 
@@ -38,7 +39,11 @@ def test_generator_draws_the_whole_paper(recording_runner: type[PipelineRunner])
 
     # The backend receives the whole paper on the latent grid, both prompts joined, and the request's seed.
     sent = (call["prompt"], call["seed"], call["width"], call["height"])
-    assert sent == ("a car, two wheels", 7, 512, 360), f"Unexpected backend call {sent}"
+    assert sent == (f"a car, two wheels, {OBJECT_STYLE}", 7, 512, 360), f"Unexpected backend call {sent}"
+
+    # It asks for the object alone, without a room or scenery, with the strokes guiding loosely and for most steps.
+    looser = (call["negative_prompt"], call["controlnet_conditioning_scale"], call["control_guidance_end"])
+    assert looser == (OBJECT_NEGATIVE_PROMPT, 0.7, 0.8), f"Unexpected object request {looser}"
     model_input = cv2.imdecode(np.frombuffer(candidate.payloads["input.png"], np.uint8), cv2.IMREAD_GRAYSCALE)
     assert model_input.shape == (360, 512), f"The model input must be the scaled paper, got {model_input.shape}"
 
@@ -56,7 +61,7 @@ def test_generator_draws_the_whole_paper(recording_runner: type[PipelineRunner])
     # Portrait paper keeps its orientation, a thin paper keeps the shortest model side, and an empty Guidance leaves the
     # Initial prompt.
     helpers = (size_model_input(360, 512), size_model_input(1000, 10), build_image_prompt(" a car ", " "))
-    assert helpers == ((360, 512), (512, 64), "a car"), f"Unexpected size or prompt {helpers}"
+    assert helpers == ((360, 512), (512, 64), f"a car, {OBJECT_STYLE}"), f"Unexpected size or prompt {helpers}"
 
 
 def test_generator_failures_name_the_cause(recording_runner: type[PipelineRunner]) -> None:

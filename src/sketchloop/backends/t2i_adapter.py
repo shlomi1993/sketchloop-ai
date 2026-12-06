@@ -29,6 +29,7 @@ class T2IAdapterSketchGenerator(DiffusersSketchGenerator):
     ADAPTER_NAME: ClassVar[str] = "sketchloop.t2i-adapter"
     BACKEND_NAME: ClassVar[str] = "t2i-adapter"  # Name in generator.backend and --backend
     MODEL_LABEL: ClassVar[str] = "Stable Diffusion 1.5 and T2I-Adapter sketch"
+    GUIDES_STEP_SHARE: ClassVar[bool] = False  # The adapter pipeline has no control_guidance_end
 
     def _list_model_sources(self) -> tuple[ModelSource, ...]:
         """

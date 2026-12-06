@@ -32,7 +32,8 @@ def test_diffusers_maps_request(recording_runner: type[PipelineRunner], small_sk
     # The pipeline gets the guidance, mode defaults, requested controls, and one seed per candidate.
     first_call = {name: value for name, value in runner.calls[0].items() if name != "image"}
     expected = {"seed": 7, "prompt": "chair", "negative_prompt": "blurry", "width": 512, "height": 384,
-                "num_inference_steps": 10, "guidance_scale": 7.5, "controlnet_conditioning_scale": 1.0}
+                "num_inference_steps": 10, "guidance_scale": 7.5, "controlnet_conditioning_scale": 1.0,
+                "control_guidance_end": 1.0}
     assert first_call == expected, f"Unexpected pipeline arguments {first_call}"
     assert [call["seed"] for call in runner.calls] == [7, 8], "Each candidate must use seed + index"
 
