@@ -8,8 +8,8 @@ import pytest
 from pathlib import Path
 
 from sketchloop.domain import SketchLoopError
-from sketchloop.hands import (PALM_INPUT_PIXELS, HandDetector, Palm, PalmDetector, decode_palms, find_hand_on_sheet,
-                              letterbox_frame, make_palm_anchors)
+from sketchloop.hands import (PALM_INPUT_PIXELS, HandDetector, Palm, PalmDetector, StillPalmFilter, decode_palms,
+                              find_hand_on_sheet, letterbox_frame, make_palm_anchors)
 from sketchloop.preprocessing import SheetGeometry
 
 
@@ -77,3 +77,32 @@ def test_a_palm_counts_only_on_the_sheet_of_the_turned_and_cut_frame(tmp_path: P
     # Without the downloaded model, the detector says how to get it.
     with pytest.raises(SketchLoopError, match="download_models.py --models palm"):
         PalmDetector(tmp_path)
+
+
+def test_a_palm_that_stays_at_its_spot_is_dropped_but_a_moving_one_is_kept() -> None:
+    """
+    A palm found at the same spot for four seconds is dropped as still, a palm that moved on is kept, and a spot is forgotten
+    once its palms are older than the memory.
+    """
+    detector = FixedPalmDetector((50.0, 40.0))
+    clock = [0.0]
+    still_filter = StillPalmFilter(detector, clock=lambda: clock[0])
+    frame = np.zeros((80, 100, 3), dtype=np.uint8)
+
+    # Seen at one spot every second, the palm counts for its first four seconds and then no longer.
+    kept = []
+    for _ in range(6):
+        kept.append(len(still_filter.find_palms(frame)))
+        clock[0] += 1.0
+    assert kept == [1, 1, 1, 1, 0, 0], f"Expected the still palm dropped after four seconds, got {kept}"
+
+    # A palm beside the old spot, past the reach of 3 px in this frame, is new and counts.
+    detector.center = (60.0, 40.0)
+    moved = len(still_filter.find_palms(frame))
+    assert moved == 1, f"Expected the moved palm kept, got {moved}"
+
+    # After the memory's 30 s with no palm, the first spot is forgotten and a palm there counts again.
+    clock[0] += 31.0
+    detector.center = (50.0, 40.0)
+    returned = len(still_filter.find_palms(frame))
+    assert returned == 1, f"Expected a palm at a forgotten spot kept, got {returned}"

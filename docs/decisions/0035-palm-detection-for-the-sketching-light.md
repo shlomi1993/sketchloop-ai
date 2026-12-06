@@ -23,6 +23,7 @@ The sketching light is on while strokes change away from any hand or shadow betw
 - **Pin:** `scripts/download_models.py` fetches the model and its license from the Hugging Face repository `opencv/palm_detection_mediapipe` at commit `233e619dcea1759bf6de707b9b904fe30881ea55` into `models/palm-detection-mediapipe/`. Its name is `palm`, and it is required whenever `[debug] show_sketching_light` is on.
 - **Coordinates:** the controller turns the color frame upright and cuts it to the focus area as the paper canvas was, so palm centers share the sheet geometry the canvas was cut by.
 - **Placement:** the controller's observer thread runs the detection before the runner observes the canvas, so the preview never waits for it. Uploaded files and canvases without a sheet are never checked for hands.
+- **Still palms:** `StillPalmFilter` wraps the detector and drops a palm when a palm was also found within 3% of the frame's long side of it 4 to 30 s before, since a drawing hand moves. On the owner's desk the detector found a palm on the table beside the sheet in about half the frames for minutes, inside the sheet's box when the box took in the table, and the filter left 3 of 79 such captures. Changing strokes still light the light while a hand rests.
 - **Missing model:** the server starts with a warning, and the light then follows strokes only. A detection error on one frame leaves that frame to strokes.
 
 The detector is used only for the light. The hidden images' settling still compares strokes outside hands and shadows, and no record field changes.

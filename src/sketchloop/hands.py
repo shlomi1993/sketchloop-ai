@@ -3,9 +3,14 @@ Palm detection in color webcam frames, which tells a hand on the sheet from a sh
 """
 
 import cv2
+import math
 import numpy as np
+import threading
+import time
 
 from abc import ABC, abstractmethod
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -26,6 +31,9 @@ PALM_MODEL: Final = ModelSource(
 PALM_INPUT_PIXELS: Final = 192  # Side of the square image the model reads
 PALM_ANCHOR_LAYERS: Final = ((8, 2), (16, 6))  # Stride in input pixels and anchors per cell of the model's two output grids
 PALM_SCORE_THRESHOLD: Final = 0.5  # Hands drawing on a webcam's sheet scored mostly 0.6 to 0.97, shadows on it below 0.45
+STILL_PALM_REACH: Final = 0.03  # Share of the frame's long side within which two palms are at the same spot
+STILL_PALM_SECONDS: Final = 4.0  # A palm also found at its spot this long before is still, as no drawing hand is
+STILL_PALM_MEMORY_SECONDS: Final = 30.0  # How long a found palm is remembered
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +61,53 @@ class HandDetector(ABC):
         Returns:
             tuple[Palm, ...]: Palms the detector is confident of, in no particular order.
         """
+
+
+class StillPalmFilter(HandDetector):
+    """
+    Drops palms found at the same spot as a palm seconds before, such as a hand-like shape on the table, since a drawing hand
+    moves.
+    """
+
+    def __init__(self, detector: HandDetector, clock: Callable[[], float] = time.monotonic) -> None:
+        """
+        Wrap a palm detector, remembering the palms it finds by the given clock.
+
+        Args:
+            detector (HandDetector): Detector whose palms are filtered.
+            clock (Callable[[], float], optional): Seconds clock. Defaults to time.monotonic.
+
+        Returns:
+            None: No return value.
+        """
+        self._detector = detector
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._seen: deque[tuple[float, tuple[float, float]]] = deque()  # Time and center of each palm found, oldest first
+
+    def find_palms(self, frame: np.ndarray) -> tuple[Palm, ...]:
+        """
+        Find the palms in a BGR frame, leaving out any also found at its spot from STILL_PALM_SECONDS before.
+
+        Args:
+            frame (np.ndarray): Upright BGR frame.
+
+        Returns:
+            tuple[Palm, ...]: The detector's palms that moved.
+        """
+        palms = self._detector.find_palms(frame)
+        reach_pixels = STILL_PALM_REACH * max(frame.shape[:2])
+        with self._lock:
+            # Forget palms older than the memory, then keep each palm with no palm at its spot long enough ago.
+            now = self._clock()
+            while self._seen and now - self._seen[0][0] > STILL_PALM_MEMORY_SECONDS:
+                self._seen.popleft()
+            earlier = [center for seen_at, center in self._seen if now - seen_at >= STILL_PALM_SECONDS]
+            moving = tuple(palm for palm in palms
+                           if all(math.dist(palm.center, center) > reach_pixels for center in earlier))
+            self._seen.extend((now, palm.center) for palm in palms)
+
+        return moving
 
 
 def make_palm_anchors() -> np.ndarray:

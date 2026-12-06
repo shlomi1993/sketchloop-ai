@@ -20,13 +20,14 @@ from sketchloop.components import (make_candidate_generator, make_evaluator, mak
                                    make_reveal_params, make_store)
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import StudyCondition
-from sketchloop.hands import HandDetector, PalmDetector
+from sketchloop.hands import HandDetector, PalmDetector, StillPalmFilter
 from sketchloop.settings import Settings, UiSettings
 
 
 def make_hand_detector(settings: Settings, console: Console) -> HandDetector | None:
     """
-    Load the palm detector the debug sketching light follows, or warn and return None when it is off or not downloaded.
+    Load the palm detector the debug sketching light follows, ignoring palms that stay still, or warn and return None
+    when it is off or not downloaded.
 
     Args:
         settings (Settings): Effective settings.
@@ -39,7 +40,7 @@ def make_hand_detector(settings: Settings, console: Console) -> HandDetector | N
         return None
 
     try:
-        return PalmDetector(settings.models.dir)
+        return StillPalmFilter(PalmDetector(settings.models.dir))
     except SketchLoopError as error:
         console.print(f"{error} The sketching light follows strokes only.", style="yellow", markup=False, soft_wrap=True)
         return None
