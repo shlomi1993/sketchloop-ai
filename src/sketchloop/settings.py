@@ -26,6 +26,7 @@ MINIMUMS: Final[dict[str, int]] = {
     "candidates.min_reveal_pixels": 1,
     "candidates.pool_size": 1,
     "capture.camera_index": 0,
+    "debug.guide_max_suggestions": 1,
     "run.candidates": 1,
     "run.seed": 0,
 }
@@ -42,6 +43,8 @@ POSITIVE_KEYS: Final = (
     "ui.capture_interval_seconds",
     "candidates.settle_seconds",
     "candidates.max_alignment_cost_pixels",
+    "debug.guide_idle_seconds",
+    "debug.guide_min_turn_seconds",
 )
 MAX_POOL_SIZE: Final = 20
 
@@ -161,6 +164,13 @@ class DebugSettings:
     temporary_runs: bool = False  # Save runs in a temporary folder that is deleted when the server stops
     show_hidden_images: bool = False  # Show the open drawing's hidden candidate images below the experimenter controls
     show_sketching_light: bool = False  # Show a light under the help icon that turns green while sketching is detected
+    guide: str | None = None  # Key of the experimental guide in place of hidden candidates, None for hidden candidates
+    guide_command: str | None = None  # Command that runs the guide's CLI, None for the guide's own default
+    guide_model: str | None = None  # Model name or alias the guide's CLI accepts, None for the guide's own default
+    guide_idle_seconds: float = 15.0  # Quiet seconds after which the guide sees an unchanged view again
+    guide_min_turn_seconds: float = 2.0  # Fewest seconds between turns, except right after a page event
+    guide_max_suggestions: int = 3  # Most suggestions the guide keeps on screen
+    guide_grid: bool = True  # Draw a labeled pixel grid on the frames the guide sees
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -28,10 +28,11 @@ from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REAS
                                     check_experiment_name)
 from sketchloop.follow import AlignedStrokeFollowDetector, CaptureScores, FollowDetector
 from sketchloop.generation import Generator
+from sketchloop.guide import Guide, GuideFactory
 from sketchloop.hands import HandDetector, find_hand_on_sheet
 from sketchloop.preprocessing import (FocusArea, PaperCanvas, Preprocessor, SheetStabilizer, encode_grayscale_png,
                                       find_focus_area_problem, flatten_shading, make_paper_canvas)
-from sketchloop.reveal import RevealParams, check_lasso
+from sketchloop.reveal import InvalidLassoError, RevealParams, check_lasso
 from sketchloop.session import SketchSession
 
 
@@ -46,6 +47,7 @@ CAPTURE_DUE_SHARE: Final = 0.8  # An interval capture is due once this share of 
 STALE_DRAWING_MESSAGE: Final = "This drawing is no longer open. Reload the page."
 NO_INITIAL_PROMPT_MESSAGE: Final = "Enter an Initial prompt that names what you will draw, then start the drawing."
 RESTART_STEP: Final = "Finish this drawing and restart SketchLoop."  # Ends every candidate generation problem
+GUIDE_LASSO_MESSAGE: Final = "The guide suggests on its own when you pause. Press Suggest to ask now."
 
 
 class GeneratorReadiness(StrEnum):
@@ -108,6 +110,7 @@ class CandidateStatusView:
     sketching: bool = False  # Whether the camera sees the person drawing, False without a runner
     sketch_change: tuple[int, float] | None = None  # Number and change share of the latest reset for a changed sketch
     suggestion_resets: int = 0  # Times the open drawing's suggestions were reset, by the button or a changed sketch
+    guided: bool = False  # Whether an AI guide serves the open drawing in place of hidden candidates
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -258,7 +261,8 @@ class AppController:
                  save_interval_seconds: float = DEFAULT_SAVE_INTERVAL_SECONDS,
                  follow_detector: FollowDetector | None = None, candidate_generator: CandidateGenerator | None = None,
                  pool_policy: PoolPolicy = PoolPolicy(), reveal_params: RevealParams = RevealParams(),
-                 hand_detector: HandDetector | None = None) -> None:
+                 hand_detector: HandDetector | None = None, guide_factory: GuideFactory | None = None,
+                 guide_warning: str = "", allow_remote_guides: bool = False) -> None:
         """
         Connect the shared generators, storage, drawing settings, and session state.
 
@@ -276,6 +280,10 @@ class AppController:
             pool_policy (PoolPolicy): Candidate pool policy of AI drawings.
             reveal_params (RevealParams): Reveal settings of AI drawings.
             hand_detector (HandDetector | None): Palm detector the sketching light follows, or None to follow strokes only.
+            guide_factory (GuideFactory | None): Makes the AI guide that replaces hidden candidates in AI drawings, or
+                None for hidden candidates.
+            guide_warning (str): Warning the page shows while a guide is set, such as where frames are sent.
+            allow_remote_guides (bool): Whether a guide may serve study drawings, which only temporary debug runs allow.
 
         Returns:
             None: No return value.
@@ -295,7 +303,11 @@ class AppController:
         self.pool_policy = pool_policy
         self.reveal_params = reveal_params
         self.hand_detector = hand_detector
+        self.guide_factory = guide_factory
+        self._guide_warning = guide_warning
+        self._allow_remote_guides = allow_remote_guides
         self._runner: CandidateRunner | None = None  # Runner of the open AI drawing with hidden candidates
+        self._guide: Guide | None = None  # AI guide of the open AI drawing, in place of a runner
         self._newest_frame: ReceivedFrame | None = None  # Newest frame of the open drawing, a deferred piece's baseline
         self._latest_reveal: tuple[int, RevealOutcome] | None = None  # Latest lasso and what the page was told about it
         self._suggestion_resets = 0  # Resets of the open drawing's suggestions before its current runner
@@ -349,6 +361,9 @@ class AppController:
         """
         Warn when the fake candidate generator stands in for a real one, so a study does not run with it by mistake.
         """
+        if self.guide_factory is not None:
+            return (self._guide_warning,)
+
         return (FAKE_CANDIDATES_WARNING,) if self.candidate_generator.identity.is_fake else ()
 
     def _end_open_drawing(self) -> None:
@@ -374,7 +389,10 @@ class AppController:
         """
         Stop the runner and log its dropped candidates with the given drawing, when one is given.
         """
-        # Stop the runner and keep its dropped candidates as events for the drawing's next save, when one is given.
+        # Stop a guide, then the runner, keeping its dropped candidates as events for the drawing's next save, when given.
+        guide, self._guide = self._guide, None
+        if guide is not None:
+            guide.close()
         runner, self._runner = self._runner, None
         if runner is not None:
             events = runner.close()
@@ -512,6 +530,9 @@ class AppController:
         # Check the name, condition, and Initial prompt, then claim the name, so a refusal leaves the current drawing open.
         name = check_experiment_name(name)
         study = DrawingStudy(condition=condition) if condition is not None else None
+        if condition == StudyCondition.AI and self.guide_factory is not None and not self._allow_remote_guides:
+            raise SketchLoopError("Remote guides are disabled for study drawings. Use temporary debug runs for your own trials.")
+
         if not initial_prompt.strip():
             raise SketchLoopError(NO_INITIAL_PROMPT_MESSAGE)
 
@@ -552,7 +573,13 @@ class AppController:
                                         reveal_params=self.reveal_params, sheet_stabilizer=self.sheet_stabilizer,
                                         focus_area=self.focus_area)
         self._latest_reveal, self._newest_frame, self._suggestion_resets = None, None, 0
-        if generator is not None:
+        # An AI guide serves an AI drawing in place of hidden candidates when one is set.
+        if generator is not None and self.guide_factory is not None:
+            folder = self.store.locate_drawing(session.session_id, drawing.record.number)
+            self._guide = self.guide_factory(initial_prompt, (width, height), folder)
+            self._guide.set_paused(self.generation_paused)
+            self._guide.start_thread()
+        elif generator is not None:
             self._runner = CandidateRunner(generator, drawing, self.pool_policy, self.reveal_params, self.follow_detector,
                                            take_frame=self._take_newest_frame)
             self._runner.set_paused(self.generation_paused)
@@ -620,6 +647,23 @@ class AppController:
 
         return drawing, self._runner
 
+    def _find_guide(self, experiment: str | None, drawing_number: int) -> Guide | None:
+        """
+        Return the AI guide of the tab's open drawing, or None when hidden candidates or no AI serve it.
+        """
+        self._find_shown_drawing(experiment, drawing_number)
+        return self._guide
+
+    def request_guide_suggestion(self, experiment: str | None, drawing_number: int) -> None:
+        """
+        Ask the AI guide of the tab's open drawing for a suggestion at once, as the person pressed Suggest.
+        """
+        guide = self._find_guide(experiment, drawing_number)
+        if guide is None:
+            raise SketchLoopError(SUGGESTIONS_OFF_MESSAGE)
+
+        guide.request_suggestion()
+
     def reset_suggestions(self, experiment: str | None, drawing_number: int) -> None:
         """
         Clear the shown pieces and every hidden candidate of the open AI drawing, and start generating from the beginning.
@@ -631,6 +675,13 @@ class AppController:
         Returns:
             None: No return value.
         """
+        # A guide clears its suggestions and is told in its next turn.
+        guide = self._find_guide(experiment, drawing_number)
+        if guide is not None:
+            self._suggestion_resets += 1
+            guide.reset()
+            return
+
         # End the visible pieces, then replace the runner with a new one, which starts with a fresh batch.
         drawing, runner = self._find_runner(experiment, drawing_number)
         self._suggestion_resets += 1 + count_sketch_resets(runner.describe().sketch_change)
@@ -649,6 +700,8 @@ class AppController:
         self.generation_paused = paused
         if self._runner is not None:
             self._runner.set_paused(paused)
+        if self._guide is not None:
+            self._guide.set_paused(paused)
 
     def save_guidance_prompt(self, guidance_prompt: str, experiment: str | None, drawing_number: int) -> None:
         """
@@ -667,6 +720,8 @@ class AppController:
         version = drawing.save_guidance_prompt(guidance_prompt)
         if self._runner is not None:
             self._runner.adopt_prompt(version, guidance_prompt)
+        if self._guide is not None:
+            self._guide.set_guidance(guidance_prompt)
 
     def _build_reveal_view(self, drawing: GuidedDrawing, lasso: int, outcome: RevealOutcome, reveal: int | None) -> RevealView:
         """
@@ -705,6 +760,10 @@ class AppController:
         Returns:
             RevealView: Revealed, preparing while the lasso waits, or unavailable when the generator stopped.
         """
+        # A guide suggests on its own, so a lasso only explains how to ask it.
+        if self._find_guide(experiment, drawing_number) is not None:
+            raise InvalidLassoError(GUIDE_LASSO_MESSAGE)
+
         # Check the tab, the frame, and the loop before capturing anything.
         drawing, runner = self._find_runner(experiment, drawing_number)
         self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
@@ -782,6 +841,11 @@ class AppController:
         Returns:
             int | None: Number of the dismissed reveal, or None when the click hit no piece.
         """
+        # A right click hides the guide's suggestion under it, which hide_piece_at may already have done.
+        guide = self._find_guide(experiment, drawing_number)
+        if guide is not None:
+            return 1 if guide.dismiss_at(x, y) is not None else None
+
         # A click on a visible piece hides it and ends its window, with a capture taken only on a hit. A piece hidden ahead
         # by hide_piece_at comes back when its dismissal cannot be recorded.
         drawing, _ = self._find_runner(experiment, drawing_number)
@@ -815,6 +879,10 @@ class AppController:
         Returns:
             int | None: Number of the hidden piece, or None when the click hit no piece.
         """
+        guide = self._find_guide(experiment, drawing_number)
+        if guide is not None:
+            return 1 if guide.dismiss_at(x, y) is not None else None
+
         drawing, _ = self._find_runner(experiment, drawing_number)
         return drawing.hide_piece_at(x, y)
 
@@ -836,6 +904,9 @@ class AppController:
         Returns:
             RevealView | None: The next piece's outcome, or None when the click hit no piece.
         """
+        if self._find_guide(experiment, drawing_number) is not None:
+            return None
+
         drawing, _ = self._find_runner(experiment, drawing_number)
         hit = drawing.find_piece_at(x, y)
         if hit is None:
@@ -849,6 +920,11 @@ class AppController:
         """
         Return the ID of the newest hidden candidate, or None without one, so the hidden images view sees a new one arrive.
         """
+        guide = self._guide
+        if guide is not None:
+            turns = guide.describe().turns
+            return f"turn-{turns}" if turns else None
+
         runner = self._runner
         pool = runner.snapshot() if runner is not None else ()
         return pool[-1].id if pool else None
@@ -864,6 +940,11 @@ class AppController:
             tuple[np.ndarray | None, int]: The RGB image cropped to the canvas and its 1-based position, or None and 0
                 without hidden images.
         """
+        # With a guide, show the view it saw last with its suggestions.
+        guide = self._guide
+        if guide is not None:
+            return guide.show_latest_turn()
+
         # Read the pool's images as generated, cropped to the canvas, newest first.
         runner = self._runner
         pool = list(reversed(runner.snapshot())) if runner is not None else []
@@ -884,8 +965,20 @@ class AppController:
         Returns:
             CandidateStatusView: The runner's state, pool, latest lasso outcome, visible pieces, and problem.
         """
-        # Without an open drawing's runner there is nothing to report.
+        # A guide reports a running turn as generating, its suggestions as the pool, and its judgment as the light.
         drawing = self._find_open_drawing()
+        guide = self._guide
+        if drawing is not None and guide is not None:
+            status = guide.describe()
+            state = (RunnerState.UNAVAILABLE if status.stopped else
+                     RunnerState.GENERATING if status.thinking_seconds is not None else RunnerState.IDLE)
+            return CandidateStatusView(state=state, job_kind=None, pool_count=status.shown, pool_size=status.max_suggestions,
+                                       job_seconds=status.thinking_seconds, typical_job_seconds=status.typical_turn_seconds,
+                                       latest_lasso=None, latest_outcome=None, visible_reveals=status.shown,
+                                       problem=status.problem, sketching=status.sketching,
+                                       suggestion_resets=self._suggestion_resets, guided=True)
+
+        # Without an open drawing's runner there is nothing to report.
         runner = self._runner
         if drawing is None or runner is None:
             return CandidateStatusView(state=None, job_kind=None, pool_count=0, latest_lasso=None, latest_outcome=None,
@@ -1102,6 +1195,11 @@ class AppController:
             if drawing is None:
                 flattened = flatten_shading(canvas.pixels)
                 return encode_grayscale_png(flattened, "preview.png", "The sketch preview cannot be encoded as PNG.")[1]
+
+            # A guide keeps the newest canvas for its next turn, and its suggestions replace the reveals' overlay.
+            guide = self._guide
+            if guide is not None:
+                return drawing.compose_preview(canvas, guide.draw_overlay(canvas))
 
             preview = drawing.compose_preview(canvas)
 

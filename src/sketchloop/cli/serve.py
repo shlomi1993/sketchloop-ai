@@ -22,6 +22,7 @@ from sketchloop.components import (make_candidate_generator, make_evaluator, mak
                                    make_reveal_params, make_store)
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import StudyCondition
+from sketchloop.guide import GuideFactory, find_guide_class
 from sketchloop.hands import HandDetector, PalmDetector, StillPalmFilter
 from sketchloop.settings import Settings, UiSettings
 
@@ -48,6 +49,30 @@ def make_hand_detector(settings: Settings, console: Console) -> HandDetector | N
         return None
 
 
+def make_guide_factory(settings: Settings) -> tuple[GuideFactory, str] | None:
+    """
+    Load the AI guide that [debug] guide chooses, and return what makes each AI drawing's guide and the page's warning, or
+    None for hidden candidates.
+
+    Args:
+        settings (Settings): Effective settings.
+
+    Returns:
+        tuple[GuideFactory, str] | None: Makes a guide from a drawing's Initial prompt, canvas size, and folder, with the
+            warning that frames leave the machine, or None.
+    """
+    if settings.debug.guide is None:
+        return None
+
+    # Remote frames are allowed only for the owner's temporary debug drawings, never durable study recordings.
+    if not settings.debug.temporary_runs:
+        raise SketchLoopError("Remote guides are disabled for study recordings. Set debug.temporary_runs = true for your own trials.")  # noqa: E501
+
+    # The guide finds its command now, rather than at the first turn of a drawing.
+    guide_class = find_guide_class(settings.debug.guide)
+    return guide_class.prepare(settings.debug), guide_class.warning
+
+
 def make_controller(settings: Settings, console: Console) -> AppController:
     """
     Create the backend, candidate generator, and controller once.
@@ -59,6 +84,7 @@ def make_controller(settings: Settings, console: Console) -> AppController:
     Returns:
         AppController: Controller holding the loaded generator and a new session.
     """
+    guide = make_guide_factory(settings)
     store = make_store(settings.storage)
     generator, setup_seconds = make_configured_generator(settings, console)
 
@@ -70,7 +96,10 @@ def make_controller(settings: Settings, console: Console) -> AppController:
                          candidate_generator=make_candidate_generator(settings),
                          pool_policy=make_pool_policy(settings.candidates),
                          reveal_params=make_reveal_params(settings.candidates),
-                         hand_detector=make_hand_detector(settings, console))
+                         hand_detector=make_hand_detector(settings, console),
+                         guide_factory=guide[0] if guide is not None else None,
+                         guide_warning=guide[1] if guide is not None else "",
+                         allow_remote_guides=settings.debug.temporary_runs)
 
 
 def announce_study_mode(controller: AppController, console: Console) -> None:

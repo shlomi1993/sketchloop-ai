@@ -18,7 +18,9 @@ from sketchloop.capture import CameraCapture, CaptureSource, FileCapture
 from sketchloop.evaluation import Evaluator, NoOpEvaluator
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvaluator
 from sketchloop.experiments import ExperimentStore, FolderStore
+from sketchloop.experiments.approaches import list_approaches
 from sketchloop.generation import Generator
+from sketchloop.guide import Guide
 from sketchloop.preprocessing import MinimalPreprocessor, Preprocessor, StrokePreprocessor
 from sketchloop.reveal import RevealParams
 from sketchloop.settings import (CandidateSettings, CaptureSettings, PreprocessingSettings, Settings, SettingsError,
@@ -258,6 +260,7 @@ def check_component_names(settings: Settings, label: str) -> None:
         "storage.store": (settings.storage.store, STORES),
         "prompt_suggester.name": (settings.prompt_suggester.name, PROMPT_SUGGESTERS),
         "candidates.generator": (settings.candidates.generator, CANDIDATE_GENERATORS),
+        "debug.guide": (settings.debug.guide, list_approaches(Guide)),
     }
 
     # An unset mode or precision means the device default, so only a set one is checked.

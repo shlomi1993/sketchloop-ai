@@ -82,6 +82,7 @@ PREPARING_WAIT: Final = "This can take about half a minute."
 NO_SUGGESTION_STATUS: Final = "No suggestion for this area yet. Keep drawing or circle another area on the screen."
 NO_OTHER_STATUS: Final = "No other suggestion for this area yet. Keep drawing or circle another area on the screen."
 HIDE_HINT_STATUS: Final = "Click a suggestion on the screen to hide it, or circle another area with the mouse."
+GUIDE_STATUS: Final = "The guide suggests when you pause. Right click a suggestion to hide it, or press Suggest to ask now."
 UNAVAILABLE_STATUS: Final = "Suggestions are unavailable right now. Keep drawing."
 CIRCLE_AGAIN_STATUS: Final = "That circle did not arrive. Circle the area again on the screen with the mouse."
 FAKE_CANDIDATES_PREFIX: Final = "**Test shapes:** these come from the fake generator, not from AI."
@@ -248,6 +249,9 @@ def describe_suggestion_line(candidates: CandidateStatusView, is_fake: bool, wai
     outcome, visible = candidates.latest_outcome, candidates.visible_reveals
     if candidates.state == RunnerState.UNAVAILABLE or outcome == RevealOutcome.UNAVAILABLE:
         return UNAVAILABLE_STATUS
+
+    if candidates.guided:
+        return GUIDE_STATUS
 
     if outcome == RevealOutcome.PREPARING:
         return describe_preparing(waited_seconds)
@@ -493,7 +497,7 @@ def build_study_drawing_outputs(view: DrawingView | None, candidates: CandidateS
     # Show Another suggestion and the lasso layer only in an open drawing with AI, removed everywhere else.
     is_open = is_drawing_open(view)
     shows_ai = offers_ai_help(view)
-    has_lasso = shows_ai and candidates is not None and candidates.latest_lasso is not None
+    has_lasso = shows_ai and candidates is not None and (candidates.latest_lasso is not None or candidates.guided)
     another = gr.Button(visible=shows_ai, interactive=has_lasso)
     sketch_update: dict[str, object] = {"value": None} if clear_sketch else {}
     sketch_view = gr.Image(elem_classes=[LASSO_CLASS] if shows_ai else [], **sketch_update)
@@ -1033,7 +1037,7 @@ class SketchPage:
 
         # Mark a waiting lasso, so ui.js keeps its outline until the suggestion or its absence shows.
         shows_ai = offers_ai_help(view)
-        has_lasso = shows_ai and candidates.latest_lasso is not None
+        has_lasso = shows_ai and (candidates.latest_lasso is not None or candidates.guided)
         pending = shows_ai and candidates.latest_outcome == RevealOutcome.PREPARING
         return (gr.Markdown(value=status, elem_classes=[LASSO_PENDING_CLASS] if pending else []),
                 gr.Button(visible=shows_ai, interactive=has_lasso), (status, shows_ai, has_lasso))
@@ -1286,8 +1290,16 @@ class SketchPage:
         Returns:
             tuple[object, ...]: The status, sketch view, Another suggestion, and its signature.
         """
+        # With an AI guide, Suggest asks it for a suggestion at once.
+        candidates = self.controller.describe_candidates()
+        if candidates.guided and shown_drawing is not None and shown_drawing[2]:
+            with report_on_page():
+                self.controller.request_guide_suggestion(shown_drawing[0], shown_drawing[1])
+
+            return self.show_after_reveal(choice, upload_path, rotation_degrees)
+
         # Another suggestion applies to the latest lasso, which only an open drawing with AI has.
-        lasso = self.controller.describe_candidates().latest_lasso
+        lasso = candidates.latest_lasso
         if shown_drawing is None or not shown_drawing[2] or lasso is None:
             raise gr.Error(STALE_DRAWING_MESSAGE if lasso is not None else CIRCLE_FIRST_MESSAGE)
 

@@ -970,12 +970,14 @@ class GuidedDrawing:
             self._overlay, self._visible, self._hiding = None, {}, set()
             return self._record
 
-    def compose_preview(self, canvas: PaperCanvas) -> bytes:
+    def compose_preview(self, canvas: PaperCanvas, overlay: np.ndarray | None = None) -> bytes:
         """
         Return an RGB PNG of the canvas with the visible reveals' overlay blended over it, or the canvas alone without one.
 
         Args:
             canvas (PaperCanvas): Current frame's paper-frame canvas at the drawing's canvas size.
+            overlay (np.ndarray | None, optional): RGBA overlay that replaces the reveals', such as a guide's suggestions, or
+                None for the reveals'. Defaults to None.
 
         Returns:
             bytes: PNG bytes of the preview.
@@ -987,7 +989,7 @@ class GuidedDrawing:
             raise ValueError(f"Preview canvas is {gray.shape[1]}x{gray.shape[0]}, not the drawing's {size[0]}x{size[1]}.")
 
         # Show the paper with shadows evened out, which only the display gets, since strokes are found apart from shading.
-        preview = blend_overlay(flatten_shading(gray), self._overlay)
+        preview = blend_overlay(flatten_shading(gray), overlay if overlay is not None else self._overlay)
         encoded, buffer = cv2.imencode(".png", cv2.cvtColor(preview, cv2.COLOR_RGB2BGR))
         if not encoded:
             raise SketchLoopError("The guided preview cannot be encoded as PNG.")

@@ -13,13 +13,27 @@ from sketchloop.app import AppController
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.cli import main
-from sketchloop.cli.serve import make_hand_detector
+from sketchloop.cli.serve import make_guide_factory, make_hand_detector
+from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import StudyCondition
 from sketchloop.settings import DebugSettings, ModelsSettings, Settings
 
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
+
+
+def test_guides_need_temporary_runs_and_a_registered_key() -> None:
+    """
+    A guide is refused for study recordings, and a key no guide registered is explained.
+    """
+    # Study recordings refuse any remote guide before its command is looked up.
+    with pytest.raises(SketchLoopError, match="disabled for study"):
+        make_guide_factory(Settings(debug=DebugSettings(guide="missing")))
+
+    # A guide removed from the catalog is explained with the registered ones.
+    with pytest.raises(SketchLoopError, match='debug.guide = "missing" names no registered guide'):
+        make_guide_factory(Settings(debug=DebugSettings(guide="missing", temporary_runs=True)))
 
 
 def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

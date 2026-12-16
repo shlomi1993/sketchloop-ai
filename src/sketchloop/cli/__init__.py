@@ -12,6 +12,7 @@ from sketchloop.cli.serve import launch_ui
 from sketchloop.cli.show import show_session
 from sketchloop.cli.study import run_study
 from sketchloop.domain import SketchLoopError
+import sketchloop.experiments.catalog  # noqa: F401  Registers the experiments the settings may name
 
 
 def main(argv: list[str] | None = None) -> int:
