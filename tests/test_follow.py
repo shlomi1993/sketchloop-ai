@@ -146,7 +146,7 @@ def test_alignment_failure_is_recorded(baseline_canvas: bytes) -> None:
 
 def test_find_occluders_ignores_strokes_and_soft_shadows() -> None:
     """
-    Thick strokes, a dense scribble, and a soft cast shadow are not occluders, while a sharp-edged hand of the same darkness is.
+    Strokes and a soft cast shadow are not occluders, even where it touches a sharp edge, while a sharp-edged hand is.
     """
     canvas = draw_canvas(True)
     cv2.rectangle(canvas, (20, 250), (120, 340), 40, 8)
@@ -161,6 +161,12 @@ def test_find_occluders_ignores_strokes_and_soft_shadows() -> None:
     cv2.ellipse(shade, (330, 230), (110, 80), 0, 0, 360, 1.0, -1)
     shadowed = (canvas * (1 - 0.25 * cv2.GaussianBlur(shade, (0, 0), 14))).astype(np.uint8)
     assert not find_occluders(shadowed).any(), "A soft cast shadow must not be taken for an occluder"
+
+    # Where the shadow touches something sharp, such as the table beside the sheet, only that side is masked.
+    touching = shadowed.copy()
+    touching[:, 380:] = int(canvas[5, 5] * 0.6)
+    masked = find_occluders(touching)
+    assert masked[230, 400] and not masked[200:260, 230:290].any(), "A shadow must not be masked for a sharp edge it touches"
 
     # The same darkness with a sharp edge is a hand on the paper.
     hand = canvas.copy()
