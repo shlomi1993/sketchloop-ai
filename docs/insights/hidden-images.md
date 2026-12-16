@@ -9,9 +9,9 @@ The owner proposed it after the stroke trials ([ADR 0031](../decisions/0031-hidd
 ## What was measured
 
 - **Speed:** with attention slicing, one 512 px image took about 13 s in quality mode and 2.9 s in fast mode on the M2 Pro, and the object-focused settings about 9 s. Images are made while the person draws, so a lasso usually finds one ready. A lasso with eight visible pieces took 0.57 s.
-- **Content:** with the whole paper in each image, wheels appeared on a car in all three seeds and a funnel or masts above a ship in every seed. Asking for a single object on a plain white background removed rooms and floors from every seed of a chair comparison, and the chair stayed on the strokes ([the T09b results](../results/t09b-hidden-candidates.md)).
+- **Content:** with the whole paper in each image, wheels appeared on a car in all three seeds and a funnel or masts above a ship in every seed. Asking for a single object on a plain white background removed rooms and floors from every seed of a chair comparison, and the chair stayed on the strokes ([the T09b results](../results/t09b-hidden-candidates.md)). The study objects still got gray, striped, or shadowed backgrounds until the paper around the drawing started from white, which left 1 to 2% of the paper's edge non-white instead of 99% ([the comparison](../results/t09b-object-focused-images.md)).
 - **Mechanics:** an unattended pilot dry run drove the study page with the real webcam and model through AI and no-AI drawings, lassos, Suggest, piece clicks, a Guidance edit, a reload, a stopped camera, Pause, Reset, Finish, `study summary`, and `study export`, with intact records. Real-model images reran byte-identical ([the pilot dry run](../results/t09b-pilot-dry-run.md)).
-- **Weak spots:** on a small sketch, reveals were weak, and no setting added armrests to the chair. Settings looser than a ControlNet scale of 0.7 moved and resized the object, which would break the lasso.
+- **Weak spots:** on a small sketch, reveals were weak, and armrests appeared on the chair in only some images. Settings looser than a ControlNet scale of 0.7 moved and resized the object, which would break the lasso.
 
 ## What it taught
 
