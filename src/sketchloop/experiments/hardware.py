@@ -49,14 +49,15 @@ def read_windows_cpu_name() -> str | Unavailable:
     """
     Read the processor name that Windows keeps in the registry for the first CPU.
     """
-    # Import winreg only here, since it exists only on Windows, and treat a missing key as unavailable.
-    try:
-        import winreg
+    # Import winreg only here, since it exists only on Windows, where read_cpu_name calls this, and treat a missing key as
+    # unavailable.
+    import winreg
 
-        windows_cpu_key: Final = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+    windows_cpu_key: Final = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+    try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, windows_cpu_key) as key:
             value, _ = winreg.QueryValueEx(key, "ProcessorNameString")
-    except (ImportError, OSError):
+    except OSError:
         return Unavailable("the Windows registry has no processor name")
 
     return value if isinstance(value, str) and value.strip() else Unavailable("the Windows registry processor name is empty")

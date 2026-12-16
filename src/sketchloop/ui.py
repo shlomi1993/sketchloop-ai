@@ -5,6 +5,7 @@ The Gradio browser page, a thin layer over AppController for webcam or upload ro
 import cv2
 import gradio as gr
 import json
+import math
 import numpy as np
 import threading
 import time
@@ -12,6 +13,7 @@ import webbrowser
 
 from base64 import b64encode
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -335,6 +337,51 @@ def describe_sketching_light(sketching: bool) -> str:
     return f'<div data-sketching="{"on" if sketching else "off"}"></div>'
 
 
+@contextmanager
+def report_on_page(*, as_warning: bool = False) -> Iterator[None]:
+    """
+    Show a typed or file failure in the block as the page's one-line error, or as a warning that lets the action finish.
+
+    Args:
+        as_warning (bool, optional): Show a warning and go on instead of stopping with an error. Defaults to False.
+
+    Returns:
+        Iterator[None]: Control for the block whose failures the page shows.
+    """
+    try:
+        yield
+    except (SketchLoopError, OSError) as error:
+        if not as_warning:
+            raise gr.Error(str(error)) from error
+
+        gr.Warning(str(error))
+
+
+def read_page_json(payload: str, unreadable: object = None) -> object:
+    """
+    Decode JSON that ui.js wrote, giving the unreadable value for a payload that is not JSON.
+
+    Args:
+        payload (str): JSON text from the page script.
+        unreadable (object, optional): Value to give for text that is not JSON. Defaults to None.
+
+    Returns:
+        object: The decoded value, or the unreadable value.
+    """
+    try:
+        return json.loads(payload)
+    except json.JSONDecodeError:
+        return unreadable
+
+
+def is_point(value: object) -> bool:
+    """
+    Tell whether a value is a pair of finite numbers, as ui.js writes a pointer position.
+    """
+    return isinstance(value, list) and len(value) == 2 and all(
+        isinstance(number, int | float) and math.isfinite(number) for number in value)
+
+
 def parse_pointer_payload(payload: str | None) -> PointerGesture | None:
     """
     Read the lasso or click the page script wrote, skipping lasso points without numbers.
@@ -345,19 +392,20 @@ def parse_pointer_payload(payload: str | None) -> PointerGesture | None:
     Returns:
         PointerGesture | None: The lasso points or click position by kind, or None for an empty or malformed payload.
     """
-    # Read the lasso or click ui.js wrote, skipping a lasso point without numbers, as from an image swapped mid-drag, and
-    # returning None for an empty box or anything else malformed.
-    try:
-        gesture = json.loads(payload or "")
-        if gesture["kind"] == "lasso":
-            points = [[int(point[0]), int(point[1])] for point in gesture["points"]
-                      if isinstance(point, list) and len(point) == 2 and all(isinstance(value, int | float) for value in point)]
-            return ("lasso", points) if len(points) >= 3 else None
-
-        if gesture["kind"] in ("click", "dismiss"):
-            return gesture["kind"], (int(gesture["x"]), int(gesture["y"]))
-    except (ValueError, TypeError, KeyError):
+    gesture = read_page_json(payload) if payload else None
+    if not isinstance(gesture, dict):
         return None
+
+    # Keep a lasso's points with two numbers, skipping one without, as from an image swapped mid-drag.
+    kind = gesture.get("kind")
+    if kind == "lasso" and isinstance(gesture.get("points"), list):
+        points = [[int(point[0]), int(point[1])] for point in gesture["points"] if is_point(point)]
+        return ("lasso", points) if len(points) >= 3 else None
+
+    # A click or a right click names one position.
+    position = [gesture.get("x"), gesture.get("y")]
+    if kind in ("click", "dismiss") and is_point(position):
+        return kind, (int(position[0]), int(position[1]))
 
     return None
 
@@ -637,10 +685,8 @@ class SketchPage:
             return self.show_canvas_orientation()
 
         # During a drawing, the change finishes it and opens the next drawing of the experiment in the new orientation.
-        try:
+        with report_on_page(as_warning=True):
             self.controller.set_canvas_orientation(orientation)
-        except SketchLoopError as error:
-            gr.Warning(str(error))
 
         return self.show_canvas_orientation()
 
@@ -660,14 +706,15 @@ class SketchPage:
         Returns:
             tuple[object, ...]: The shared focus area and an emptied change box.
         """
-        # During a drawing, the change finishes it and opens the next drawing of the experiment with the new area.
-        try:
-            area = json.loads(payload or "null")
-            self.controller.set_focus_area(None if area is None else tuple(area))
-        except (TypeError, ValueError):
+        # Ignore anything but null or a list, which ui.js never sends, and let the controller check the list's values.
+        area = read_page_json(payload or "null", unreadable=payload)
+        if area is not None and not isinstance(area, list):
             print(f"Study page: a focus area could not be read, so it was ignored: {payload!r}", flush=True)
-        except SketchLoopError as error:
-            gr.Warning(str(error))
+            return self.show_focus_area(), ""
+
+        # During a drawing, the change finishes it and opens the next drawing of the experiment with the new area.
+        with report_on_page(as_warning=True):
+            self.controller.set_focus_area(None if area is None else tuple(area))
 
         return self.show_focus_area(), ""
 
@@ -751,10 +798,8 @@ class SketchPage:
             raise gr.Error(FINISH_FIRST_MESSAGE)
 
         # An invalid or taken name or a blank Initial prompt is refused with one line, and the current session stays.
-        try:
+        with report_on_page():
             return self.controller.start_drawing(name or "", condition, initial_prompt=initial_prompt)
-        except (SketchLoopError, OSError) as error:
-            raise gr.Error(str(error)) from error
 
     def close_drawing(self, choice: str, upload_path: str | None, rotation_degrees: int, guidance_prompt: str | None,
                       prompt_suggestion_id: str | None) -> DrawingView:
@@ -776,12 +821,10 @@ class SketchPage:
         if sketch is None:
             raise gr.Error(NO_FRAME_MESSAGE)
 
-        try:
+        with report_on_page():
             return self.controller.finish_drawing(sketch, SketchSource(choice), rotation=int(rotation_degrees or 0),
                                                   frame_age_seconds=frame_age_seconds, guidance_prompt=guidance_prompt,
                                                   prompt_suggestion_id=prompt_suggestion_id)
-        except (SketchLoopError, OSError) as error:
-            raise gr.Error(str(error)) from error
 
     def record_capture_quietly(self, choice: str, upload_path: str | None, rotation_degrees: int,
                                upload_key: UploadCaptureKey | None) -> None:
@@ -922,10 +965,8 @@ class SketchPage:
         Save a Guidance prompt edit for the drawing this tab shows, so an old tab cannot change another experiment.
         """
         # Bind an edit to the drawing this tab shows, so an old tab cannot change another experiment.
-        try:
+        with report_on_page():
             self.controller.save_guidance_prompt(guidance_prompt or "", shown_drawing[0], shown_drawing[1])
-        except (SketchLoopError, OSError) as error:
-            raise gr.Error(str(error)) from error
 
     def save_guidance_prompt(self, guidance_prompt: str | None, shown_drawing: DrawingSignature) -> None:
         """
@@ -1425,10 +1466,8 @@ class SketchPage:
             raise gr.Error(STALE_DRAWING_MESSAGE)
 
         # A drawing without AI has no suggestions to reset, which the controller explains.
-        try:
+        with report_on_page():
             self.controller.reset_suggestions(shown_drawing[0], shown_drawing[1])
-        except SketchLoopError as error:
-            raise gr.Error(str(error)) from None
 
     def describe_stand_ins(self) -> str:
         """

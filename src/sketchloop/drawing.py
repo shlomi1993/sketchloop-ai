@@ -506,12 +506,12 @@ class GuidedDrawing:
         raw_path, canvas_path, filled_path = name_capture_files(number, captured.image.path)
         started = time.perf_counter()
         error = None
-        try:
-            if canvas is None:
+        if canvas is None:
+            try:
                 canvas = make_paper_canvas(captured.payload, rotation, self._record.canvas_width, self._record.canvas_height,
                                            stabilizer=self.sheet_stabilizer, focus_area=self.focus_area)
-        except Exception as caught:
-            error = caught
+            except Exception as caught:
+                error = caught
         timings = {CAPTURE_TIMING: captured.capture_seconds, SuggestionStage.CANVAS: time.perf_counter() - started}
         reveal_scores = self._score_reveals(canvas, seconds_since_start, timings)
 

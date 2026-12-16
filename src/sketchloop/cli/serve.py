@@ -8,7 +8,9 @@ import os
 import shutil
 import signal
 import tempfile
+import threading
 
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -116,12 +118,11 @@ def launch_ui(args: argparse.Namespace, console: Console) -> None:
     # Import Gradio only for this command, so the other commands start without loading it.
     from sketchloop.ui import launch_app
 
-    # Print every thread's stack on SIGUSR1, so a page stuck on a blocked handler can be diagnosed without stopping it.
-    # A captured stderr without a file descriptor, as under tests, cannot take the dump, so it is skipped there.
-    try:
-        faulthandler.register(signal.SIGUSR1, all_threads=True)
-    except (AttributeError, OSError, ValueError):
-        pass
+    # Print every thread's stack on SIGUSR1, which Windows lacks, so a page stuck on a blocked handler can be diagnosed
+    # without stopping it. A captured stderr without a file descriptor, as under tests, cannot take the dump.
+    if hasattr(signal, "SIGUSR1"):
+        with suppress(OSError, ValueError):
+            faulthandler.register(signal.SIGUSR1, all_threads=True)
 
     # With temporary runs, keep every record in a folder deleted at exit, so trying the page never adds to the runs folder.
     settings = args.settings
@@ -143,11 +144,10 @@ def launch_ui(args: argparse.Namespace, console: Console) -> None:
 
     # Stop on a terminate signal as on Ctrl+C, so the cleanup below runs and temporary runs are deleted. Only the main
     # thread can set a handler, and the previous one comes back after serving.
-    previous_terminate = signal.getsignal(signal.SIGTERM)
-    try:
+    previous_terminate = None
+    if threading.current_thread() is threading.main_thread():
+        previous_terminate = signal.getsignal(signal.SIGTERM)
         signal.signal(signal.SIGTERM, signal.default_int_handler)
-    except ValueError:
-        previous_terminate = None
 
     # Open the configured drawing, which the page shows as started, then serve until the person stops the server, and
     # stop any runner and the candidate generator's worker even when the drawing cannot open.

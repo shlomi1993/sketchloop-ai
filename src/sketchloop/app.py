@@ -1048,11 +1048,11 @@ class AppController:
         """
         Return the drawing's canvas of this frame, made by the preview or now, or None to let the drawing record a failure.
         """
-        # Any failure is left to the drawing, which keeps it in the capture's record.
+        # A frame without a readable sheet is left to the drawing, which keeps the failure in the capture's record.
         try:
             canvas_size = (drawing.record.canvas_width, drawing.record.canvas_height)
             return self._make_live_canvas(sketch, rotation, canvas_size, drawing.focus_area)
-        except Exception:
+        except (SketchLoopError, OSError, ValueError):
             return None
 
     def _watch_frame(self, runner: CandidateRunner, canvas: PaperCanvas, sketch: Path | np.ndarray, rotation: int,
