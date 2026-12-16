@@ -30,7 +30,7 @@ focus_area = [0.1665, 0.0512, 0.6898, 0.8434]  # fractions of the turned frame f
 # Claude Code and Anthropic may still keep the frames they received, also in session files on this machine.
 [debug]
 temporary_runs = true  # runs go to a temporary folder that is deleted when the server stops
-show_hidden_images = true  # show the latest view Claude saw, with its suggestions
+show_hidden_images = false  # true would show the latest view Claude saw, with its suggestions
 show_sketching_light = false  # off, since Claude judges drawing itself and the light misjudged poor light
 guide = "claude"
 guide_model = "opus"  # Sonnet answered faster with less precise placement
