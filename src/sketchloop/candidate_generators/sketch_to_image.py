@@ -19,14 +19,15 @@ from sketchloop.pausing import count_held_seconds
 from sketchloop.preprocessing import TARGET_LONG_SIDE_PIXELS
 
 
-PROMPT_TEMPLATE: Final = "sketch-image-v5"  # Name recorded with every candidate, bumped when the prompt or framing changes
+PROMPT_TEMPLATE: Final = "sketch-image-v6"  # Name recorded with every candidate, bumped when the prompt or framing changes
 OBJECT_STYLE: Final = "a single complete object, product design rendering, isolated on a plain white background"
-OBJECT_NEGATIVE_PROMPT: Final = ("room, interior, floor, wall, carpet, window, scenery, landscape, sky, background, people, "
-                                 "multiple objects")
+OBJECT_NEGATIVE_PROMPT: Final = ("shadow, cast shadow, reflection, water, sea, road, ground, room, interior, floor, wall, "
+                                 "carpet, window, scenery, landscape, sky, background, people, multiple objects")
 
 # Looser than the backend's defaults, so the model completes and adds parts beyond the strokes while keeping their place.
 # A trial on a chair sketch kept the chair on the strokes at these values, and a scale of 0.6 moved and resized it.
-SKETCH_CONTROLS: Final = {"conditioning_scale": 0.7, "control_end": 0.8}
+# White surroundings keep the room, floor, and shadows out, which the prompt alone did not on any study object.
+SKETCH_CONTROLS: Final = {"conditioning_scale": 0.7, "control_end": 0.8, "white_surroundings": True}
 
 LATENT_GRID: Final = 8  # Model input sides are multiples of this
 MIN_MODEL_SIDE: Final = 64  # Shortest model input side, for a long thin drawing

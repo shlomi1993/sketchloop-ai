@@ -6,6 +6,7 @@ import contextlib
 import cv2
 import numpy as np
 import pytest
+import torch
 import weakref
 
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any
 
 from repository_paths import EXAMPLE_SKETCH, MODELS_DIR
 from sketchloop.backends.diffusers import (DiffusersRunner, DiffusersSketchGenerator, GenerationBackendError, PipelineRunner,
-                                           TorchDevice, describe_torch_runtime, split_prompt)
+                                           TorchDevice, describe_torch_runtime, mask_surroundings, split_prompt)
 from sketchloop.candidate_generators.sketch_to_image import SketchToImageCandidateGenerator
 from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.preprocessing import preprocess_sketch
@@ -100,6 +101,61 @@ def test_diffusers_refuses_float16_on_cpu_and_names_missing_weights(tmp_path: Pa
     message = str(raised.value)
     assert "stable-diffusion-v1-5" in message and "download_models.py" in message, f"Unhelpful error {message!r}"
     assert "\n" not in message, "The error must be a single line"
+
+
+def test_mask_surroundings_spares_the_drawing() -> None:
+    """
+    The mask is 0 over the drawing, fades over a share of its size, and is 1 on the paper beyond and on a blank sheet.
+    """
+    conditioning = np.zeros((200, 400), dtype=np.uint8)
+    cv2.rectangle(conditioning, (100, 50), (199, 99), 255, 1)
+    mask = mask_surroundings(conditioning)
+
+    # The 100 px drawing fades over 15 px, so 7 px outside it is partly white and 30 px outside it is white.
+    values = (mask[75, 150], mask[75, 230])
+    assert values == (0, 1), f"Expected 0 inside and 1 far outside, got {values}"
+    assert 0.3 < mask[75, 206] < 0.7, f"The edge must fade, got {mask[75, 206]}"
+    assert mask_surroundings(np.zeros((8, 8), np.uint8)).min() == 1, "A blank sheet must be all surroundings"
+
+
+def test_runner_starts_masked_areas_from_white() -> None:
+    """
+    The starting latents hold the white page only where the mask asks, repeat for a seed, and are absent without a mask.
+    """
+    calls: list[dict[str, Any]] = []
+
+    class StubPipeline:
+        """
+        Test-only pipeline whose white page encodes to 10 and whose first step keeps a quarter of the image's variance.
+        """
+        unet = SimpleNamespace(device="cpu", dtype=torch.float32)
+        tokenizer = None  # Never called, since these calls have no prompt
+        scheduler = SimpleNamespace(set_timesteps=lambda steps: None, timesteps=[0], alphas_cumprod=[0.25])
+        vae = SimpleNamespace(device="cpu", dtype=torch.float32, config=SimpleNamespace(scaling_factor=1.0),
+                              encode=lambda page: SimpleNamespace(latent_dist=SimpleNamespace(
+                                  mode=lambda: torch.full((1, 4, page.shape[2] // 8, page.shape[3] // 8), 10.0))))
+
+        def __call__(self, **pipeline_kwargs: Any) -> SimpleNamespace:
+            """
+            Record the call and return one blank image.
+            """
+            calls.append(pipeline_kwargs)
+            return SimpleNamespace(images=[np.zeros((16, 32, 3))])
+
+    # Ask for white on the right half only, twice, then without a mask.
+    white_mask = np.zeros((16, 32), dtype=np.float32)
+    white_mask[:, 16:] = 1
+    runner = DiffusersRunner(StubPipeline(), torch)
+    for mask in (white_mask, white_mask, None):
+        runner(3, white_mask=mask, num_inference_steps=2)
+
+    # White adds half of its latent value, sqrt(0.25) * 10, over the same noise the seed gives.
+    noise = 0.75 ** 0.5 * torch.randn((1, 4, 2, 4), generator=torch.Generator("cpu").manual_seed(3))
+    added = calls[0]["latents"] - noise
+    assert torch.allclose(added[..., :2], torch.zeros(1), atol=1e-5), "The unmasked half must start from plain noise"
+    assert torch.allclose(added[..., 2:], torch.full((1,), 5.0), atol=1e-5), f"Expected white of 5, got {added[..., 2:]}"
+    assert torch.equal(calls[0]["latents"], calls[1]["latents"]), "The same seed must start from the same latents"
+    assert "latents" not in calls[2], "Without a mask the pipeline must draw its own noise"
 
 
 class FailingRunner(PipelineRunner):

@@ -31,6 +31,7 @@ from sketchloop.preprocessing import STROKE_CONTRAST
 CONDITIONING_LONG_SIDE_PIXELS: Final = 512
 LATENT_SIDE_MULTIPLE: Final = 8
 PROMPT_PART_TOKENS: Final = 75  # CLIP reads 77 tokens at a time, and each part's start and end take two
+SURROUNDINGS_FADE_SHARE: Final = 0.15  # Share of the drawing's longer side over which its surroundings fade to white
 LCM_LORA_WEIGHTS: Final = "pytorch_lora_weights.safetensors"
 MISSING_LIBRARY_MESSAGE: Final = "The real backends cannot import torch or diffusers. Run pip install -e . and retry."
 
@@ -191,6 +192,7 @@ class DiffusersRunner(PipelineRunner):
         """
         self._pipeline = pipeline
         self._torch = torch_module
+        self._white_latents: dict[tuple[int, int], Any] = {}  # Encoded white page per image height and width
 
     def count_prompt_parts(self, prompt: str) -> int:
         """
@@ -241,20 +243,64 @@ class DiffusersRunner(PipelineRunner):
         prompt_embeds, negative_prompt_embeds = (self._encode_parts(parts, part_count) for parts in prompts)
         return {**others, "prompt_embeds": prompt_embeds, "negative_prompt_embeds": negative_prompt_embeds}
 
-    def __call__(self, seed: int, **pipeline_kwargs: Any) -> np.ndarray:
+    def _encode_white_page(self, height: int, width: int) -> Any:
+        """
+        Encode a white image of the given size once, and keep it for later images.
+        """
+        if (height, width) not in self._white_latents:
+            vae = self._pipeline.vae
+            page = self._torch.ones((1, 3, height, width), device=vae.device, dtype=vae.dtype)
+            with self._torch.no_grad():
+                latents = vae.encode(page).latent_dist.mode() * vae.config.scaling_factor
+            self._white_latents[height, width] = latents.float().cpu()
+
+        return self._white_latents[height, width]
+
+    def _start_from_white(self, white_mask: np.ndarray, steps: int, generator: Any) -> Any:
+        """
+        Build starting noise that holds a faint white page where the mask asks, as a noised white image would.
+
+        Args:
+            white_mask (np.ndarray): Share of white per pixel, from 0 for plain noise to 1.
+            steps (int): Number of denoising steps, which decides the first step's noise level.
+            generator (Any): Seeded CPU Torch generator.
+
+        Returns:
+            Any: Starting latents on the CPU.
+        """
+        # Read how much of an image is left at the first step, which the model was trained to see through the noise.
+        scheduler = self._pipeline.scheduler
+        scheduler.set_timesteps(steps)
+        image_share = float(scheduler.alphas_cumprod[int(scheduler.timesteps[0])])
+
+        # Plain noise alone means mid-gray to Stable Diffusion, so it cannot paint a white background from the prompt.
+        height, width = white_mask.shape
+        white = self._encode_white_page(height, width)
+        noise = self._torch.randn(white.shape, generator=generator)
+        latent_size = (width // LATENT_SIDE_MULTIPLE, height // LATENT_SIDE_MULTIPLE)
+        mask = self._torch.from_numpy(cv2.resize(white_mask, latent_size, interpolation=cv2.INTER_AREA))
+        return image_share ** 0.5 * mask * white + (1 - image_share) ** 0.5 * noise
+
+    def __call__(self, seed: int, white_mask: np.ndarray | None = None, **pipeline_kwargs: Any) -> np.ndarray:
         """
         Generate one image, seeding a CPU generator, which Diffusers recommends for reproducibility across devices.
 
         Args:
             seed (int): Seed for this candidate's random generator.
+            white_mask (np.ndarray | None): Share of white per pixel to start from, or None for plain noise.
             **pipeline_kwargs (Any): Keyword arguments for the Diffusers pipeline call.
 
         Returns:
             np.ndarray: RGB image of shape (height, width, 3) with values in [0, 1].
         """
-        # Wait at the thread's step gate between denoising steps, so a paused image holds mid-way and resumes from there.
         pipeline_kwargs = self._encode_long_prompts(pipeline_kwargs)
         generator = self._torch.Generator(TorchDevice.CPU).manual_seed(seed)
+        if white_mask is not None:
+            latents = self._start_from_white(white_mask, pipeline_kwargs["num_inference_steps"], generator)
+            unet = self._pipeline.unet
+            pipeline_kwargs = {**pipeline_kwargs, "latents": latents.to(unet.device, unet.dtype)}
+
+        # Wait at the thread's step gate between denoising steps, so a paused image holds mid-way and resumes from there.
         if find_step_gate() is not None and accepts_step_callback(self._pipeline):
             pipeline_kwargs = {**pipeline_kwargs, "callback_on_step_end": wait_between_steps}
         return self._pipeline(**pipeline_kwargs, generator=generator, output_type="np").images[0]
@@ -387,6 +433,28 @@ def scribble_conditioning(sketch_payload: bytes) -> np.ndarray:
     return np.where(strokes, 255, 0).astype(np.uint8)
 
 
+def mask_surroundings(conditioning: np.ndarray) -> np.ndarray:
+    """
+    Mark the paper around a drawing, so it can start white while the object and the parts beside it start from plain noise.
+
+    Args:
+        conditioning (np.ndarray): White strokes on black.
+
+    Returns:
+        np.ndarray: float32 mask, 0 over the strokes' convex hull, rising to 1 away from it, and 1 without strokes.
+    """
+    points = cv2.findNonZero(conditioning)
+    if points is None:
+        return np.ones(conditioning.shape, dtype=np.float32)
+
+    # Fade over a share of the drawing's longer side, so a small drawing keeps as much room for new parts as a large one.
+    hull = np.full(conditioning.shape, 255, dtype=np.uint8)
+    cv2.fillConvexPoly(hull, cv2.convexHull(points), 0)
+    fade_pixels = max(1.0, SURROUNDINGS_FADE_SHARE * max(cv2.boundingRect(points)[2:]))
+    distance = cv2.distanceTransform(hull, cv2.DIST_L2, cv2.DIST_MASK_5)
+    return np.clip(distance / fade_pixels, 0, 1).astype(np.float32)
+
+
 def encode_rgb_png(image: np.ndarray) -> tuple[bytes, int, int]:
     """
     Encode a pipeline image with values in [0, 1] as an 8-bit RGB PNG.
@@ -468,7 +536,8 @@ class DiffusersSketchGenerator(Generator):
             ControlSpec(name="guidance_scale", kind=ControlKind.FLOAT, minimum=0, maximum=20, default=settings.guidance_scale),
             ControlSpec(name="conditioning_scale", kind=ControlKind.FLOAT, minimum=0, maximum=2, default=1.0),
             *((ControlSpec(name="control_end", kind=ControlKind.FLOAT, minimum=0, maximum=1, default=1.0),)
-              if self.GUIDES_STEP_SHARE else ())
+              if self.GUIDES_STEP_SHARE else ()),
+            ControlSpec(name="white_surroundings", kind=ControlKind.BOOL, default=False)
         )
         supports_negative_prompt = self.mode == GenerationMode.QUALITY
         self._capabilities = GeneratorCapabilities(controls=controls, max_candidates=8,
@@ -595,6 +664,10 @@ class DiffusersSketchGenerator(Generator):
         # Let the sketch guide only the first share of the steps when asked, so later steps may add parts beyond the strokes.
         if "control_end" in controls:
             pipeline_kwargs["control_guidance_end"] = controls["control_end"]
+
+        # Start the paper around the drawing from white when asked, so the model paints the object and not an environment.
+        if controls["white_surroundings"]:
+            pipeline_kwargs["white_mask"] = mask_surroundings(conditioning)
 
         # Pass a negative prompt only when one was given, since the fast mode does not support it.
         if request.guidance.negative_prompt is not None:

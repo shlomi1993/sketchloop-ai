@@ -41,9 +41,12 @@ def test_generator_draws_the_whole_paper(recording_runner: type[PipelineRunner])
     sent = (call["prompt"], call["seed"], call["width"], call["height"])
     assert sent == (f"a car, two wheels, {OBJECT_STYLE}", 7, 512, 360), f"Unexpected backend call {sent}"
 
-    # It asks for the object alone, without a room or scenery, with the strokes guiding loosely and for most steps.
+    # It asks for the object alone, without a room or scenery, with the strokes guiding loosely and for most steps, and
+    # starts the paper's corner white but not the drawing.
     looser = (call["negative_prompt"], call["controlnet_conditioning_scale"], call["control_guidance_end"])
     assert looser == (OBJECT_NEGATIVE_PROMPT, 0.7, 0.8), f"Unexpected object request {looser}"
+    white_mask = call["white_mask"]
+    assert (white_mask[-1, -1], white_mask[120, 160]) == (1, 0), "Only the paper around the drawing must start white"
     model_input = cv2.imdecode(np.frombuffer(candidate.payloads["input.png"], np.uint8), cv2.IMREAD_GRAYSCALE)
     assert model_input.shape == (360, 512), f"The model input must be the scaled paper, got {model_input.shape}"
 
