@@ -13,13 +13,15 @@ import venv
 from collections.abc import Callable
 from pathlib import Path
 
+from repository_paths import INSTALLER
+
 
 @pytest.fixture
 def run_command() -> Callable[..., None]:
     """
     Load the installer's run helper, since install.py is a script outside the package.
     """
-    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "install.py"))["run"]
+    return runpy.run_path(str(INSTALLER))["run"]
 
 
 def test_failed_command_propagates(run_command: Callable[..., None]) -> None:
@@ -44,7 +46,7 @@ def test_refresh_existing_environment_prompt(tmp_path: Path) -> None:
     marker.write_text("preserved")
 
     # Refresh the prompt in place and check that nothing else was rebuilt.
-    installer = runpy.run_path(str(Path(__file__).resolve().parents[1] / "install.py"))
+    installer = runpy.run_path(str(INSTALLER))
     installer["update_environment_prompt"](environment)
     assert marker.read_text() == "preserved", "Refreshing the prompt must keep existing files"
     assert "prompt = 'sketchloop-ai'" in (environment / "pyvenv.cfg").read_text(), "pyvenv.cfg must get the new prompt"

@@ -8,13 +8,11 @@ import pytest
 
 from pathlib import Path
 
+from repository_paths import EXAMPLE_SKETCH, MODELS_DIR
 from sketchloop.backends.diffusers import GenerationBackendError, PipelineRunner
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
 from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.preprocessing import preprocess_sketch
-
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_t2i_adapter_maps_request(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
@@ -92,8 +90,8 @@ def test_t2i_adapter_real_model() -> None:
     """
     The real adapter model turns the example photo into one RGB candidate in fast mode.
     """
-    processed = preprocess_sketch((ROOT / "examples" / "sketch-photo.jpg").read_bytes())
-    generator = T2IAdapterSketchGenerator(ROOT / "models", mode="fast")
+    processed = preprocess_sketch(EXAMPLE_SKETCH.read_bytes())
+    generator = T2IAdapterSketchGenerator(MODELS_DIR, mode="fast")
     request = GenerationRequest(sketch=processed.image, guidance=Guidance(prompt="modern chair"), seed=0)
     output = generator.generate(request, processed.payload)
 

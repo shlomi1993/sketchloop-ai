@@ -22,9 +22,6 @@ from sketchloop.settings import DebugSettings, ModelsSettings, Settings
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 
-EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
-
-
 def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                     launches: list[tuple[AppController, dict[str, object]]]) -> None:
     """

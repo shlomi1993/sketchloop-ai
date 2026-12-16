@@ -9,6 +9,7 @@ import pytest
 from collections.abc import Sequence
 from pathlib import Path
 
+from repository_paths import MODELS_DIR
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.evaluation import EvaluationError
@@ -16,7 +17,6 @@ from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvalu
 from sketchloop.generation import GenerationOutput
 
 
-ROOT = Path(__file__).resolve().parents[2]
 SKETCH = ImageRef(path="sketch.png", width=8, height=8, mode="L", media_type="image/png", sha256="a" * 64)
 
 
@@ -140,12 +140,12 @@ def test_clip_describes_its_pinned_scores() -> None:
 
 
 @pytest.mark.model
-@pytest.mark.skipif(not (ROOT / "models" / CLIP_B32_MODEL.folder).is_dir(), reason="ViT-B/32 weights are not downloaded")
+@pytest.mark.skipif(not (MODELS_DIR / CLIP_B32_MODEL.folder).is_dir(), reason="ViT-B/32 weights are not downloaded")
 def test_clip_b32_real_model() -> None:
     """
     The real ViT-B/32 scores two fake candidates with finite similarities in the cosine range.
     """
     request, output = generate_candidates(2)
-    evaluator = ClipEvaluator(CLIP_B32_MODEL, ROOT / "models")
+    evaluator = ClipEvaluator(CLIP_B32_MODEL, MODELS_DIR)
     scores = evaluator.evaluate(output.result.candidates, output.payloads, request)
     assert len(scores) == 2 and all(-1.0 <= score <= 1.0 for score in scores.values()), f"Bad real scores {scores}"

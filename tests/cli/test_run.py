@@ -11,6 +11,7 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
+from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.capture import CapturedSketch, CaptureSource, FileCapture
 from sketchloop.cli import main
@@ -23,9 +24,6 @@ from sketchloop.settings import StorageSettings
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
-EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
 
 
 def test_cli_full_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

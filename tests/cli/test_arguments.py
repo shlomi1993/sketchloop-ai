@@ -8,15 +8,13 @@ import re
 from pathlib import Path
 from typing import Final
 
+from repository_paths import EXAMPLE_SKETCH
 from sketchloop.cli import main
 from sketchloop.cli.arguments import parse_args
 
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
-EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
 
 
 # Commands with one mistake each: the command, its extra flags, a settings file text or None, and the error it must print.

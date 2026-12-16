@@ -9,6 +9,7 @@ from pathlib import Path
 
 from rich.console import Console
 
+from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.diffusers import TorchPrecision
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.cli import main
@@ -20,9 +21,6 @@ from sketchloop.settings import Settings
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
-EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
 
 
 def list_round_seeds(runs_dir: Path) -> list[object]:

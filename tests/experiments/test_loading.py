@@ -8,6 +8,7 @@ import pytest
 from collections.abc import Callable
 from pathlib import Path
 
+from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.capture import load_sketch_file
 from sketchloop.domain import (Guidance, SketchSource, Unavailable, UnsupportedConfigurationError, record_no_selection,
@@ -23,7 +24,6 @@ from sketchloop.session import SketchSession
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 
-EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
 PromptMaker = Callable[..., PromptSuggestionRecord]  # Builds a shown prompt suggestion from its text and ID
 LegacyWriter = Callable[..., dict[str, object]]  # Writes the legacy drawing with stroke suggestions into a session folder
 

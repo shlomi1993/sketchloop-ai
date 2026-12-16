@@ -11,8 +11,9 @@ import subprocess
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
+from repository_paths import REPOSITORY_ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
+
 NUL = b"\0"
 
 # Label each pattern by what it suggests, so findings can be reported without echoing the match.
@@ -25,14 +26,14 @@ PATTERNS = {
 }
 
 
-def git(*args: str, root: Path = ROOT, stdin: bytes | None = None,
+def git(*args: str, root: Path = REPOSITORY_ROOT, stdin: bytes | None = None,
         allowed_exit_codes: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[bytes]:
     """
     Run Git in the repository and validate its exit code.
 
     Args:
         args (str): Git subcommand and arguments.
-        root (Path, optional): Repository directory. Defaults to ROOT.
+        root (Path, optional): Repository directory. Defaults to REPOSITORY_ROOT.
         stdin (bytes | None, optional): Bytes passed to standard input. Defaults to None.
         allowed_exit_codes (tuple[int, ...], optional): Accepted exit codes. Defaults to (0,).
 
@@ -46,7 +47,7 @@ def git(*args: str, root: Path = ROOT, stdin: bytes | None = None,
     return result
 
 
-def public_paths(root: Path = ROOT) -> list[str]:
+def public_paths(root: Path = REPOSITORY_ROOT) -> list[str]:
     """
     Include tracked and unignored untracked files; never traverse ignored data.
     """
@@ -157,12 +158,12 @@ def content_findings(data: bytes) -> list[str]:
     return [label for label, pattern in PATTERNS.items() if pattern.search(text)]
 
 
-def check(root: Path = ROOT) -> list[str]:
+def check(root: Path = REPOSITORY_ROOT) -> list[str]:
     """
     Collect publication findings from repository paths, working files, and staged blobs.
 
     Args:
-        root (Path, optional): Repository directory. Defaults to ROOT.
+        root (Path, optional): Repository directory. Defaults to REPOSITORY_ROOT.
 
     Returns:
         list[str]: Findings naming the worktree or index path and issue without quoting matched content.

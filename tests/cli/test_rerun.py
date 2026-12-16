@@ -8,6 +8,7 @@ import pytest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.diffusers import TorchDevice, TorchPrecision
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.cli import main
@@ -21,9 +22,6 @@ from sketchloop.settings import Settings
 
 # Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
-EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
 
 
 def refuse_generator(*args: object, **kwargs: object) -> None:

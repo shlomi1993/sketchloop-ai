@@ -4,12 +4,10 @@ Download the public reading-list articles into the ignored local articles folder
 
 import sys
 
-from pathlib import Path
 from urllib.request import urlretrieve
 
+from repository_paths import LOCAL_ARTICLES_DIR
 
-ROOT = Path(__file__).resolve().parents[1]
-TARGET_DIR = ROOT / "docs" / "articles" / "local"
 
 # Keep these PDFs local because their licenses restrict redistribution. See docs/PRIVACY.md.
 ARTICLES = {
@@ -27,10 +25,10 @@ def main() -> int:
     Returns:
         int: Process exit code, 0 when every paper is present.
     """
-    TARGET_DIR.mkdir(parents=True, exist_ok=True)
+    LOCAL_ARTICLES_DIR.mkdir(parents=True, exist_ok=True)
     failures = 0
     for name, url in ARTICLES.items():
-        target = TARGET_DIR / name
+        target = LOCAL_ARTICLES_DIR / name
 
         # Keep existing copies so reruns are quick and offline-safe.
         if target.exists():

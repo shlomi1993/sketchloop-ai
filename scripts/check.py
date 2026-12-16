@@ -12,7 +12,8 @@ import tomllib
 
 from urllib.parse import SplitResult, unquote, urlsplit
 
-from privacy_check import ROOT, main as privacy_main, public_paths
+from privacy_check import main as privacy_main, public_paths
+from repository_paths import REPOSITORY_ROOT
 
 
 def main() -> int:
@@ -29,7 +30,7 @@ def main() -> int:
     # Collect every file problem first so one run reports all of them.
     failures = []
     for name in public_paths():
-        path = ROOT / name
+        path = REPOSITORY_ROOT / name
 
         # Skip directories, deleted entries, and symlinks, which the privacy guard already reviews.
         if not path.is_file() or path.is_symlink():
@@ -55,11 +56,11 @@ def main() -> int:
 
                 # Reject targets that are missing or escape the repository root.
                 destination = (path.parent / unquote(parsed.path)).resolve()
-                if not destination.is_relative_to(ROOT) or not destination.exists():
+                if not destination.is_relative_to(REPOSITORY_ROOT) or not destination.exists():
                     failures.append(f"Broken/nonportable Markdown target in {name}: {target}")
 
     # Parse pyproject.toml so a malformed config fails here rather than inside pip or pytest.
-    with (ROOT / "pyproject.toml").open("rb") as stream:
+    with (REPOSITORY_ROOT / "pyproject.toml").open("rb") as stream:
         tomllib.load(stream)
 
     # Report all file problems together before running the slower tools.
@@ -69,11 +70,11 @@ def main() -> int:
 
     # Flush so this line appears before the subprocess output.
     print("Python syntax, TOML, and local Markdown targets passed.", flush=True)
-    if subprocess.run([sys.executable, "-m", "ruff", "check", "."], cwd=ROOT).returncode:
+    if subprocess.run([sys.executable, "-m", "ruff", "check", "."], cwd=REPOSITORY_ROOT).returncode:
         return 1
 
     # Run the test suite last and pass its exit code through.
-    result = subprocess.run([sys.executable, "-m", "pytest"], cwd=ROOT)
+    result = subprocess.run([sys.executable, "-m", "pytest"], cwd=REPOSITORY_ROOT)
     return result.returncode
 
 

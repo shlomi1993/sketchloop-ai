@@ -4,16 +4,12 @@ Tests of the benchmark statistics and the settings that vary between rounds.
 
 import pytest
 
-from pathlib import Path
-
+from repository_paths import EXAMPLE_SKETCH
 from sketchloop.capture import load_sketch_file
 from sketchloop.domain import Guidance, SketchSource, UnsupportedConfigurationError
 from sketchloop.experiments import BenchmarkPlan, MemoryStore, compute_statistics, summarize_benchmark
 from sketchloop.generation import Generator
 from sketchloop.session import SketchSession
-
-
-EXAMPLE_SKETCH = Path(__file__).resolve().parents[2] / "examples" / "sketch-photo.jpg"
 
 
 # The p95 of five values lies 80% of the way from the fourth to the fifth sorted value: 4 + 0.8 * (10 - 4).
