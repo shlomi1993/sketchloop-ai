@@ -6,6 +6,7 @@ from rich.console import Console
 
 from sketchloop.cli.arguments import Command, parse_args
 from sketchloop.cli.benchmark import run_benchmark
+from sketchloop.cli.config import serve_settings_page
 from sketchloop.cli.rerun import rerun_round
 from sketchloop.cli.run import run_session
 from sketchloop.cli.serve import launch_ui
@@ -34,6 +35,7 @@ def main(argv: list[str] | None = None) -> int:
         Command.START: launch_ui,
         Command.BENCHMARK: run_benchmark,
         Command.STUDY: run_study,
+        Command.CONFIG: serve_settings_page,
     }
 
     # Say which settings file applies before anything else, so a file found in the working folder is never a surprise.

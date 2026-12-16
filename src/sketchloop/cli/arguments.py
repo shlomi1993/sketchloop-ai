@@ -33,6 +33,7 @@ class Command(StrEnum):
     START = "start"
     BENCHMARK = "benchmark"
     STUDY = "study"
+    CONFIG = "config"
 
 
 class StudyAction(StrEnum):
@@ -296,6 +297,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ui_parser.add_argument("--show-hidden-images", action=argparse.BooleanOptionalAction, default=unset, help="show the open drawing's hidden candidate images below the experimenter controls. Defaults to off")  # noqa: E501
     ui_parser.add_argument("--show-sketching-light", action=argparse.BooleanOptionalAction, default=unset, help="show a light under the help icon that turns green while sketching is detected. Defaults to off")  # noqa: E501
     ui_parser.add_argument("--temporary-runs", action=argparse.BooleanOptionalAction, default=unset, help="save runs in a temporary folder that is deleted when the server stops. Defaults to off")  # noqa: E501
+
+    # Serve the page that edits the settings files.
+    config_parser = commands.add_parser(Command.CONFIG, help="edit the settings files in the browser", description="Create, change, and delete settings files on a local browser page.")  # noqa: E501
+    config_parser.add_argument("--folder", type=Path, default=Path("configs"), help="folder holding the settings files. Defaults to configs")  # noqa: E501
 
     # Export the study's final drawings under random codes, or summarize its drawings.
     study_parser = commands.add_parser(Command.STUDY, help="export or summarize the study drawings", description="Export the final study drawings for blinded rating, or summarize them.")  # noqa: E501

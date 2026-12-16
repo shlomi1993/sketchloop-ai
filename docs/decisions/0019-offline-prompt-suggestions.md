@@ -1,6 +1,6 @@
 # ADR 0019: Offline style prompt suggestions from the sketch
 
-Status: accepted, amended in the UI session (Florence-2-base, suggestions on request only, chosen with the backend) and in T10 (chosen in settings, with records)
+Status: withdrawn on 2026-12-16 at the owner's request, when the suggesters were removed ([ADR 0038](0038-settings-page.md)). Accepted before that, and amended in the UI session (Florence-2-base, suggestions on request only, chosen with the backend) and in T10 (chosen in settings, with records)
 
 ## Context
 

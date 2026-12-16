@@ -17,6 +17,29 @@ from sketchloop.experiments.records import (ROUND_FILE, SESSION_FILE, Experiment
 from sketchloop.experiments.serialization import round_to_dict, session_to_dict
 
 
+def write_bytes_atomic(path: Path, payload: bytes) -> None:
+    """
+    Write a file through a temporary one in the same folder, so a crash never leaves it half written.
+
+    Args:
+        path (Path): Target file.
+        payload (bytes): The whole new content.
+    """
+    # Flush to disk before the rename, so the replaced file is complete even after a power loss.
+    temporary = path.with_name(f"{path.name}.tmp")
+    try:
+        with temporary.open("wb") as file:
+            file.write(payload)
+            file.flush()
+            os.fsync(file.fileno())
+
+        os.replace(temporary, path)
+    except BaseException:
+        # Remove the partial temporary file, so a failed save leaves only the previous file.
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def write_json_atomic(path: Path, data: Mapping[str, object]) -> None:
     """
     Write JSON through a temporary file in the same folder, so a crash never leaves a half-written record.
@@ -25,21 +48,8 @@ def write_json_atomic(path: Path, data: Mapping[str, object]) -> None:
         path (Path): Target file.
         data (Mapping[str, object]): JSON-ready data.
     """
-    # Serialize in one call, which is several times faster than streaming the indented text, then flush to disk before the
-    # rename, so the replaced file is complete even after a power loss.
-    text = json.dumps(data, indent=2, allow_nan=False)
-    temporary = path.with_name(f"{path.name}.tmp")
-    try:
-        with temporary.open("w", encoding="utf-8") as file:
-            file.write(text)
-            file.flush()
-            os.fsync(file.fileno())
-
-        os.replace(temporary, path)
-    except BaseException:
-        # Remove the partial temporary file, so a failed save leaves only the previous record.
-        temporary.unlink(missing_ok=True)
-        raise
+    # Serialize in one call, which is several times faster than streaming the indented text.
+    write_bytes_atomic(path, json.dumps(data, indent=2, allow_nan=False).encode("utf-8"))
 
 
 def write_files(folder: Path, files: Mapping[str, bytes]) -> None:

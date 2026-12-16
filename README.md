@@ -65,13 +65,14 @@ sketchloop start --config configs/study.toml
    - A left click on a piece shows the next suggestion in its place, and a right click hides it.
 3. **Finish:** press **Finish Drawing** to save the final sketch.
 
-The page saves the sketch every second or two while a drawing is open. The **?** icon on the sketch shows the current status, and problems appear in a red popup. Everything runs on your machine and is served only to 127.0.0.1. See [the study guide](docs/STUDY-GUIDE.md) for the full procedure.
+The page saves the sketch every second while a drawing is open. The **?** icon on the sketch shows the current status, and problems appear in a red popup. Everything runs on your machine and is served only to 127.0.0.1. See [the study guide](docs/STUDY-GUIDE.md) for the full procedure.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `sketchloop start` | Open the browser page, also the default with no command |
+| `sketchloop config` | Create, change, and delete settings files in the browser |
 | `sketchloop study summary` | List the study drawings |
 | `sketchloop study export` | Export the final drawings under blind codes, keeping the key local |
 | `sketchloop dev run SKETCH --prompt TEXT` | Generate images from a sketch file in the terminal |
@@ -85,10 +86,13 @@ Add `--help` to any command for its options.
 
 Settings live in TOML files passed with `--config`. Flags override the file, and nothing is read without `--config`.
 
+Run `sketchloop config` to edit them in the browser. It shows only the settings that apply to what you choose, takes back any unsaved change, resets a section or the whole file to the defaults, and saves only files the app accepts.
+
 | File | Use it for |
 | --- | --- |
 | [configs/study.toml](configs/study.toml) | The user study, with the real models and the webcam |
-| [configs/example.toml](configs/example.toml) | The settings with their options. Copy it to `configs/local.toml` to start your own |
+| [configs/debug.toml](configs/debug.toml) | Trying the page, with a drawing already open and nothing kept |
+| [configs/example.toml](configs/example.toml) | Learning the settings, with the options beside each. It needs no webcam |
 
 [configs/README.md](configs/README.md) explains every settings file.
 

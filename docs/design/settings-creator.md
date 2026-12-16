@@ -1,65 +1,59 @@
-# Easier and more correct settings files
+# Settings page
 
-Status: first draft of 2026-12-16, **not approved**. The owner wants it planned better before anything is built. Nothing here is implemented.
+Status: implemented on 2026-12-16 and extended the same day with the rarely changed settings at the owner's request, with the decision in [ADR 0038](../decisions/0038-settings-page.md). It replaces a first draft that split the settings into a new file format.
 
 ## Goal
 
-A researcher can make a new settings file, or edit an existing one, without knowing every setting, and cannot save one whose settings conflict (R03, R07, R08). The owner wants a creator page for this, with the conflicts between settings resolved first, and finds a design that asks the user to understand the internals too complicated.
+A researcher can make or edit a settings file without knowing every setting, and cannot save one whose settings conflict (R03, R07, R08).
 
-## The problem today
+## The page
 
-- There are 52 settings, and nothing says which ones matter for a given file. `configs/example.toml` lists most of them without saying when each applies.
-- One choice, where suggestions come from, is spread over `generator.backend`, `candidates.generator`, and `debug.guide`.
-- Settings that do nothing are accepted in silence. With a guide, `[generator]` and `[candidates]` have no useful effect on the page, yet `candidates.generator = "sketch-to-image"` still loads the image model.
-- `[capture]`, `[run]`, and `[evaluator]` matter only to the `sketchloop dev` commands, and no command reads `[prompt_suggester]`.
-- A setting's meaning, choices, and limits are spread over code comments, tables in `settings.py`, the registries in `components.py`, and the example file.
+`sketchloop config` opens it. The list of files on the left, the last modified first, scrolls apart from the settings on the right, and no file is open until the person chooses one.
 
-## Draft plan
+1. **Suggestion approach:** hidden images or an online AI guide. Test shapes, which need no model, appear only for a file that already uses them, since they are for tests and not for drawing.
+2. **The settings of that choice:**
 
-### Part 1: remove the conflicts
-
-`[suggestions] method` replaces `candidates.generator` and `debug.guide`, and decides which sections a file may contain:
-
-| Method | Sections allowed |
+| Choice | Settings |
 | --- | --- |
-| `sketch-to-image` | `[generator]` and `[candidates]` |
-| `sketch-to-lines`, `fake` | `[candidates]` |
-| `claude`, `codex`, or any registered guide | `[guide]` |
+| Hidden images | What to make, the image engine, and its speed and number precision or its own options, when it has them. Line drawings have their own, so all three are gray then |
+| Online AI guide | Model, with the models of every registered guide in one list |
+| Test shapes, when offered | None |
 
-- A setting or flag that the method does not use is refused with a message that names it, rather than ignored.
-- `[generator.diffusers]` and `[generator.hailo]` are allowed only with the backends that use them.
-- `[guide]` takes over the `guide_*` settings of `[debug]`, shared by every guide.
-- No image model loads when a guide is chosen, and a guide without temporary runs is refused when the file is checked.
-- The files in `configs/` move to the new format. `[prompt_suggester]` and `configs/example.toml` are removed, since a file that sets everything would be invalid.
+3. **Settings of every file:** sketch source, paper orientation, paper size with Custom for other proportions, focus area, whether a drawing starts by itself with its name, condition, and Initial prompt, and whether records are deleted at the end or where they are saved.
+4. **Rarely changed settings**, in sections of their own:
 
-### Part 2: a creator page
+| Section | Shown |
+| --- | --- |
+| Camera | Always, including how often the drawing is saved |
+| Suggestions | With hidden images or test shapes |
+| Guide pace | With an online AI guide |
+| For developers | Always, as the hidden images or guide view and the sketching light |
 
-`sketchloop config` opens a local page, separate from the study page, so participants never see it.
+Every section folds under its title, which says how many of its settings differ from their defaults. Those of steps 2 and 3 start open, and the others folded. A button in the title gives the section its defaults. A setting with an unsaved change has a small button beside its value that takes the change back and names the saved value on hover. Pointing at a choice whose name does not say enough, such as Automatic, or reaching it with the keyboard, explains it. Reset all to defaults sets every setting on the page, the suggestion approach included, and writes nothing until Save. A new file starts with every setting at its default, and Duplicate copies another file.
 
-- The person starts from a new file or one in `configs/`, chooses the method, and sees only its settings, each with an explanation and its default. Less common settings are folded away.
-- The page checks while the person types with the app's own checks, previews the file, and saves only a valid one, in `configs/`.
-- Editing keeps comments and order. Overwriting asks first, and changing the method lists the settings that will be removed.
-- A new file holds only the values that differ from the defaults.
-- A newly registered guide or backend appears in the choices by itself.
+## Rules
 
-### Building it
+| Rule | Why |
+| --- | --- |
+| A guide always deletes its records when the server stops | Remote frames are never allowed in study records |
+| The folder for drawings appears only when they are kept, as a full path | It is unused otherwise, and a relative path leaves its start unclear |
+| A folder inside the project is written relative to the settings file | A tracked file must not name someone's home folder |
+| A drawing that starts by itself needs a valid name and a prompt | The server would not open it |
+| A listed setting is written only when it applies and differs from its default | A file shows what was really chosen |
+| A batch fits in the suggestions kept ready, and a pause lasts at least one look at the webcam | The server would refuse the file |
+| The paper fits the image engine | An engine with a fixed input size would fail on the first image |
+| An unusable file is listed with its problem and can only be deleted | Guessing at it could lose settings |
+| A value the page does not offer, such as an unlisted model, stays chosen | Opening a file must not change it |
+| A name must follow the experiment naming rules, and be free in any letter case | File systems on macOS and Windows ignore case |
 
-- Each setting's explanation, choices, and limits move to one place in `settings.py`, which the checks and the page share.
-- Reading and writing files is a module without page code. Writing uses `tomlkit`, which keeps comments and is already installed by Gradio.
-- The conflicts come first, then the file module, then the page, then an ADR and the documentation.
+## Parts
 
-## Alternatives discussed
+| Part | Holds |
+| --- | --- |
+| `settings_files.py` | `SettingsForm`, the rules, the line editing, and `SettingsFolder` |
+| `listed_settings.py` | The listed settings, when each applies, what their less obvious choices mean, and the paper sizes |
+| `settings_page.py` | `SettingsServer` and what the page may ask for |
+| `static/settings.html`, `.css`, `.js` | The page, which never decides what a choice writes |
+| `cli/config.py` | The command |
 
-- **Claude as a backend name:** a backend turns a sketch into an image, while a guide watches the paper and decides when to suggest, so the shared choice is the suggestion method. Hailo is a backend.
-- **Commands that write a template or ask questions in the terminal:** set aside as too complicated for the user, in favor of a page.
-- **Settings declared by each experiment's class:** removes the last experiment settings from the core, but was also found too complicated as presented.
-- **Editor completion from a schema, or files that extend another file:** possible additions, not chosen.
-
-## To settle before building
-
-- What the owner dislikes in this draft, and what the simplest flow for the user looks like.
-- Which few settings the page shows first, and which it folds away or leaves out.
-- Whether a file should hold only changed values, or every value it uses, so a study's file shows its full setup.
-- Whether settings for the `dev` commands belong in the same files and page.
-- Whether `configs/example.toml` and `[prompt_suggester]` go.
-- Whether the new format lands before the pilot, since it changes `configs/study.toml`.
+A new guide appears by itself with its `name`, `default_model`, and `list_models`, and a new experimental engine with its `label`, `note`, `settings_table`, and `max_side_pixels`.

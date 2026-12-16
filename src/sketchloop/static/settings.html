@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SketchLoop settings</title>
+    <link rel="icon" href="/icon.svg">
+    <link rel="stylesheet" href="/settings.css">
+    <script src="/settings.js"></script>
+</head>
+<body>
+    <div class="app">
+        <aside>
+            <div class="brand"><img src="/icon.svg" alt="" width="44" height="44">Settings</div>
+            <nav id="files" aria-label="Settings files"></nav>
+            <div class="foot"><button class="button" id="new-file" data-action="create">New settings file</button></div>
+        </aside>
+        <main>
+            <div id="scroll">
+                <div class="bar">
+                    <div class="segments" role="group" aria-label="Colors">
+                        <button data-theme-choice="light">Light</button>
+                        <button data-theme-choice="dark">Dark</button>
+                    </div>
+                </div>
+                <div id="page"></div>
+            </div>
+            <div id="save-bar" hidden>
+                <span id="save-note" role="status"></span>
+                <button class="quiet" data-action="undo">Undo</button>
+                <button class="button primary" data-action="save">Save</button>
+            </div>
+        </main>
+    </div>
+    <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+    <div id="tip" role="tooltip" hidden></div>
+    <div id="toast" role="status"></div>
+</body>
+</html>
