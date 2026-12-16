@@ -30,13 +30,15 @@ from sketchloop.experiments.online_guides.claude_guide import (GUIDANCE_EVENT, M
                                                                GuideSuggestion, ProcessFactory, make_stroke_map,
                                                                parse_guide_reply, track_drawing)
 from sketchloop.follow import find_occluders
-from sketchloop.guide import GuideStatus
+from sketchloop.guide import UNTRIED_NOTE, GuideModel, GuideStatus
 from sketchloop.preprocessing import flatten_shading
 
 
 CODEX_WARNING: Final = "Codex guides AI drawings: each view of the paper is sent to OpenAI. Use it only for your own test drawings."  # noqa: E501
 CODEX_COMMAND: Final = "codex"  # Codex CLI's command on the PATH
 CODEX_MODEL: Final = "gpt-6-sol"  # Model checked with Codex CLI's ChatGPT subscription catalog
+CODEX_MODEL_NOTES: Final = {CODEX_MODEL: "The one our trial used.", "gpt-6.1-sol": "The subscription refused it in our trial."}
+CATALOG_TIMEOUT_SECONDS: Final = 10.0  # Longest wait for Codex CLI to list its models
 CODEX_PROMPT_VERSION: Final = "codex-completion-v4"
 CODEX_PROMPT: Final = """You are a product designer sketching alongside a beginner. See their actual partial sketch and
 complete it into an inspiring, coherent design direction that they can choose to draw. Image generation takes time:
@@ -714,6 +716,25 @@ class CodexGuide(ClaudeGuide):
         Find the codex command on the PATH or as a file, or None when it is not installed.
         """
         return shutil.which(configured or CODEX_COMMAND)
+
+    @classmethod
+    def list_models(cls) -> tuple[GuideModel, ...]:
+        """
+        Return the models Codex CLI lists for this subscription, or the default alone when it cannot say.
+        """
+        # The catalog changes with Codex CLI, so it is asked each time, and a missing or failing CLI must not stop the page.
+        try:
+            reply = subprocess.run([CODEX_COMMAND, "debug", "models"], capture_output=True, timeout=CATALOG_TIMEOUT_SECONDS,
+                                   check=True, stdin=subprocess.DEVNULL)
+            listed = [model for model in json.loads(reply.stdout)["models"] if model["visibility"] == "list"]
+            names = {model["slug"]: model["display_name"].replace("-", " ").replace("GPT ", "GPT-") for model in listed}
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+            names = {}
+
+        # The default stays offered and comes first, also when the catalog hides it.
+        names = {CODEX_MODEL: names.pop(CODEX_MODEL, "GPT-6 Sol")} | names
+        return tuple(GuideModel(name=name, label=label, note=CODEX_MODEL_NOTES.get(name, UNTRIED_NOTE))
+                     for name, label in names.items())
 
     def _add_event(self, event: str, *, by_person: bool = False) -> None:
         """

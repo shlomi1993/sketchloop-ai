@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, TypeAlias
+from typing import TYPE_CHECKING, ClassVar, Final, TypeAlias
 
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments.approaches import Approach, list_approaches
@@ -18,6 +18,9 @@ from sketchloop.preprocessing import PaperCanvas
 
 if TYPE_CHECKING:
     from sketchloop.settings import DebugSettings
+
+
+UNTRIED_NOTE: Final = "Not tried yet."
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -35,11 +38,31 @@ class GuideStatus:
     stopped: bool  # Whether the guide gave up after failing turns in a row
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GuideModel:
+    """
+    A model a guide can run with, as the settings page offers it.
+    """
+    name: str  # Model name or alias [debug] guide_model takes
+    label: str  # Name people read
+    note: str = UNTRIED_NOTE  # What the project's trials showed
+
+
 class Guide(Approach, ABC):
     """
     Base class of a guide for one AI drawing, which the page feeds frames and page events and asks for its overlay.
     """
     warning: ClassVar[str]  # Page warning that frames leave the machine, shown while the guide is chosen
+    name: ClassVar[str]  # Provider name people read
+    default_model: ClassVar[str]  # Model used unless [debug] guide_model names another
+
+    @classmethod
+    @abstractmethod
+    def list_models(cls) -> tuple[GuideModel, ...]:
+        """
+        Return the models the guide can run with, always including its default.
+        """
+        ...
 
     @classmethod
     @abstractmethod

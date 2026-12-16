@@ -7,6 +7,7 @@ import json
 import numpy as np
 import os
 import pytest
+import subprocess
 import sys
 import time
 
@@ -490,3 +491,19 @@ def test_settings_make_a_codex_guide() -> None:
         assert guide.describe().max_suggestions == 2, "Shared guide settings were lost"
     finally:
         guide.close()
+
+
+@pytest.mark.parametrize(("catalog", "expected"), [
+    ('{"models": [{"slug": "new", "display_name": "New-One", "visibility": "list"},'
+     ' {"slug": "old", "display_name": "Old", "visibility": "hide"}]}', [("gpt-6-sol", "GPT-6 Sol"), ("new", "New One")]),
+    ("not json", [("gpt-6-sol", "GPT-6 Sol")]),
+], ids=["catalog", "unreadable"])
+def test_codex_models_come_from_its_catalog(monkeypatch: pytest.MonkeyPatch, catalog: str,
+                                            expected: list[tuple[str, str]]) -> None:
+    """
+    The settings page offers the models Codex CLI lists after the default, and the default alone when it cannot say.
+    """
+    reply = subprocess.CompletedProcess([], 0, stdout=catalog.encode())
+    monkeypatch.setattr(subprocess, "run", lambda *arguments, **options: reply)
+    models = [(model.name, model.label) for model in CodexGuide.list_models()]
+    assert models == expected, f"Expected {expected}, got {models}"

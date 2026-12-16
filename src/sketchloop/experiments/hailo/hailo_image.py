@@ -37,7 +37,7 @@ WORKER_SCRIPT: Final = Path(__file__).with_name("hailo_image_worker.py")
 SIDE_PIXELS: Final = 512  # The UNet's fixed 64x64 latent, so smaller sketches are padded with white paper
 LATENT_SCALE: Final = 0.18215  # SD 1.5's latent scaling, which the device decoder applies itself
 TIME_EMBEDDING_SIZE: Final = 320  # Sinusoidal timestep embedding the UNet's time layers take
-TOKENS: Final = 77  # CLIP's prompt length
+TOKENS: Final = 77  # CLIP's prompt length, which the compiled UNet fixes, so a longer prompt is cut
 
 
 def embed_timestep(timestep: float) -> np.ndarray:
@@ -112,6 +112,10 @@ class HailoImageGenerator(ExperimentalGenerator):
     SD 1.5 image-to-image from the sketch, with the UNet and decoder on a Hailo-10H and the rest on the host CPU.
     """
     key = "hailo-image"
+    label = "Stable Diffusion 1.5 on Hailo-10H"
+    note = "Needs the accelerator plugged in. Reads only about the first 40 words of the prompt, Guidance included."
+    settings_table = "generator.hailo"
+    max_side_pixels = SIDE_PIXELS
 
     def __init__(self, model_dir: Path, settings: HailoSettings) -> None:
         """
@@ -263,7 +267,8 @@ class HailoImageGenerator(ExperimentalGenerator):
         image = ImageRef(path="candidates/candidate-1.png", width=rgb.shape[1], height=rgb.shape[0], mode=ColorMode.RGB,
                          media_type="image/png", sha256=hashlib.sha256(payload).hexdigest())
         settings = {"scheduler": "EulerDiscreteScheduler", "resolution": f"{SIDE_PIXELS}x{SIDE_PIXELS}", "seeds": str(seed),
-                    "device": "hailo-10h", "text_encoder_device": "cpu"}
+                    "device": "hailo-10h", "text_encoder_device": "cpu",
+                    "prompt_truncated": len(self._host["tokenizer"](request.guidance.prompt).input_ids) > TOKENS}
         effective = EffectiveSettings(prompt=request.guidance.prompt, negative_prompt=request.guidance.negative_prompt,
                                       controls=controls | settings)
         result = GenerationResult(candidates=(Candidate(id=uuid.uuid4().hex, index=0, image=image, seed=seed),),

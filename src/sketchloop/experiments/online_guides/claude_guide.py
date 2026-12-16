@@ -27,7 +27,7 @@ from typing import IO, Final, Protocol
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments.stores import write_json_atomic
 from sketchloop.follow import find_occluders, make_darkness_map
-from sketchloop.guide import Guide, GuideFactory, GuideStatus
+from sketchloop.guide import Guide, GuideFactory, GuideModel, GuideStatus
 from sketchloop.preprocessing import PaperCanvas, decode_grayscale, flatten_shading
 from sketchloop.settings import DebugSettings
 
@@ -36,6 +36,12 @@ CLAUDE_WARNING: Final = "Claude guides AI drawings: each view of the paper is se
 CLAUDE_COMMAND: Final = "claude"  # Claude Code's command on the PATH
 CLAUDE_BUNDLED_COMMANDS: Final = ".vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"  # Under home
 CLAUDE_MODEL: Final = "opus"  # Model alias used unless debug.guide_model names another
+CLAUDE_MODELS: Final = (
+    GuideModel(name="opus", label="Opus", note="Best suggestions in our trial."),
+    GuideModel(name="sonnet", label="Sonnet", note="Faster in our trial, with less precise strokes."),
+    GuideModel(name="haiku", label="Haiku", note="Sparser suggestions in our trial."),
+    GuideModel(name="fable", label="Fable"),
+)
 GUIDE_PROMPT_VERSION: Final = "claude-guide-v2"
 GUIDE_PROMPT: Final = """You are a product design coach. A person with little drawing experience sketches a product on
 paper under a camera, and you guide them, turn by turn, toward a sketch a product designer would be proud of.
@@ -829,6 +835,13 @@ class ClaudeGuide(Guide):
         Find the CLI the guide runs, or None when it is not installed.
         """
         return find_claude_command(configured)
+
+    @classmethod
+    def list_models(cls) -> tuple[GuideModel, ...]:
+        """
+        Return the aliases Claude Code accepts, which always mean the newest model of each kind.
+        """
+        return CLAUDE_MODELS
 
     @classmethod
     def prepare(cls, settings: DebugSettings) -> GuideFactory:
