@@ -27,10 +27,6 @@ from sketchloop.preprocessing import decode_grayscale
 from sketchloop.session import SketchSession
 
 
-# Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
-pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
 LOWER_LASSO: Final = ((170, 225), (330, 225), (330, 340), (170, 340))  # Below the sheet's rectangle, where the fake adds a ring
 LegacyWriter = Callable[..., dict[str, object]]  # Writes the legacy drawing with stroke suggestions into a session folder
 PoolMaker = Callable[[CapturedSketch, Sequence[int]], list[PooledCandidate]]  # Pools one fake candidate per seed

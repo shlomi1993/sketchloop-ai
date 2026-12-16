@@ -20,7 +20,7 @@ from sketchloop.experiments import (MISSING_FRAME_AGE_REASON, MISSING_HARDWARE_R
 from sketchloop.session import SketchSession
 
 
-# Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
+# Run every test from its empty tmp_path, so relative paths such as runs/ never reach the repository.
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 

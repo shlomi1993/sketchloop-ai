@@ -20,10 +20,6 @@ from sketchloop.experiments import MISSING_SOURCE_REASON, load_session
 from sketchloop.settings import Settings
 
 
-# Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
-pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
 def refuse_generator(*args: object, **kwargs: object) -> None:
     """
     Fail the test if a command creates this generator.

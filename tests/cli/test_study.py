@@ -22,10 +22,6 @@ from sketchloop.experiments import KEY_FILE, DrawingStudy, ExportError, FolderSt
 from sketchloop.session import SketchSession
 
 
-# Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
-pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
 def run_study(arguments: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
     """
     Run a study subcommand and return its exit code and output.

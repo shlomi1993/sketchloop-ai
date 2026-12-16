@@ -13,10 +13,6 @@ from sketchloop.cli import main
 from sketchloop.cli.arguments import parse_args
 
 
-# Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
-pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
 # Commands with one mistake each: the command, its extra flags, a settings file text or None, and the error it must print.
 INVALID_OPTIONS: Final = (
     ("start", ["--backend", "fake", "--mode", "fast"], None, r"--mode needs a real backend, such as --backend diffusers"),

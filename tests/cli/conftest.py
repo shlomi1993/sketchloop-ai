@@ -7,8 +7,17 @@ import pytest
 import sys
 import types
 
+from pathlib import Path
+
 import sketchloop
 from sketchloop.app import AppController
+
+
+@pytest.fixture(autouse=True)
+def run_from_empty_folder(isolated_cwd: Path) -> None:
+    """
+    Run every command-line test from its empty tmp_path.
+    """
 
 
 @pytest.fixture

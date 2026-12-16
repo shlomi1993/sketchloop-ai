@@ -19,10 +19,6 @@ from sketchloop.experiments import BenchmarkPlan, load_session, summarize_benchm
 from sketchloop.settings import Settings
 
 
-# Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
-pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
 def list_round_seeds(runs_dir: Path) -> list[object]:
     """
     Return the first candidate seed of every round in the only session under the runs folder.
