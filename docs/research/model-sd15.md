@@ -20,7 +20,7 @@ An autoencoder (VAE) squeezes a 512×512 image into a 64×64×4 "latent". A UNet
 - Verified (Hugging Face file tree): the UNet alone is 3.44 GB in fp32 and 1.72 GB in fp16 safetensors. The repo also holds `.bin` and full-checkpoint files that must not be downloaded.
 - Verified ([Diffusers MPS guide](https://huggingface.co/docs/diffusers/main/en/optimization/mps)): use `pipe.to("mps")` and `enable_attention_slicing()` below 64 GB RAM. Batches "can crash or fail to work reliably", so iterate per image.
 - Verified ([Diffusers reproducibility guide](https://huggingface.co/docs/diffusers/main/en/using-diffusers/reusing_seeds)): use a fresh CPU `torch.Generator` per call, and determinism is "not guaranteed even with an identical seed". CPU and MPS outputs for the same seed will differ.
-- Inference: native size is 512 px (multiples of 8). Much larger sizes tend to duplicate objects. The 77-token CLIP limit truncates long prompts silently.
+- Inference: native size is 512 px (multiples of 8). Much larger sizes tend to duplicate objects. The 77-token CLIP limit truncates long prompts silently, so the in-process backends encode a longer prompt in parts of up to 75 tokens, broken between words, and join the embeddings. Each part is read on its own, so words in different parts influence each other less.
 - Inference: the safety checker blacks out flagged images. With design sketches, false positives are rare but possible. Disabling it must be recorded.
 
 ## Speed and memory (inference unless marked)

@@ -94,8 +94,8 @@ def test_generator_draws_over_the_strokes_and_records_its_settings(sheet_capture
     assert prompt.startswith("a simple black line drawing of a car, with two round wheels, "), f"Unexpected prompt {prompt!r}"
     assert candidate.effective.negative_prompt == NEGATIVE_PROMPT, f"Got {candidate.effective.negative_prompt!r}"
     controls = candidate.effective.controls
-    recorded = (controls["steps"], controls["executed_steps"], controls["prompt_tokens"], controls["prompt_truncated"])
-    assert recorded == (5, 4, len(prompt.split()) + 2, False), f"Unexpected recorded settings {recorded}"
+    recorded = (controls["steps"], controls["executed_steps"], controls["prompt_tokens"], controls["prompt_parts"])
+    assert recorded == (5, 4, len(prompt.split()) + 2, 1), f"Unexpected recorded settings {recorded}"
 
 
 def test_generator_failures_name_the_cause(sheet_capture: CapturedSketch) -> None:

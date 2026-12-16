@@ -28,6 +28,7 @@ from sketchloop.preprocessing import STROKE_CONTRAST
 # The scribble ControlNet works at 512 px, and Stable Diffusion needs sides divisible by 8.
 CONDITIONING_LONG_SIDE_PIXELS: Final = 512
 LATENT_SIDE_MULTIPLE: Final = 8
+PROMPT_PART_TOKENS: Final = 75  # CLIP reads 77 tokens at a time, and each part's start and end take two
 LCM_LORA_WEIGHTS: Final = "pytorch_lora_weights.safetensors"
 MISSING_LIBRARY_MESSAGE: Final = "The real backends cannot import torch or diffusers. Run pip install -e . and retry."
 
@@ -131,6 +132,12 @@ class PipelineRunner(ABC):
         """
         ...
 
+    def count_prompt_parts(self, prompt: str) -> int:
+        """
+        Count the parts the text encoder reads the prompt in, one unless the pipeline splits long prompts.
+        """
+        return 1
+
 
 def accepts_step_callback(pipeline: Any) -> bool:
     """
@@ -147,6 +154,30 @@ def wait_between_steps(pipeline: Any, step: int, timestep: Any, callback_kwargs:
     return callback_kwargs
 
 
+def split_prompt(tokenizer: Any, prompt: str) -> list[list[int]]:
+    """
+    Split a prompt into parts the CLIP text encoder can read whole, breaking between words.
+
+    Args:
+        tokenizer (Any): The pipeline's CLIP tokenizer.
+        prompt (str): Prompt of any length.
+
+    Returns:
+        list[list[int]]: Token IDs of each part without its start and end, with one empty part for a blank prompt.
+    """
+    parts: list[list[int]] = [[]]
+    for word in prompt.split():
+        # Start a new part when the word does not fit, cutting only a word longer than a whole part.
+        tokens = tokenizer(word, add_special_tokens=False).input_ids
+        for start in range(0, len(tokens), PROMPT_PART_TOKENS):
+            piece = tokens[start:start + PROMPT_PART_TOKENS]
+            if len(parts[-1]) + len(piece) > PROMPT_PART_TOKENS:
+                parts.append([])
+            parts[-1].extend(piece)
+
+    return parts
+
+
 class DiffusersRunner(PipelineRunner):
     """
     Runs a loaded Diffusers pipeline with a fresh CPU random generator per seed.
@@ -158,6 +189,55 @@ class DiffusersRunner(PipelineRunner):
         """
         self._pipeline = pipeline
         self._torch = torch_module
+
+    def count_prompt_parts(self, prompt: str) -> int:
+        """
+        Count the parts the text encoder reads the prompt in, each up to 75 tokens.
+        """
+        return len(split_prompt(self._pipeline.tokenizer, prompt))
+
+    def _encode_parts(self, parts: list[list[int]], part_count: int) -> Any:
+        """
+        Encode each part on its own and join them into one text embedding.
+
+        Args:
+            parts (list[list[int]]): Token IDs of each part.
+            part_count (int): Parts to fill with empty ones, so both prompts come out equally long.
+
+        Returns:
+            Any: Tensor of shape (1, 77 * part_count, embedding size).
+        """
+        # Wrap each part in the start and end tokens and pad it to the encoder's length, as Diffusers does for one part.
+        tokenizer, encoder = self._pipeline.tokenizer, self._pipeline.text_encoder
+        rows = []
+        for part in parts + [[]] * (part_count - len(parts)):
+            padding = [tokenizer.pad_token_id] * (PROMPT_PART_TOKENS - len(part))
+            rows.append([tokenizer.bos_token_id, *part, tokenizer.eos_token_id, *padding])
+
+        with self._torch.no_grad():
+            embeddings = encoder(self._torch.tensor(rows, device=encoder.device))[0]
+        return embeddings.reshape(1, -1, embeddings.shape[-1])
+
+    def _encode_long_prompts(self, pipeline_kwargs: dict[str, Any]) -> dict[str, Any]:
+        """
+        Replace prompts too long for the text encoder with embeddings of all their parts, which Diffusers would cut instead.
+
+        Args:
+            pipeline_kwargs (dict[str, Any]): Pipeline arguments with the prompts as text.
+
+        Returns:
+            dict[str, Any]: The same arguments when both prompts fit, or with embeddings in place of the text.
+        """
+        texts = [pipeline_kwargs.get(name) or "" for name in ("prompt", "negative_prompt")]
+        prompts = [split_prompt(self._pipeline.tokenizer, text) for text in texts]
+        part_count = max(len(parts) for parts in prompts)
+        if part_count == 1:
+            return pipeline_kwargs
+
+        # The pipeline takes either text or embeddings, and needs both embeddings at the same length.
+        others = {name: value for name, value in pipeline_kwargs.items() if name not in ("prompt", "negative_prompt")}
+        prompt_embeds, negative_prompt_embeds = (self._encode_parts(parts, part_count) for parts in prompts)
+        return {**others, "prompt_embeds": prompt_embeds, "negative_prompt_embeds": negative_prompt_embeds}
 
     def __call__(self, seed: int, **pipeline_kwargs: Any) -> np.ndarray:
         """
@@ -171,6 +251,7 @@ class DiffusersRunner(PipelineRunner):
             np.ndarray: RGB image of shape (height, width, 3) with values in [0, 1].
         """
         # Wait at the thread's step gate between denoising steps, so a paused image holds mid-way and resumes from there.
+        pipeline_kwargs = self._encode_long_prompts(pipeline_kwargs)
         generator = self._torch.Generator(TorchDevice.CPU).manual_seed(seed)
         if find_step_gate() is not None and accepts_step_callback(self._pipeline):
             pipeline_kwargs = {**pipeline_kwargs, "callback_on_step_end": wait_between_steps}
@@ -559,6 +640,7 @@ class DiffusersSketchGenerator(Generator):
             "resolution": resolution,
             "seeds": " ".join(str(candidate.seed) for candidate in candidates),
             "safety_checker": False,
+            "prompt_parts": self._runner.count_prompt_parts(request.guidance.prompt),
         }
         return EffectiveSettings(prompt=request.guidance.prompt, negative_prompt=request.guidance.negative_prompt,
                                  controls=controls | settings | self._runtime)

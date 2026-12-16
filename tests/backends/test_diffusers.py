@@ -2,6 +2,7 @@
 Tests of the diffusers backend with an injected pipeline, plus one opt-in real-model test.
 """
 
+import contextlib
 import cv2
 import numpy as np
 import pytest
@@ -11,8 +12,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from repository_paths import EXAMPLE_SKETCH, MODELS_DIR
-from sketchloop.backends.diffusers import (DiffusersSketchGenerator, GenerationBackendError, PipelineRunner, TorchDevice,
-                                           describe_torch_runtime)
+from sketchloop.backends.diffusers import (DiffusersRunner, DiffusersSketchGenerator, GenerationBackendError, PipelineRunner,
+                                           TorchDevice, describe_torch_runtime, split_prompt)
 from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.preprocessing import preprocess_sketch
 
@@ -137,6 +138,88 @@ def test_diffusers_reports_model_load(monkeypatch: pytest.MonkeyPatch, recording
         failing.generate(request, payload)
     notes = getattr(raised.value, "__notes__", [])
     assert notes == ["Model load took 7.00 s before generation failed."], f"Expected the load time note, got {notes}"
+
+
+START, END, PAD = 900, 901, 902  # Special tokens of the stand-in tokenizer
+
+
+class WordTokenizer:
+    """
+    Test-only tokenizer that reads a word such as "3,4" as the tokens 3 and 4.
+    """
+    bos_token_id, eos_token_id, pad_token_id = START, END, PAD
+
+    def __call__(self, text: str, add_special_tokens: bool) -> SimpleNamespace:
+        """
+        Return the numbers in the text as its tokens.
+        """
+        return SimpleNamespace(input_ids=[int(number) for word in text.split() for number in word.split(",")])
+
+
+class WordEncoder:
+    """
+    Test-only text encoder that returns each token as its own embedding of size one.
+    """
+    device = "cpu"
+
+    def __call__(self, rows: np.ndarray) -> tuple[np.ndarray]:
+        """
+        Return the rows of tokens, refusing any length but the 77 CLIP takes.
+        """
+        assert rows.shape[1] == 77, f"CLIP takes 77 tokens, got {rows.shape[1]}"
+        return (rows[:, :, None],)
+
+
+class WordPipeline:
+    """
+    Test-only stand-in for a loaded pipeline, whose tokens are the numbers in the prompt and whose embeddings are the tokens.
+    """
+
+    def __init__(self) -> None:
+        """
+        Start with no recorded calls.
+        """
+        self.calls: list[dict[str, Any]] = []
+        self.text_encoder = WordEncoder()
+        self.tokenizer = WordTokenizer()
+
+    def __call__(self, **pipeline_kwargs: Any) -> SimpleNamespace:
+        """
+        Record the arguments and return one blank image.
+        """
+        self.calls.append(pipeline_kwargs)
+        return SimpleNamespace(images=[np.ones((8, 8, 3))])
+
+
+def test_runner_reads_long_prompts_whole() -> None:
+    """
+    A prompt that fits goes to the pipeline as text, and a longer one as the embeddings of all its parts.
+    """
+    pipeline = WordPipeline()
+    generator = SimpleNamespace(manual_seed=lambda seed: seed)
+    torch_stub = SimpleNamespace(Generator=lambda device: generator, no_grad=contextlib.nullcontext,
+                                 tensor=lambda rows, device: np.array(rows))
+    runner = DiffusersRunner(pipeline, torch_stub)
+
+    # The longest prompt the encoder takes stays text, so its image is the one made before.
+    fitting = " ".join(str(number) for number in range(1, 76))
+    runner(7, prompt=fitting, negative_prompt="5", width=8)
+    call = pipeline.calls[0]
+    assert (call["prompt"], call["negative_prompt"]) == (fitting, "5"), f"Expected the prompts as text, got {call}"
+    assert "prompt_embeds" not in call and runner.count_prompt_parts(fitting) == 1, "A prompt that fits must stay one part"
+
+    # One more word starts a second part, and the shorter negative prompt gets an empty part to match.
+    runner(7, prompt=f"{fitting} 76", negative_prompt="5", width=8)
+    call = pipeline.calls[1]
+    tokens = call["prompt_embeds"][0, :, 0].tolist()
+    assert tokens == [START, *range(1, 76), END, START, 76, END, *[PAD] * 74], f"Expected every word, got {tokens}"
+    negative_tokens = call["negative_prompt_embeds"][0, :, 0].tolist()
+    assert negative_tokens == [START, 5, END, *[PAD] * 74, START, END, *[PAD] * 75], f"Unequal length, got {negative_tokens}"
+    assert "prompt" not in call and "negative_prompt" not in call and call["width"] == 8, "Text must give way to embeddings"
+
+    # A part ends between words, and only a word longer than a whole part is cut.
+    sizes = [len(part) for part in split_prompt(pipeline.tokenizer, f"{'1,' * 69}1 {'2,' * 9}2 {'3,' * 79}3")]
+    assert sizes == [70, 10, 75, 5], f"Expected breaks between words, got parts of {sizes}"
 
 
 @pytest.mark.model

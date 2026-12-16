@@ -29,7 +29,6 @@ ADAPTER_VERSION: Final = "1"
 PROMPT_TEMPLATE: Final = "sd-line-drawing-v1"  # Name recorded with every candidate, bumped when the wording changes
 PROMPT_STYLE: Final = "clean thin black outlines on white paper, coloring book page, minimal"
 NEGATIVE_PROMPT: Final = "shading, color, gray, texture, photo, shadow, hatching"
-PROMPT_TOKEN_LIMIT: Final = 77  # The CLIP text encoder reads at most 77 tokens, start and end included, and cuts the rest
 SCHEDULER: Final = "LCMScheduler"
 MODEL_LABEL: Final = "Stable Diffusion 1.5, ControlNet scribble, and LCM-LoRA"
 
@@ -255,21 +254,18 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
 
     def _describe_prompt(self, prompt: str) -> dict[str, ControlValue | Unavailable]:
         """
-        Record the prompt's token count and whether the text encoder cuts it.
+        Record the prompt's token count and the parts the text encoder reads it in.
 
         Args:
             prompt (str): Prompt sent to the pipeline.
 
         Returns:
-            dict[str, ControlValue | Unavailable]: Token count and truncation, unavailable without a tokenizer.
+            dict[str, ControlValue | Unavailable]: Token and part counts, the tokens unavailable without a tokenizer.
         """
         # Count tokens with the pipeline's tokenizer, and record the count as unavailable when none was loaded.
-        if self._count_tokens is None:
-            missing = Unavailable("no tokenizer was loaded with the injected pipeline")
-            return {"prompt_tokens": missing, "prompt_truncated": missing}
-
-        tokens = self._count_tokens(prompt)
-        return {"prompt_tokens": tokens, "prompt_truncated": tokens > PROMPT_TOKEN_LIMIT}
+        missing = Unavailable("no tokenizer was loaded with the injected pipeline")
+        tokens = missing if self._count_tokens is None else self._count_tokens(prompt)
+        return {"prompt_tokens": tokens, "prompt_parts": self._runner.count_prompt_parts(prompt)}
 
     def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
         """
