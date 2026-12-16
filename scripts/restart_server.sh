@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Restart the SketchLoop page server: stop the one started with the same settings file, then start it again here.
-# Usage: scripts/restart_server.sh [settings file], debug.toml by default. On Windows, stop the server with Ctrl+C instead.
+# Usage: scripts/restart_server.sh [settings file], configs/debug.toml by default. On Windows, stop the server with Ctrl+C instead.
 set -euo pipefail
 
 repository="$(cd "$(dirname "$0")/.." && pwd)"
-config="${1:-debug.toml}"
+config="${1:-configs/debug.toml}"
 pattern="bin/sketchloop start --config $config$"  # The server itself, not a command that mentions it
 
 # Ask a running server to stop as Ctrl+C would, so it deletes its temporary runs folder, and wait up to 60 s for it,

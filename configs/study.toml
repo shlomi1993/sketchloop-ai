@@ -1,11 +1,16 @@
-# Settings for the user study. Run sketchloop start --config study.toml from this folder.
-# The paths resolve next to this file, so runs and models stay in this repository's ignored folders.
+# Settings for the user study. Run sketchloop start --config configs/study.toml from the repository folder.
+# Runs and exports go to the repository's ignored folders, and models come from the models folder where you run it.
 
 [generator]
 backend = "diffusers"
 
 [capture]
 source = "camera"
+
+# Participants' drawings, so keep these in folders that Git ignores. The paths are relative to this file.
+[storage]
+runs_dir = "../runs"
+export_dir = "../data/study-exports"
 
 [drawing]
 save_interval_seconds = 1.0  # save a capture every second while a drawing is open

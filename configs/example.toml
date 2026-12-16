@@ -1,4 +1,4 @@
-# SketchLoop settings. Copy to a local file and pass --config PATH to read it.
+# SketchLoop settings with their options. Copy it to configs/local.toml, which Git ignores, and pass --config configs/local.toml to read it.
 # Command-line flags override these values. Remove a line to use the built-in default.
 
 [generator]
@@ -9,7 +9,7 @@ mode = "fast"  # fast or quality, omit for the device default
 # precision = "float16"  # float16 or float32, omit for float16 on a GPU and float32 on CPU
 
 [models]
-dir = "models"  # relative to this file, holds every model, and scripts/download_models.py downloads here
+dir = "../models"  # relative to this file, holds every model, and scripts/download_models.py downloads here
 
 [capture]
 source = "camera"  # file or camera, for sketchloop dev run
@@ -25,8 +25,8 @@ name = "none"  # none, clip-b32, or clip-l14, and scripts/download_models.py fet
 
 [storage]
 store = "folder"
-runs_dir = "runs"  # relative to this file
-export_dir = "data/study-exports"  # where sketchloop study export creates a new folder, relative to this file
+runs_dir = "../runs"  # relative to this file
+export_dir = "../data/study-exports"  # where sketchloop study export creates a new folder, relative to this file
 
 [run]
 candidates = 4

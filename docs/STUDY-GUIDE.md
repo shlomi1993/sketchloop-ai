@@ -4,7 +4,7 @@ This guide explains how to run the user study. Five participants each draw four 
 
 ## Before the study
 
-1. Download the models once with `python scripts/download_models.py --config study.toml`.
+1. Download the models once with `python scripts/download_models.py --config configs/study.toml`.
 2. Mount the webcam above the desk, facing down at an A4 sheet in landscape. Tape the sheet down rather than using a clipboard, and keep pens, clips, and other objects off the sheet, because the system aligns suggestions to every dark mark it sees on the paper.
 3. If the camera also sees other light objects, such as a screen or a second sheet, drag a rectangle around the sheet on the Camera view, leaving some desk visible around it. The system then looks for the sheet only inside that focus area. To use the whole frame again, right-click the camera view to clear it. Set it before the first drawing, since changing it during a drawing finishes that drawing and starts a new one.
 4. Give each participant a code such as `p1`. Never type real names into the system.
@@ -15,7 +15,7 @@ This guide explains how to run the user study. Five participants each draw four 
 ## Start the page
 
 ```sh
-sketchloop start --config study.toml
+sketchloop start --config configs/study.toml
 ```
 
 Wait until the terminal prints the page address, which can take a little while. Open it if the browser did not. Fix any yellow warning before you start. The first suggestions of a session take a little longer while the suggestion model loads.

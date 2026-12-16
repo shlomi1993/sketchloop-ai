@@ -225,6 +225,7 @@ __marimo__/
 /runs/
 /models/
 /sketchloop.toml
+/configs/local.toml
 /tmp/
 /output/
 /.dist/

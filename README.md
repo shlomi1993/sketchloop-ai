@@ -53,8 +53,8 @@ Open <http://127.0.0.1:7860>. Fake models make labeled test images, so the whole
 **4. Use the real models**
 
 ```sh
-python scripts/download_models.py --config study.toml   # once, about 6 GB
-sketchloop start --config study.toml
+python scripts/download_models.py --config configs/study.toml   # once, about 6 GB
+sketchloop start --config configs/study.toml
 ```
 
 ## Using the page
@@ -87,8 +87,10 @@ Settings live in TOML files passed with `--config`. Flags override the file, and
 
 | File | Use it for |
 | --- | --- |
-| [study.toml](study.toml) | The user study, with the real models and the webcam |
-| [examples/sketchloop.toml](examples/sketchloop.toml) | Every key with its options. Copy it to start your own |
+| [configs/study.toml](configs/study.toml) | The user study, with the real models and the webcam |
+| [configs/example.toml](configs/example.toml) | The settings with their options. Copy it to `configs/local.toml` to start your own |
+
+[configs/README.md](configs/README.md) explains every settings file.
 
 ## Use it as a library
 
@@ -104,7 +106,7 @@ from sketchloop.experiments.stores import FolderStore
 from sketchloop.session import SketchSession
 
 session = SketchSession(FakeGenerator(), FolderStore(Path("runs")))
-sketch, payload = load_sketch_file(Path("examples/sketch-photo.jpg"))
+sketch, payload = load_sketch_file(Path("sketch-examples/sketch-photo.jpg"))
 outcome = session.run_round(sketch, payload, Guidance(prompt="modern chair"), source=SketchSource.FILE, n_candidates=2)
 print(outcome.folder)
 ```

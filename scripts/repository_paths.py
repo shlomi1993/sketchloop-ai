@@ -18,7 +18,7 @@ def find_repository_root(start: Path) -> Path:
 
 
 REPOSITORY_ROOT: Final = find_repository_root(Path(__file__).resolve().parent)
-EXAMPLE_SKETCH: Final = REPOSITORY_ROOT / "examples" / "sketch-photo.jpg"  # Sample image of a paper sketch
+EXAMPLE_SKETCH: Final = REPOSITORY_ROOT / "sketch-examples" / "sketch-photo.jpg"  # Sample image of a paper sketch
 MODELS_DIR: Final = REPOSITORY_ROOT / "models"  # Downloaded weights, the default [models] dir when run from the root
 INSTALLER: Final = REPOSITORY_ROOT / "install.py"
 GITIGNORE: Final = REPOSITORY_ROOT / ".gitignore"

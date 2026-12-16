@@ -1,6 +1,6 @@
-# Settings for developing the study page. Run sketchloop start --config debug.toml from this folder.
+# Settings for developing the study page. Run scripts/restart_server.sh from the repository folder.
 # The first sections mirror study.toml, so the page behaves as in the study. Keep them in step with study.toml.
-# The paths resolve next to this file, so runs and models stay in this repository's ignored folders.
+# Runs are temporary, and models come from the models folder where you run it.
 
 [generator]
 backend = "diffusers"
