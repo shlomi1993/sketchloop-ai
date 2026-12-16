@@ -2,6 +2,7 @@
 Factories that build the capture, preprocessing, evaluation, storage, and suggestion components the settings name.
 """
 
+from abc import abstractmethod
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final, TypeAlias
@@ -18,7 +19,7 @@ from sketchloop.capture import CameraCapture, CaptureSource, FileCapture
 from sketchloop.evaluation import Evaluator, NoOpEvaluator
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvaluator
 from sketchloop.experiments import ExperimentStore, FolderStore
-from sketchloop.experiments.approaches import list_approaches
+from sketchloop.experiments.approaches import Approach, list_approaches
 from sketchloop.generation import Generator
 from sketchloop.guide import Guide
 from sketchloop.preprocessing import MinimalPreprocessor, Preprocessor, StrokePreprocessor
@@ -38,6 +39,20 @@ EvaluatorFactory: TypeAlias = Callable[[Settings], Evaluator]
 StoreFactory: TypeAlias = Callable[[StorageSettings], ExperimentStore]
 PromptSuggesterFactory: TypeAlias = Callable[[Settings], PromptSuggester]
 CandidateGeneratorFactory: TypeAlias = Callable[[Settings], CandidateGenerator]
+
+
+class ExperimentalGenerator(Generator, Approach):
+    """
+    Base class of an experimental generation backend, which [generator] backend chooses by its key.
+    """
+
+    @classmethod
+    @abstractmethod
+    def from_settings(cls, settings: Settings) -> "ExperimentalGenerator":
+        """
+        Create the backend from the settings, without loading any model.
+        """
+        ...
 
 
 def make_diffusers_generator(settings: Settings, generator_class: type[DiffusersSketchGenerator]) -> Generator:
@@ -169,7 +184,12 @@ def make_generator(settings: Settings) -> Generator:
     """
     Create the configured generation backend, which reads the models folder from the settings, without loading any model.
     """
-    return GENERATORS[settings.generator.backend](settings)
+    # A backend that is not registered by name here is an experiment, which registered itself by its key.
+    backend = settings.generator.backend
+    if backend not in GENERATORS:
+        return list_approaches(ExperimentalGenerator)[backend].from_settings(settings)
+
+    return GENERATORS[backend](settings)
 
 
 def make_capture_source(settings: CaptureSettings, sketch_file: Path | None) -> CaptureSource:
@@ -251,7 +271,7 @@ def check_component_names(settings: Settings, label: str) -> None:
         label (str): Settings file name used in messages.
     """
     choices_by_key: dict[str, tuple[str | None, Mapping[str, object] | list[str]]] = {
-        "generator.backend": (settings.generator.backend, GENERATORS),
+        "generator.backend": (settings.generator.backend, [*GENERATORS, *list_approaches(ExperimentalGenerator)]),
         "generator.diffusers.mode": (settings.generator.diffusers.mode, list(GenerationMode)),
         "generator.diffusers.precision": (settings.generator.diffusers.precision, list(TorchPrecision)),
         "capture.source": (settings.capture.source, CAPTURE_SOURCES),

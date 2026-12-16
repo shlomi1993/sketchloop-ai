@@ -27,6 +27,7 @@ MINIMUMS: Final[dict[str, int]] = {
     "candidates.pool_size": 1,
     "capture.camera_index": 0,
     "debug.guide_max_suggestions": 1,
+    "generator.hailo.steps": 1,
     "run.candidates": 1,
     "run.seed": 0,
 }
@@ -78,12 +79,23 @@ class DiffusersSettings:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class HailoSettings:
+    """
+    Options of the experimental Hailo backend, which runs SD 1.5 on a Hailo-10H accelerator.
+    """
+    worker_python: Path = Path("data/hailo-venv/bin/python")  # Python 3.12 that has HailoRT's hailo_platform
+    steps: int = 20  # Denoising steps of the full schedule, of which strength redoes the last share
+    strength: float = 0.65  # Share of the steps redone from the sketch's noised latent, up to 1
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class GeneratorSettings:
     """
     The generation backend and its options.
     """
-    backend: str = "fake"  # Registry name of the generation backend
+    backend: str = "fake"  # Registry name of the generation backend, or an experimental backend's key
     diffusers: DiffusersSettings = DiffusersSettings()  # Options shared by the diffusers and t2i-adapter backends
+    hailo: HailoSettings = HailoSettings()  # Options of the experimental Hailo backend
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -308,7 +320,7 @@ def check_range(key: str, value: object, label: str) -> None:
     if key == "candidates.pool_size" and value > MAX_POOL_SIZE:
         raise SettingsError(f"{label}: {key} must be at most {MAX_POOL_SIZE}, got {value}.")
 
-    if key == "candidates.reset_change_share" and not 0 < value <= 1:
+    if key in ("candidates.reset_change_share", "generator.hailo.strength") and not 0 < value <= 1:
         raise SettingsError(f"{label}: {key} must be above 0 and at most 1, got {value}.")
 
     if key == "candidates.prompt_settle_seconds" and not (value >= 0 and math.isfinite(value)):
