@@ -1061,11 +1061,15 @@ class AppController:
         # Stop the open drawing's runner and save its drops, leaving the drawing open on disk, then stop the generator.
         drawing = self._find_open_drawing()
         self._observer.shutdown(wait=True)
+        runner = self._runner
         self._close_runner(drawing)
         try:
             if drawing is not None:
                 drawing.save()
         finally:
+            # The runner's thread must not use the generator again, since that would load its model anew.
+            if runner is not None:
+                runner.wait_until_stopped()
             self.candidate_generator.close()
 
     def record_drawing_capture(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int,

@@ -90,6 +90,13 @@ class SketchToImageCandidateGenerator(CandidateGenerator):
         with self._lock:
             self._generator.generate(GenerationRequest(sketch=sketch_ref, guidance=guidance, seed=0), payload)
 
+    def close(self) -> None:
+        """
+        Release the image backend's model once it has finished loading or making an image.
+        """
+        with self._lock:
+            self._generator.close()
+
     def _build_guidance(self, prompt: str) -> Guidance:
         """
         Ask the backend for the object alone, with the negative prompt and looser sketch controls where it takes them.

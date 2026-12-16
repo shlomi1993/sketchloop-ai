@@ -18,6 +18,7 @@ import subprocess
 import time
 import uuid
 
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
@@ -37,6 +38,7 @@ WORKER_SCRIPT: Final = Path(__file__).with_name("hailo_image_worker.py")
 SIDE_PIXELS: Final = 512  # The UNet's fixed 64x64 latent, so smaller sketches are padded with white paper
 LATENT_SCALE: Final = 0.18215  # SD 1.5's latent scaling, which the device decoder applies itself
 TIME_EMBEDDING_SIZE: Final = 320  # Sinusoidal timestep embedding the UNet's time layers take
+CLOSE_TIMEOUT_SECONDS: Final = 10.0  # Longest wait for the worker to leave by itself
 TOKENS: Final = 77  # CLIP's prompt length, which the compiled UNet fixes, so a longer prompt is cut
 
 
@@ -106,6 +108,18 @@ class HailoWorker:
 
         return self._read()["output"]
 
+    def close(self) -> None:
+        """
+        End the worker, which leaves once its input closes, so the device is free for the next one.
+        """
+        with suppress(OSError):
+            self._process.stdin.close()
+        try:
+            self._process.wait(CLOSE_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+
 
 class HailoImageGenerator(ExperimentalGenerator):
     """
@@ -150,6 +164,14 @@ class HailoImageGenerator(ExperimentalGenerator):
         Say that the experimental Hailo backend runs.
         """
         return "Using the experimental Hailo backend: SD 1.5 image-to-image from the sketch on a Hailo-10H."
+
+    def close(self) -> None:
+        """
+        Stop the device worker and release the host's models.
+        """
+        if self._worker is not None:
+            self._worker.close()
+            self._worker, self._host = None, {}
 
     def _identify_backend(self) -> BackendIdentity:
         """

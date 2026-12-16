@@ -153,6 +153,12 @@ class Generator(ABC):
         """
         ...
 
+    def close(self) -> None:
+        """
+        Release the model, doing nothing by default.
+        """
+        return None
+
 
 def _control_problem(spec: ControlSpec, value: ControlValue) -> tuple[IssueCode, str] | None:
     """

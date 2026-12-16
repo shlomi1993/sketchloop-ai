@@ -14,9 +14,9 @@ from typing import Any, Final
 
 from sketchloop.backends.diffusers import (BASE_MODEL, CONTROLNET_MODEL, LATENT_SIDE_MULTIPLE, MISSING_LIBRARY_MESSAGE,
                                            MODEL_SOURCES, DiffusersRunner, GenerationBackendError, PipelineRunner,
-                                           TorchDevice, TorchPrecision, describe_torch_runtime, encode_rgb_png, fuse_lcm_lora,
-                                           local_revision, pick_default_precision, require_model_folders, select_device,
-                                           slice_attention_on_apple_gpu)
+                                           TorchDevice, TorchPrecision, describe_torch_runtime, encode_rgb_png,
+                                           fuse_lcm_lora, local_revision, pick_default_precision, require_model_folders,
+                                           select_device, slice_attention_on_apple_gpu)
 from sketchloop.candidates import (MODEL_INPUT_FILE, OUTPUT_FILE, CandidateGenerationError, CandidateGenerator,
                                    CandidateRequest, GeneratedCandidate, decode_strokes, encode_png)
 from sketchloop.domain import (BackendIdentity, ColorMode, ControlValue, EffectiveSettings, ExecutionKind, ImageRef,
@@ -251,6 +251,13 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
             for width, height in self._warm_up_sizes:
                 blank = pad_to_latent_grid(np.full((height, width), 255, dtype=np.uint8))
                 self._run_pipeline(0, self._build_pipeline_kwargs(blank, build_line_drawing_prompt("")))
+
+    def close(self) -> None:
+        """
+        Release the pipeline once it has finished loading or drawing.
+        """
+        with self._call_lock:
+            self._runner = self._count_tokens = None
 
     def _describe_prompt(self, prompt: str) -> dict[str, ControlValue | Unavailable]:
         """

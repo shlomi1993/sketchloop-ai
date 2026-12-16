@@ -3,10 +3,12 @@ Real generation backend running Stable Diffusion 1.5 with the scribble ControlNe
 """
 
 import cv2
+import gc
 import hashlib
 import inspect
 import numpy as np
 import random
+import sys
 import time
 import uuid
 
@@ -323,6 +325,21 @@ def slice_attention_on_apple_gpu(pipeline: Any, device: TorchDevice) -> None:
         pipeline.enable_attention_slicing()
 
 
+def free_device_memory() -> None:
+    """
+    Give the memory of released models back to the system, which torch otherwise keeps for its next tensors.
+    """
+    # A pipeline's parts refer to each other, so collect them before emptying the GPU's cache.
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
+
+    torch.cuda.empty_cache()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+
 def describe_torch_runtime(torch_module: Any, device: TorchDevice) -> dict[str, ControlValue]:
     """
     Read the torch thread count, and the GPU name on CUDA, which shape latency and are recorded as effective settings.
@@ -471,6 +488,12 @@ class DiffusersSketchGenerator(Generator):
         steps = MODE_SETTINGS[self.mode].steps
         run_conditions = f"on {self.device.upper()} in {self.mode} mode and {self.precision}"
         return f"Using the {self.BACKEND_NAME} backend with {self.MODEL_LABEL} {run_conditions}, running {steps} steps."
+
+    def close(self) -> None:
+        """
+        Release the loaded models, which a later call would load again.
+        """
+        self._runner = None
 
     def _list_model_sources(self) -> tuple[ModelSource, ...]:
         """

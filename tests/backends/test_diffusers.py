@@ -6,6 +6,7 @@ import contextlib
 import cv2
 import numpy as np
 import pytest
+import weakref
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from typing import Any
 from repository_paths import EXAMPLE_SKETCH, MODELS_DIR
 from sketchloop.backends.diffusers import (DiffusersRunner, DiffusersSketchGenerator, GenerationBackendError, PipelineRunner,
                                            TorchDevice, describe_torch_runtime, split_prompt)
+from sketchloop.candidate_generators.sketch_to_image import SketchToImageCandidateGenerator
 from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.preprocessing import preprocess_sketch
 
@@ -220,6 +222,19 @@ def test_runner_reads_long_prompts_whole() -> None:
     # A part ends between words, and only a word longer than a whole part is cut.
     sizes = [len(part) for part in split_prompt(pipeline.tokenizer, f"{'1,' * 69}1 {'2,' * 9}2 {'3,' * 79}3")]
     assert sizes == [70, 10, 75, 5], f"Expected breaks between words, got parts of {sizes}"
+
+
+def test_closing_releases_the_models(recording_runner: type[PipelineRunner]) -> None:
+    """
+    Closing a hidden image generator lets go of its backend's pipeline, so the next settings have the memory.
+    """
+    runner = recording_runner()
+    pipeline = weakref.ref(runner)
+    generator = SketchToImageCandidateGenerator(DiffusersSketchGenerator(mode="quality", device="cpu", runner=runner))
+    del runner
+    assert pipeline() is not None, "The generator must keep its pipeline while it is open"
+    generator.close()
+    assert pipeline() is None, "Closing must release the pipeline"
 
 
 @pytest.mark.model

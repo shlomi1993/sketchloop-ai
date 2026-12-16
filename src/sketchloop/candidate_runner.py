@@ -30,6 +30,7 @@ from sketchloop.reveal import (CandidateFit, RevealParams, decode_candidate, fin
                                keep_thin_strokes)
 
 
+STOP_TIMEOUT_SECONDS: Final = 30.0  # Longest wait for a closed runner, longer than one image on the Apple GPU
 IDLE_WAIT_SECONDS: Final = 0.5  # The thread looks for work at least this often while idle
 RECENT_JOB_COUNT: Final = 5  # Latest candidates whose durations give the typical time of a job
 SKETCHING_HOLD_SECONDS: Final = 1.0  # The sketching light stays on this long after the last change, across quiet frames
@@ -291,6 +292,7 @@ class CandidateRunner:
         self._lock = threading.Lock()
         self._wake = threading.Condition(self._lock)
         self._observing = threading.Lock()
+        self._thread: threading.Thread | None = None  # Background thread once started
         self._pool: tuple[PooledCandidate, ...] = ()
         self._latest: Observation | None = None  # Newest observed frame
         self._latest_occluders: np.ndarray | None = None  # Hands and shadows covering the newest frame's paper
@@ -332,7 +334,15 @@ class CandidateRunner:
         """
         Start the background thread that runs jobs until the runner closes.
         """
-        threading.Thread(target=self._run, name="candidate-runner", daemon=True).start()
+        self._thread = threading.Thread(target=self._run, name="candidate-runner", daemon=True)
+        self._thread.start()
+
+    def wait_until_stopped(self) -> None:
+        """
+        Wait for a closed runner's thread to let go of the generator, giving up after a while on an image that cannot stop.
+        """
+        if self._thread is not None:
+            self._thread.join(STOP_TIMEOUT_SECONDS)
 
     def _run(self) -> None:
         """
