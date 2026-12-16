@@ -1,0 +1,173 @@
+"""
+Tests of the experimental Claude guide: reading replies, hitting suggestions, and taking turns with a stand-in command.
+"""
+
+import cv2
+import json
+import numpy as np
+import pytest
+import sys
+
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+from sketchloop.experiments.online_guides.claude_guide import (CLAUDE_WARNING, ClaudeGuide, GuideReplyError, GuideShape,
+                                                               GuideSketching, GuideSuggestion, draw_guide_overlay,
+                                                               find_suggestion_at, make_stroke_map, parse_guide_reply,
+                                                               track_drawing, warp_shapes)
+from sketchloop.preprocessing import make_paper_canvas
+
+
+WHEEL_REPLY = json.dumps({"sketching": "pausing", "note": "The body is done.", "remove": [], "show": [
+    {"id": "s1", "label": "front wheel", "shapes": [{"path": "M 120 230 A 30 30 0 1 0 180 230 A 30 30 0 1 0 120 230"}]}]})
+EARLY_REMOVAL_REPLY = json.dumps({"sketching": "pausing", "note": "Rethinking.", "remove": [{"id": "s1", "reason": "outdated"}],
+                                  "show": []})
+WAIT_REPLY = json.dumps({"sketching": "drawing", "note": "Still drawing.", "remove": [], "show": []})
+
+
+def make_guide(command: Sequence[str], folder: Path | None) -> ClaudeGuide:
+    """
+    Make a guide on a 512x360 canvas that takes turns quickly.
+    """
+    return ClaudeGuide(command, model="opus", initial_prompt="a car", canvas_size=(512, 360), folder=folder,
+                       idle_seconds=0.05, min_turn_seconds=0.01)
+
+
+def test_parse_guide_reply_clips_shapes_and_skips_undrawable_ones() -> None:
+    """
+    A reply wrapped in text is read, paths become sampled lines, strokes are clipped, and undrawable shapes go.
+    """
+    shapes = [{"polyline": [[-20, 10], [600, 400]]}, {"polyline": [[1, 2]]}, {"ellipse": [100, 100, 0, 5]}, {"star": 3},
+              {"path": "M 10 10 C 10 50 50 50 50 10"}, {"path": "m 100 100 l 20 0 m 0 20 l 20 0"}]
+    text = "Here it is: " + json.dumps({"sketching": "pausing", "note": "n", "remove": [{"id": "s0", "reason": "followed"}],
+                                        "show": [{"id": "s1", "label": "wheel", "shapes": shapes},
+                                                 {"id": "s2", "label": "empty", "shapes": [{"polyline": "bad"}]}]})
+    reply = parse_guide_reply(text, 512, 360)
+
+    # Only s1 survives, since s2 has no drawable shape.
+    assert reply.sketching == GuideSketching.PAUSING and reply.remove == (("s0", "followed"),), f"Unexpected reply {reply}"
+    assert [suggestion.id for suggestion in reply.show] == ["s1"], f"Expected only s1, got {reply.show}"
+
+    # The line is clipped, the curve passes its midpoint, and the relative path gives two separate lines.
+    line, curve, *moves = reply.show[0].shapes
+    assert line == GuideShape(polyline=((0, 10), (511, 359))), f"Unexpected clipped line {line}"
+    assert (30, 40) in curve.polyline and len(curve.polyline) > 10, f"Expected a sampled curve, got {curve.polyline}"
+    assert [shape.polyline for shape in moves] == [((100, 100), (120, 100)), ((120, 120), (140, 120))], f"Got {moves}"
+
+
+@pytest.mark.parametrize("text", ["no json here", '{"note": "no judgment"}', '{"sketching": "sleeping"}', "{broken"])
+def test_parse_guide_reply_refuses_a_reply_without_a_judgment(text: str) -> None:
+    """
+    A reply that is not a JSON object with a known sketching judgment is refused.
+    """
+    with pytest.raises(GuideReplyError):
+        parse_guide_reply(text, 512, 360)
+
+
+def test_suggestions_are_drawn_and_hit_within_reach() -> None:
+    """
+    The overlay draws a suggestion in its color, and a right click near its stroke hits it while one far off misses.
+    """
+    circle = parse_guide_reply(WHEEL_REPLY, 512, 360).show[0].shapes
+    wheel = GuideSuggestion(id="s1", label="wheel", shapes=circle, color=(1, 2, 3))
+    overlay = draw_guide_overlay([wheel], 512, 360)
+
+    # The stroke on the circle is opaque in the suggestion's color, and there is no overlay without suggestions.
+    assert overlay is not None and tuple(overlay[230, 180]) == (1, 2, 3, 255), f"Unexpected pixel {overlay[230, 180]}"
+    assert draw_guide_overlay([], 512, 360) is None, "Expected no overlay without suggestions"
+
+    # A click 6 px off the stroke hits, one in the circle's middle misses, and one off the canvas misses.
+    hits = [find_suggestion_at([wheel], x, y, 512, 360) for x, y in ((186, 230), (150, 230), (600, 10))]
+    assert hits == ["s1", None, None], f"Unexpected hits {hits}"
+
+
+def test_tracking_keeps_suggestions_on_a_zoomed_and_shifted_drawing() -> None:
+    """
+    When the view zooms and shifts, tracking maps a suggestion's stroke to the same spot on the moved drawing.
+    """
+    reference = np.full((360, 512), 235, np.uint8)
+    cv2.rectangle(reference, (150, 120), (330, 220), 60, 3)
+    cv2.line(reference, (150, 220), (130, 300), 60, 3)
+    cv2.line(reference, (330, 220), (350, 300), 60, 3)
+    cv2.circle(reference, (240, 90), 25, 60, 3)
+    moved = np.float32([[1.2, 0, -30], [0, 1.2, -15]])
+    current = cv2.warpAffine(reference, moved, (512, 360), borderValue=235)
+    warp = track_drawing(make_stroke_map(reference), make_stroke_map(current), None)
+
+    # A stroke at a leg's foot lands where the moved drawing puts it, within 3 px.
+    assert warp is not None, "Expected tracking to find the moved drawing"
+    mapped = warp_shapes([GuideShape(polyline=((130, 300), (350, 300)))], warp)[0].polyline
+    expected = ((126, 345), (390, 345))
+    error = max(abs(a - b) for point, target in zip(mapped, expected) for a, b in zip(point, target))
+    assert error <= 3, f"Expected {expected}, got {mapped}"
+
+
+def test_guide_shows_suggestions_and_tells_claude_about_page_events(tmp_path: Path, sheet_frame: np.ndarray,
+                                                                       fake_claude: Callable, wait_until: Callable) -> None:
+    """
+    A turn shows Claude's suggestion, an early removal is refused and reported, a right click hides it, Suggest reaches the
+    next turn, and the log keeps both.
+    """
+    command, received = fake_claude([WHEEL_REPLY, EARLY_REMOVAL_REPLY, WAIT_REPLY])
+    guide = make_guide(command, tmp_path / "drawing-1")
+    guide.start_thread()
+    try:
+        guide.observe(make_paper_canvas(sheet_frame, 0, 512, 360))
+        shown = wait_until(lambda: len(guide.list_suggestions()) == 1)
+
+        # Claude's removal of the young suggestion in the second turn is refused and reported in the third.
+        refused = wait_until(lambda: received.exists() and "The app kept s1" in received.read_text())
+        assert refused and len(guide.list_suggestions()) == 1, "Expected s1 kept after an early removal"
+
+        # The suggestion shows on the overlay, and a right click on its stroke hides it.
+        assert shown and guide.draw_overlay() is not None, "Expected Claude's suggestion on screen"
+        assert guide.dismiss_at(180, 230) == "s1" and guide.list_suggestions() == (), "Expected the right click to hide s1"
+
+        # Suggest and the dismissal reach Claude in the next turn's text.
+        guide.request_suggestion()
+        told = wait_until(lambda: received.exists() and "pressed Suggest" in received.read_text())
+        assert told and "hid s1 (front wheel)" in received.read_text(), f"Unexpected texts {received.read_text()}"
+        assert wait_until(lambda: guide.describe().sketching), "Expected Claude's later judgment that the person draws"
+    finally:
+        guide.close()
+
+    # The log keeps every turn's frame and the suggestion's end by the person.
+    log = json.loads((tmp_path / "drawing-1" / "guide.json").read_text())
+    assert log["suggestions"]["s1"]["removed_by"] == "person", f"Unexpected suggestion log {log['suggestions']}"
+    frames = [turn["frame"] for turn in log["turns"]]
+    assert all((tmp_path / "drawing-1" / frame).exists() for frame in frames), f"Missing frames among {frames}"
+
+
+def test_guide_stops_after_failing_turns_in_a_row(sheet_frame: np.ndarray, wait_until: Callable) -> None:
+    """
+    A command that ends without answering fails each turn, and the guide stops after three with the problem named.
+    """
+    guide = make_guide([sys.executable, "-c", "import sys; sys.exit(3)"], None)
+    guide.start_thread()
+    try:
+        guide.observe(make_paper_canvas(sheet_frame, 0, 512, 360))
+        stopped = wait_until(lambda: guide.describe().stopped)
+    finally:
+        guide.close()
+
+    # The guide gave up after three failed turns, naming the exit code.
+    status = guide.describe()
+    assert stopped and status.turns == 3, f"Expected a stop after 3 turns, got {status}"
+    assert "exit code 3" in (status.problem or ""), f"Expected the exit code in the problem, got {status.problem}"
+
+
+def test_claude_guide_replaces_hidden_candidates_in_the_app(fake_claude: Callable, line_reply: str,
+                                                            check_guide_in_app: Callable) -> None:
+    """
+    The app shows the Claude guide's suggestions in place of hidden candidates and routes every page action to it.
+    """
+    command, received = fake_claude([line_reply])
+
+    def make_app_guide(initial_prompt: str, canvas_size: tuple[int, int], folder: Path | None) -> ClaudeGuide:
+        """
+        Make a guide that answers from the stand-in command.
+        """
+        return ClaudeGuide(command, model="opus", initial_prompt=initial_prompt, canvas_size=canvas_size, folder=folder,
+                           idle_seconds=60.0)
+
+    check_guide_in_app(make_app_guide, CLAUDE_WARNING, received)

@@ -1,0 +1,37 @@
+# Settings for the Claude guide experiment, in which a Claude Code session watches the paper and suggests on its own in
+# place of hidden images. Run scripts/restart_server.sh configs/claude.toml from the repository.
+# Each view of the paper is sent to Anthropic, so use it only for your own test drawings. The guide lives in
+# src/sketchloop/experiments/online_guides/claude_guide.py and is listed in src/sketchloop/experiments/catalog.py. To
+# remove the experiment, delete the module, this file, and its catalog line. See docs/insights/claude-guide.md.
+
+[generator]
+backend = "fake"  # Claude replaces the image models, so none is loaded
+
+[capture]
+source = "camera"
+
+[drawing]
+save_interval_seconds = 1.0  # save a capture every second while a drawing is open
+
+[candidates]
+generator = "fake"  # not used while a guide serves the drawing
+
+# The page starts with a With AI drawing of a chair already open.
+[ui]
+source = "webcam"
+autostart_record = true
+orientation = "portrait"
+experiment = "claude"
+condition = "ai"
+initial_prompt = "a wooden chair with comfortable armrests"
+focus_area = [0.1665, 0.0512, 0.6898, 0.8434]  # fractions of the turned frame for the development camera
+
+# Development options. A guide runs only with temporary runs, which deletes SketchLoop's copies when the server stops.
+# Claude Code and Anthropic may still keep the frames they received, also in session files on this machine.
+[debug]
+temporary_runs = true  # runs go to a temporary folder that is deleted when the server stops
+show_hidden_images = true  # show the latest view Claude saw, with its suggestions
+show_sketching_light = false  # off, since Claude judges drawing itself and the light misjudged poor light
+guide = "claude"
+guide_model = "opus"  # Sonnet answered faster with less precise placement
+# guide_command = "claude"  # found on the PATH or in the VS Code extension, or name the file here
