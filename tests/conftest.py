@@ -24,7 +24,8 @@ from sketchloop.candidate_pool import JobKind, PooledCandidate
 from sketchloop.candidate_runner import CandidateRunner
 from sketchloop.candidates import CandidateRequest, GeneratedCandidate
 from sketchloop.capture import CapturedSketch, encode_frame
-from sketchloop.domain import Candidate, GenerationRequest, ImageRef, SketchSource
+from sketchloop.domain import (BackendIdentity, Candidate, ExecutionKind, GenerationRequest, ImageRef, SketchSource,
+                               Unavailable)
 from sketchloop.drawing import GuidedDrawing
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SESSION_FILE, DrawingEnd, DrawingStudy, FolderStore, PromptSuggestionRecord,
@@ -33,7 +34,6 @@ from sketchloop.generation import GenerationOutput
 from sketchloop.preprocessing import extract_canvas_strokes, make_paper_canvas
 from sketchloop.reveal import decode_candidate
 from sketchloop.session import SketchSession
-from sketchloop.suggestion import TemplateSuggester
 
 
 # A finished AI study drawing saved by the removed stroke suggester: Initial and Guidance prompts, a prompt suggestion, a
@@ -274,7 +274,7 @@ def gated_candidate_generator() -> GatedCandidateGenerator:
 @pytest.fixture
 def isolated_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """
-    Run the test from its empty tmp_path, so a developer's own sketchloop.toml cannot change the settings it sees.
+    Run the test from its empty tmp_path, so relative paths such as runs/ never reach the repository.
     """
     monkeypatch.chdir(tmp_path)
     return tmp_path
@@ -441,9 +441,11 @@ def build_prompt_suggestion(text: str, suggestion_id: str = "prompt-1", *, numbe
     """
     # A shown template suggestion, pressed two seconds ago and shown one second ago, so a press made now comes after it.
     now = datetime.now(timezone.utc)
+    suggester = BackendIdentity(adapter="sketchloop.prompt-templates", adapter_version="1", execution=ExecutionKind.IN_PROCESS,
+                                model_id=Unavailable("fixed style templates, no model"))
     return PromptSuggestionRecord(number=number, id=suggestion_id, status=PromptSuggestionStatus.SHOWN,
                                   requested_at=now - timedelta(seconds=2), shown_at=now - timedelta(seconds=1),
-                                  suggester=TemplateSuggester().identity, text=text, list_position=0, ran_suggester=True,
+                                  suggester=suggester, text=text, list_position=0, ran_suggester=True,
                                   suggester_seconds=0.01, after_capture=None, failure=None)
 
 

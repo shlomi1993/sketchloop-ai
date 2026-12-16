@@ -11,7 +11,6 @@ from sketchloop.backends.t2i_adapter import T2I_ADAPTER_MODEL
 from sketchloop.components import EVALUATOR_MODELS
 from sketchloop.hands import PALM_MODEL
 from sketchloop.settings import Settings, SettingsError, find_settings_file, load_settings
-from sketchloop.suggestion import FLORENCE_MODEL
 
 
 BYTES_PER_GIGABYTE = 1e9
@@ -20,7 +19,6 @@ BYTES_PER_GIGABYTE = 1e9
 HUB_MODELS = {
     "sd15": MODEL_SOURCES,
     "t2i-adapter": (T2I_ADAPTER_MODEL,),
-    "florence": (FLORENCE_MODEL,),
     "palm": (PALM_MODEL,),
     **{name: (model,) for name, model in EVALUATOR_MODELS.items()},
 }

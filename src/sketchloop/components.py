@@ -1,11 +1,11 @@
 """
-Factories that build the capture, preprocessing, evaluation, storage, and suggestion components the settings name.
+Factories that build the capture, preprocessing, evaluation, and suggestion components the settings name.
 """
 
 from abc import abstractmethod
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Final, TypeAlias
+from typing import ClassVar, Final, TypeAlias
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, GenerationMode, ModelSource, TorchPrecision
 from sketchloop.backends.fake import FakeGenerator
@@ -18,15 +18,13 @@ from sketchloop.candidates import CandidateGenerator
 from sketchloop.capture import CameraCapture, CaptureSource, FileCapture
 from sketchloop.evaluation import Evaluator, NoOpEvaluator
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvaluator
-from sketchloop.experiments import ExperimentStore, FolderStore
 from sketchloop.experiments.approaches import Approach, list_approaches
 from sketchloop.generation import Generator
 from sketchloop.guide import Guide
 from sketchloop.preprocessing import MinimalPreprocessor, Preprocessor, StrokePreprocessor
 from sketchloop.reveal import RevealParams
 from sketchloop.settings import (CandidateSettings, CaptureSettings, PreprocessingSettings, Settings, SettingsError,
-                                 StorageSettings, join_choices)
-from sketchloop.suggestion import FlorenceSuggester, PromptSuggester, TemplateSuggester
+                                 join_choices)
 
 
 FAKE_BACKEND: Final = "fake"
@@ -36,8 +34,6 @@ GeneratorFactory: TypeAlias = Callable[[Settings], Generator]
 CaptureFactory: TypeAlias = Callable[[CaptureSettings, Path | None], CaptureSource]
 PreprocessorFactory: TypeAlias = Callable[[PreprocessingSettings], Preprocessor]
 EvaluatorFactory: TypeAlias = Callable[[Settings], Evaluator]
-StoreFactory: TypeAlias = Callable[[StorageSettings], ExperimentStore]
-PromptSuggesterFactory: TypeAlias = Callable[[Settings], PromptSuggester]
 CandidateGeneratorFactory: TypeAlias = Callable[[Settings], CandidateGenerator]
 
 
@@ -45,6 +41,10 @@ class ExperimentalGenerator(Generator, Approach):
     """
     Base class of an experimental generation backend, which [generator] backend chooses by its key.
     """
+    label: ClassVar[str]  # Name people read, such as on the settings page
+    note: ClassVar[str] = ""  # What the person should know before choosing it
+    settings_table: ClassVar[str | None] = None  # Settings table with the backend's own options, None without any
+    max_side_pixels: ClassVar[int | None] = None  # Longest canvas side it takes, None without a limit
 
     @classmethod
     @abstractmethod
@@ -131,13 +131,6 @@ EVALUATORS: Final[dict[str, EvaluatorFactory]] = {
     "clip-b32": lambda settings: ClipEvaluator(CLIP_B32_MODEL, settings.models.dir),
     "clip-l14": lambda settings: ClipEvaluator(CLIP_L14_MODEL, settings.models.dir),
 }
-STORES: Final[dict[str, StoreFactory]] = {
-    "folder": lambda settings: FolderStore(settings.runs_dir)
-}
-PROMPT_SUGGESTERS: Final[dict[str, PromptSuggesterFactory]] = {
-    "templates": lambda settings: TemplateSuggester(),
-    "florence": lambda settings: FlorenceSuggester(settings.models.dir),
-}
 CANDIDATE_GENERATORS: Final[dict[str, CandidateGeneratorFactory]] = {
     "fake": lambda settings: FakeCandidateGenerator(),
     "sketch-to-lines": make_sketch_to_lines_generator,
@@ -220,20 +213,6 @@ def make_evaluator(settings: Settings) -> Evaluator:
     return EVALUATORS[settings.evaluator.name](settings)
 
 
-def make_store(settings: StorageSettings) -> ExperimentStore:
-    """
-    Create the configured experiment store.
-    """
-    return STORES[settings.store](settings)
-
-
-def make_prompt_suggester(settings: Settings) -> PromptSuggester:
-    """
-    Create the configured prompt suggester, which reads the models folder from the settings, without loading any model.
-    """
-    return PROMPT_SUGGESTERS[settings.prompt_suggester.name](settings)
-
-
 def make_candidate_generator(settings: Settings) -> CandidateGenerator:
     """
     Create the configured hidden-candidate generator without loading any model.
@@ -258,8 +237,7 @@ def make_reveal_params(settings: CandidateSettings) -> RevealParams:
     """
     # Without the attachment rule, any new lines inside the lasso count, scored by their pixels alone.
     attached_share = RevealParams().min_attached_share if settings.require_attachment else 0.0
-    return RevealParams(max_alignment_cost_pixels=settings.max_alignment_cost_pixels,
-                        min_reveal_pixels=settings.min_reveal_pixels, min_attached_share=attached_share)
+    return RevealParams(min_reveal_pixels=settings.min_reveal_pixels, min_attached_share=attached_share)
 
 
 def check_component_names(settings: Settings, label: str) -> None:
@@ -277,8 +255,6 @@ def check_component_names(settings: Settings, label: str) -> None:
         "capture.source": (settings.capture.source, CAPTURE_SOURCES),
         "preprocessing.name": (settings.preprocessing.name, PREPROCESSORS),
         "evaluator.name": (settings.evaluator.name, EVALUATORS),
-        "storage.store": (settings.storage.store, STORES),
-        "prompt_suggester.name": (settings.prompt_suggester.name, PROMPT_SUGGESTERS),
         "candidates.generator": (settings.candidates.generator, CANDIDATE_GENERATORS),
         "debug.guide": (settings.debug.guide, list_approaches(Guide)),
     }

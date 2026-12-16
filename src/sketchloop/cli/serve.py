@@ -19,9 +19,9 @@ from rich.console import Console
 from sketchloop.app import AppController
 from sketchloop.cli.common import make_configured_generator
 from sketchloop.components import (make_candidate_generator, make_evaluator, make_pool_policy, make_preprocessor,
-                                   make_reveal_params, make_store)
+                                   make_reveal_params)
 from sketchloop.domain import SketchLoopError
-from sketchloop.experiments import StudyCondition
+from sketchloop.experiments import FolderStore, StudyCondition
 from sketchloop.guide import GuideFactory, find_guide_class
 from sketchloop.hands import HandDetector, PalmDetector, StillPalmFilter
 from sketchloop.settings import Settings, UiSettings
@@ -85,7 +85,7 @@ def make_controller(settings: Settings, console: Console) -> AppController:
         AppController: Controller holding the loaded generator and a new session.
     """
     guide = make_guide_factory(settings)
-    store = make_store(settings.storage)
+    store = FolderStore(settings.storage.runs_dir)
     generator, setup_seconds = make_configured_generator(settings, console)
 
     drawing = settings.drawing

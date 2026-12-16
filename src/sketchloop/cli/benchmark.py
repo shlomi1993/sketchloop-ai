@@ -8,12 +8,12 @@ from rich.console import Console
 from typing import Final
 
 from sketchloop.capture import FileCapture
-from sketchloop.cli.arguments import Command
-from sketchloop.cli.common import format_hardware, make_configured_generator, require_folder_store
+from sketchloop.cli.common import format_hardware, make_configured_generator
 from sketchloop.cli.show import format_controls, format_seconds, print_benchmark_summary
 from sketchloop.components import make_evaluator, make_preprocessor
 from sketchloop.domain import Guidance
-from sketchloop.experiments import BenchmarkPlan, BenchmarkSummary, SavedSession, format_value, load_session, summarize_benchmark
+from sketchloop.experiments import (BenchmarkPlan, BenchmarkSummary, FolderStore, SavedSession, format_value, load_session,
+                                    summarize_benchmark)
 from sketchloop.session import SketchSession
 
 
@@ -66,7 +66,7 @@ def run_benchmark(args: argparse.Namespace, console: Console) -> None:
     """
     # Load the sketch first, so a bad file fails before the backend is created.
     settings = args.settings
-    store = require_folder_store(settings.storage, Command.BENCHMARK)
+    store = FolderStore(settings.storage.runs_dir)
     capture_source = FileCapture(args.sketch)
     first_capture = capture_source.capture()
     generator, setup_seconds = make_configured_generator(settings, console)

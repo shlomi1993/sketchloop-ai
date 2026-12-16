@@ -43,7 +43,6 @@ MIN_SAVE_INTERVAL_SECONDS: Final = 0.5
 POSITIVE_KEYS: Final = (
     "ui.capture_interval_seconds",
     "candidates.settle_seconds",
-    "candidates.max_alignment_cost_pixels",
     "debug.guide_idle_seconds",
     "debug.guide_min_turn_seconds",
 )
@@ -136,9 +135,8 @@ class EvaluatorSettings:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StorageSettings:
     """
-    The experiment store, its folder, and where the blinded export writes.
+    Where sessions are saved and where the blinded export writes.
     """
-    store: str = "folder"  # Registry name of the experiment store
     runs_dir: Path = Path("runs")  # Folder for saved sessions
     export_dir: Path = Path("data/study-exports")  # Parent folder for new study exports
 
@@ -196,11 +194,10 @@ class CandidateSettings:
     change_threshold_pixels: int = 400  # New stroke pixels since the last batch's source that start a new batch
     settle_seconds: float = 1.75  # Quiet time that counts as settled, at least ui.capture_interval_seconds
     prompt_settle_seconds: float = 1.5  # Time after the last Guidance edit before it is used, at least 0
-    max_alignment_cost_pixels: float = 4.0  # Candidates that align worse than this are not revealed and are replaced first
     lasso_wait_candidates: int = 2  # Candidates made for a waiting lasso before it gives up
     reset_change_share: float = 0.5  # Share of the strokes changed between two pauses that replaces every candidate, up to 1
-    min_reveal_pixels: int = 150  # Fewest new-line pixels inside a lasso that are shown, at least 1
-    require_attachment: bool = True  # Show only new lines that connect to the sketch, or any lines inside the lasso
+    min_reveal_pixels: int = 25  # Fewest new-line pixels inside a lasso that are shown, at least 1
+    require_attachment: bool = False  # Show only new lines that connect to the sketch, or any lines inside the lasso
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -210,15 +207,7 @@ class DrawingSettings:
     """
     canvas_width: int = 512  # Paper frame width in pixels, a multiple of 8
     canvas_height: int = 360  # Paper frame height in pixels, so 512x360 is A4 or Letter in landscape on the latent grid
-    save_interval_seconds: float = 2.0  # Seconds between saved captures while a drawing is open
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class PromptSuggesterSettings:
-    """
-    The prompt suggester behind "Suggest a prompt", chosen independently of the image backend.
-    """
-    name: str = "templates"  # Registry name of the prompt suggester
+    save_interval_seconds: float = 1.0  # Seconds between saved captures while a drawing is open
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -231,11 +220,10 @@ class Settings:
     capture: CaptureSettings = CaptureSettings()  # Image source
     preprocessing: PreprocessingSettings = PreprocessingSettings()  # Preprocessor and run defaults
     evaluator: EvaluatorSettings = EvaluatorSettings()  # Candidate scorer
-    storage: StorageSettings = StorageSettings()  # Experiment store and its folder
+    storage: StorageSettings = StorageSettings()  # Folders for saved sessions and study exports
     run: RunSettings = RunSettings()  # Defaults for image-generation rounds
     ui: UiSettings = UiSettings()  # Defaults for the browser interface
     drawing: DrawingSettings = DrawingSettings()  # Paper canvas and capture interval of guided sketching
-    prompt_suggester: PromptSuggesterSettings = PromptSuggesterSettings()  # Prompt suggester behind "Suggest a prompt"
     candidates: CandidateSettings = CandidateSettings()  # Hidden-candidate generator and its pool
     debug: DebugSettings = DebugSettings()  # Development options, off in a study
 
@@ -437,6 +425,27 @@ def build_record(record_type: type[Record], table: object, prefix: str, folder: 
     return record_type(**values)
 
 
+def parse_settings(text: str, folder: Path, label: str) -> Settings:
+    """
+    Read settings file text over the built-in defaults, resolving relative folders against the file's folder.
+
+    Args:
+        text (str): TOML text.
+        folder (Path): Folder of the settings file.
+        label (str): Settings file name used in messages.
+
+    Returns:
+        Settings: The settings.
+    """
+    # Name the TOML error, which includes the line and column.
+    try:
+        document = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise SettingsError(f"{label} is not valid TOML: {error}. Fix the file and retry.") from error
+
+    return build_record(Settings, document, "", folder, label)
+
+
 def load_settings(path: Path | None) -> Settings:
     """
     Read a settings file over the built-in defaults, resolving relative folders against the file's folder.
@@ -452,16 +461,14 @@ def load_settings(path: Path | None) -> Settings:
 
     label = path.as_posix()
 
-    # Parse the file, naming the TOML error, which includes the line and column.
     try:
-        with path.open("rb") as file:
-            document = tomllib.load(file)
+        text = path.read_text(encoding="utf-8")
     except OSError as error:
         raise SettingsError(f"Cannot read settings file {label}: {error.strerror}. Check the file and retry.") from error
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+    except UnicodeDecodeError as error:
         raise SettingsError(f"{label} is not valid TOML: {error}. Fix the file and retry.") from error
 
-    return build_record(Settings, document, "", path.parent, label)
+    return parse_settings(text, path.parent, label)
 
 
 def replace_field(record: Record, parts: Sequence[str], value: object) -> Record:

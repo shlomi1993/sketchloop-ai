@@ -17,7 +17,7 @@ def test_file_values_resolve_against_the_file(tmp_path: Path) -> None:
     config = tmp_path / "config" / "sketchloop.toml"
     config.parent.mkdir()
     lines = ["[models]", 'dir = "weights"', "[drawing]", "canvas_width = 1024", "canvas_height = 256",
-             "save_interval_seconds = 3", "[storage]", 'export_dir = "exports"', "[prompt_suggester]", 'name = "florence"',
+             "save_interval_seconds = 3", "[storage]", 'export_dir = "exports"',
              "[candidates]", "pool_size = 8", "settle_seconds = 2", "[debug]", 'guide = "codex"', 'guide_model = "local-model"',
              "[generator.hailo]", 'worker_python = "hailo-venv/bin/python"', ""]
     config.write_text("\n".join(lines), encoding="utf-8")
@@ -31,7 +31,6 @@ def test_file_values_resolve_against_the_file(tmp_path: Path) -> None:
     drawing = (settings.drawing.canvas_width, settings.drawing.canvas_height, settings.drawing.save_interval_seconds)
     assert drawing == (1024, 256, 3.0), f"Expected the file's drawing values, got {drawing}"
     assert isinstance(settings.drawing.save_interval_seconds, float), "The interval must be held as a float"
-    assert settings.prompt_suggester.name == "florence", f"Unexpected prompt suggester {settings.prompt_suggester.name}"
     candidates = settings.candidates
     assert (candidates.generator, candidates.pool_size, candidates.settle_seconds) == ("fake", 8, 2.0), f"Got {candidates}"
 
@@ -53,7 +52,7 @@ FILE_MISTAKES: Final = (
      "unknown key generator.diffusers.models_dir. Keys in [generator.diffusers]: mode, precision."),
     ("[candidates]\npool_size = 21\n", "candidates.pool_size must be at most 20, got 21."),
     ("[candidates]\nlasso_wait_candidates = 0\n", "candidates.lasso_wait_candidates must be at least 1, got 0."),
-    ("[candidates]\nmax_alignment_cost_pixels = 0\n", "candidates.max_alignment_cost_pixels must be greater than 0, got 0."),
+    ("[candidates]\nsettle_seconds = 0\n", "candidates.settle_seconds must be greater than 0, got 0."),
     ("[candidates]\nprompt_settle_seconds = -1\n", "candidates.prompt_settle_seconds must be at least 0, got -1."),
     ("[candidates]\nreset_change_share = 1.5\n", "candidates.reset_change_share must be above 0 and at most 1, got 1.5."),
     ('[ui]\nsource = "camera"\n', 'ui.source must be one of webcam or file, got "camera".'),

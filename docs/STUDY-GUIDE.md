@@ -30,7 +30,7 @@ Wait until the terminal prints the page address, which can take a little while. 
 
 Use one browser tab only, and close tabs left from earlier sessions, since extra tabs slow the sketch and the lasso. A red popup warns when more than one tab is open. Reloading the page within eight seconds is safe. Closing the last tab stops the server after an eight-second grace period. Finish the drawing first to save its final frame. With temporary runs enabled, stopping the server deletes those runs. If a red popup appears at the top right, fix its cause before continuing. It closes by itself once the problem clears.
 
-For correct drawing proportions, keep all four paper corners visible inside the camera focus area and choose the matching Portrait or Landscape orientation. The perspective correction uses the configured canvas proportions, which approximate A4 by default. For another paper format, set `drawing.canvas_width` and `drawing.canvas_height` to matching proportions. Without visible or previously detected corners, the page can level and crop the sheet but cannot remove camera foreshortening.
+For correct drawing proportions, keep all four paper corners visible inside the camera focus area and choose the matching Portrait or Landscape orientation. The perspective correction uses the configured canvas proportions, which approximate A4 by default. For another paper format, choose the paper size under Sketch in `sketchloop config`, or Custom with matching proportions. Without visible or previously detected corners, the page can level and crop the sheet but cannot remove camera foreshortening.
 
 ## Lasso script for AI drawings
 

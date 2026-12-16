@@ -1,18 +1,21 @@
-# SketchLoop settings with their options. Copy it to configs/local.toml, which Git ignores, and pass --config configs/local.toml to read it.
-# Command-line flags override these values. Remove a line to use the built-in default.
+# An example that sets almost every setting of hidden images, with the options beside each. Its values differ from the
+# other files on purpose, so use it to learn the settings, not for the study. It needs no webcam: upload a picture from
+# sketch-examples/ on the page. To start your own file, press Duplicate in sketchloop config, or copy this one to
+# configs/local.toml, which Git ignores. Command-line flags override these values, and a line left out uses its default.
+# The settings of the online AI guides are in claude.toml and codex.toml, and those of the accelerator in hailo.toml.
 
 [generator]
-backend = "t2i-adapter"  # fake, diffusers, or t2i-adapter
+backend = "t2i-adapter"  # diffusers, t2i-adapter, fake, which needs no model, or hailo-image
 
 [generator.diffusers]  # also used by the t2i-adapter backend
-mode = "fast"  # fast or quality, omit for the device default
-# precision = "float16"  # float16 or float32, omit for float16 on a GPU and float32 on CPU
+mode = "fast"  # fast or quality, and when omitted quality on a GPU and fast on a CPU
+precision = "float32"  # float16, which needs a GPU, or float32, and when omitted float16 on a GPU and float32 on a CPU
 
 [models]
 dir = "../models"  # relative to this file, holds every model, and scripts/download_models.py downloads here
 
 [capture]
-source = "camera"  # file or camera, for sketchloop dev run
+source = "file"  # file or camera, for sketchloop dev run
 camera_index = 0
 
 [preprocessing]
@@ -24,43 +27,42 @@ raw = false
 name = "none"  # none, clip-b32, or clip-l14, and scripts/download_models.py fetches the CLIP model named here
 
 [storage]
-store = "folder"
-runs_dir = "../runs"  # relative to this file
+runs_dir = "../runs"  # relative to this file, and unused while temporary_runs is true below
 export_dir = "../data/study-exports"  # where sketchloop study export creates a new folder, relative to this file
 
-[run]
+[run]  # for the sketchloop dev commands
 candidates = 4
 seed = 7  # base seed for reproducible candidates, and when omitted a random one
 
 [ui]
-capture_interval_seconds = 0.5
-source = "webcam"  # webcam or file, the sketch source the page starts with
-autostart_record = false  # start the webcam stream by itself, or false to press record on the page
+capture_interval_seconds = 0.25  # seconds between looks at the webcam
+source = "file"  # webcam or file, the sketch source the page starts with
+autostart_record = false  # true starts the webcam by itself, and false waits for Record on the page
 orientation = "landscape"  # landscape or portrait
-rotation = 180  # 0, 90, 180, or 270 degrees clockwise, and when omitted 180 on the webcam and 0 for a file
-experiment = "participant1_car"  # fills the Experiment name field, never a real name
+rotation = 0  # 0, 90, 180, or 270 degrees clockwise, and when omitted 180 on the webcam and 0 for a file
+experiment = "participant1_chair"  # fills the Experiment name field, never a real name
 condition = "ai"  # ai or no_ai, fills the Condition choice
-initial_prompt = "a car, side view"  # fills the Initial prompt, and with experiment and condition opens the drawing at launch
-focus_area = [0.1, 0.05, 0.8, 0.9]  # x, y, width, height fractions of the turned camera frame to find the sheet in, and when omitted the whole frame
+initial_prompt = "a metal garden chair"  # fills the Initial prompt, and with experiment and condition opens the drawing at launch
+focus_area = [0.05, 0.05, 0.9, 0.9]  # x, y, width, height fractions of the picture to look in, and when omitted all of it
 
 [candidates]  # hidden candidates revealed inside a lasso on the page
-generator = "sketch-to-lines"  # sketch-to-lines, SD 1.5 line drawings over the sketch from the models folder, sketch-to-image, full SD 1.5 images by the [generator] backend, or fake, which draws test shapes for development
-pool_size = 10  # most candidates kept, 1 to 20
-batch_size = 2  # candidates made at Start, after a Guidance edit, and after a settled change, 1 to pool_size
-change_threshold_pixels = 400  # new stroke pixels since the last batch that start a new one
-settle_seconds = 1.75  # quiet time that counts as settled, at least ui.capture_interval_seconds
-prompt_settle_seconds = 1.5  # time after the last Guidance edit before it is used
-max_alignment_cost_pixels = 4.0  # fake candidates that align worse than this are not revealed and are replaced first
-lasso_wait_candidates = 2  # candidates made for a lasso with nothing usable before it gives up
-reset_change_share = 0.5  # share of the strokes changed between two pauses that replaces every hidden candidate, above 0 to 1
-min_reveal_pixels = 150  # fewest new-line pixels inside a lasso that are shown, at least 1
+generator = "sketch-to-image"  # sketch-to-image, full images, sketch-to-lines, line drawings, or fake, test shapes
+pool_size = 6  # most candidates kept, 1 to 20
+batch_size = 3  # candidates made at Start, after a Guidance edit, and after a settled change, 1 to pool_size
+change_threshold_pixels = 250  # new stroke pixels since the last batch that start a new one
+settle_seconds = 1.0  # quiet time that counts as settled, at least ui.capture_interval_seconds
+prompt_settle_seconds = 2.0  # time after the last Guidance edit before it is used
+lasso_wait_candidates = 3  # candidates made for a lasso with nothing usable before it gives up
+reset_change_share = 0.4  # share of the strokes changed between two pauses that replaces every hidden candidate, above 0 to 1
+min_reveal_pixels = 60  # fewest new-line pixels inside a lasso that are shown, at least 1
 require_attachment = true  # show only new lines that connect to the sketch, or false for any lines inside the lasso
 
-
-[drawing]  # guided sketching
-canvas_width = 512  # paper frame width in pixels, a multiple of 8 from 256 to 1024
-canvas_height = 360  # 512 x 360 is A4 or Letter in landscape, rounded to the latent grid
+[drawing]
+canvas_width = 512  # paper width in pixels, a multiple of 8 from 256 to 1024
+canvas_height = 392  # 512 x 392 is Letter in landscape, and 512 x 360 is A4
 save_interval_seconds = 2.0  # seconds between saved captures while a drawing is open, more than 0.5
 
-[prompt_suggester]  # Library prompt suggester for older workflows, the page no longer offers prompt suggestions
-name = "florence"  # templates, which needs no model, or florence, the local Florence-2-base model from the models folder
+[debug]
+temporary_runs = true  # runs go to a temporary folder that is deleted when the server stops
+show_hidden_images = false  # true shows the hidden images below the experimenter controls
+show_sketching_light = false  # true shows a light under the help icon that turns green while sketching is detected

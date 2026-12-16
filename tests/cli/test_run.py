@@ -15,15 +15,10 @@ from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.capture import CapturedSketch, CaptureSource, FileCapture
 from sketchloop.cli import main
-from sketchloop.components import CAPTURE_SOURCES, EVALUATORS, STORES
+from sketchloop.components import CAPTURE_SOURCES, EVALUATORS
 from sketchloop.domain import SketchSource
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import NOT_STREAMED_REASON, FolderStore, RoundRecord, SessionRecord, load_session
-from sketchloop.settings import StorageSettings
-
-
-# Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
-pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 
 def test_cli_full_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -165,25 +160,25 @@ class CountingStore(FolderStore):
 def test_cli_rounds_track_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
                                  constant_evaluator: Evaluator) -> None:
     """
-    A settings file picks the camera, evaluator, store, and runs folder, and flags still win, across camera and file rounds.
+    A settings file picks the camera, evaluator, and runs folder, and flags still win, across camera and file rounds.
     """
     settings_text = "\n".join(['[capture]', 'source = "camera"', '[evaluator]', 'name = "constant"', '[storage]',
-                               'store = "counting"', 'runs_dir = "file-runs"', '[run]', 'candidates = 3', 'seed = 4', ''])
+                               'runs_dir = "file-runs"', '[run]', 'candidates = 3', 'seed = 4', ''])
     (tmp_path / "sketchloop.toml").write_text(settings_text, encoding="utf-8")
     camera = ExampleCamera()
     stores: list[CountingStore] = []
 
-    def make_counting_store(settings: StorageSettings) -> CountingStore:
+    def make_counting_store(runs_dir: Path) -> CountingStore:
         """
         Create a counting folder store for the configured runs folder and remember it.
         """
-        stores.append(CountingStore(settings.runs_dir))
+        stores.append(CountingStore(runs_dir))
         return stores[-1]
 
-    # Register the substitutes by the names the settings file uses.
+    # Register the substitutes by the names the settings file uses, and count the saves of the folder store.
     monkeypatch.setitem(CAPTURE_SOURCES, "camera", lambda settings, sketch_file: camera)
     monkeypatch.setitem(EVALUATORS, "constant", lambda settings: constant_evaluator)
-    monkeypatch.setitem(STORES, "counting", make_counting_store)
+    monkeypatch.setattr("sketchloop.cli.run.FolderStore", make_counting_store)
 
     # Pick 1, recapture, pick none, load a file, pick none, and quit.
     answers = iter(["1", "c", "", f"f {EXAMPLE_SKETCH}", "", "q"])
@@ -220,7 +215,7 @@ def test_cli_rounds_track_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     first_seed = rounds[0].iteration.result.candidates[0].seed
     assert counts == [2, 2, 2] and first_seed == 4, f"Expected 2 candidates per round and seed 4, got {counts} and {first_seed}"
 
-    # The configured evaluator scores every round, and the configured store makes every save.
+    # The configured evaluator scores every round, and the one store makes every save.
     scored = all(record.evaluator == "ConstantEvaluator" and list(record.scores.values()) == [0.5, 0.5] for record in rounds)
     expected_saves = ["session", "round-1", "round-1", "round-2", "round-2", "round-3", "round-3"]
     assert scored, f"Every round must record the constant evaluator's scores, got {[record.scores for record in rounds]}"

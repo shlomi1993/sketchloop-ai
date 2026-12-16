@@ -19,10 +19,6 @@ from sketchloop.experiments import StudyCondition
 from sketchloop.settings import DebugSettings, ModelsSettings, Settings
 
 
-# Run every test from tmp_path, so a sketchloop.toml in the repository cannot change CLI settings.
-pytestmark = pytest.mark.usefixtures("isolated_cwd")
-
-
 def test_guides_need_temporary_runs_and_a_registered_key() -> None:
     """
     A guide is refused for study recordings, and a key no guide registered is explained.
@@ -62,7 +58,7 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     config = config_dir / "ui.toml"
     config.write_text("\n".join(['[generator]', 'backend = "diffusers"', '[generator.diffusers]', 'mode = "quality"',
                                  '[models]', 'dir = "weights"', '[storage]', 'runs_dir = "file-runs"',
-                                 '[prompt_suggester]', 'name = "florence"', '[drawing]', 'canvas_width = 640',
+                                 '[drawing]', 'canvas_width = 640',
                                  'canvas_height = 480', 'save_interval_seconds = 3.0', '[candidates]', 'pool_size = 4',
                                  'batch_size = 1', '']),
                       encoding="utf-8")

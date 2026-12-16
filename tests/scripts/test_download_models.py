@@ -14,7 +14,6 @@ from download_models import main as download_main
 from sketchloop.backends.diffusers import MODEL_SOURCES
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL
 from sketchloop.hands import PALM_MODEL
-from sketchloop.suggestion import FLORENCE_MODEL
 
 
 def test_convert_pickled_weights(tmp_path: Path) -> None:
@@ -70,9 +69,9 @@ def test_download_defaults_to_required_models(tmp_path: Path, monkeypatch: pytes
 
     # Named models replace the default, so neither SD 1.5 nor the settings' evaluator is fetched.
     requested.clear()
-    assert download_main(["--config", str(config), "--models", "clip-l14", "florence"]) == 0, "The named download must succeed"
+    assert download_main(["--config", str(config), "--models", "clip-l14", "palm"]) == 0, "The named download must succeed"
     repo_ids = [repo_id for repo_id, revision, local_dir in requested]
-    assert repo_ids == [CLIP_L14_MODEL.repo_id, FLORENCE_MODEL.repo_id], f"Expected only the named models, got {repo_ids}"
+    assert repo_ids == [CLIP_L14_MODEL.repo_id, PALM_MODEL.repo_id], f"Expected only the named models, got {repo_ids}"
 
     # Settings with only stand-ins need nothing, and the run says so instead of downloading.
     requested.clear()

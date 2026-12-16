@@ -264,7 +264,6 @@ batch_size = 2                    # 1 to pool_size
 change_threshold_pixels = 400     # at least 1
 settle_seconds = 1.75             # at least ui.capture_interval_seconds
 prompt_settle_seconds = 1.5       # at least 0
-max_alignment_cost_pixels = 4.0   # above 0, for searched candidates
 lasso_wait_candidates = 2         # at least 1
 reset_change_share = 0.5          # above 0 to 1
 min_reveal_pixels = 150           # at least 1, study.toml uses 25

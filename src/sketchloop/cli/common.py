@@ -1,5 +1,5 @@
 """
-Helpers shared by subcommands for creating the backend, the store, and printing a round.
+Helpers shared by subcommands for creating the backend and printing a round.
 """
 
 import time
@@ -10,13 +10,12 @@ from rich.panel import Panel
 from rich.table import Table
 from typing import Final
 
-from sketchloop.cli.arguments import Command
-from sketchloop.components import make_generator, make_store
-from sketchloop.domain import ControlValue, Iteration, SelectionEvent, SketchLoopError, Unavailable
-from sketchloop.experiments import ExperimentStore, Hardware, RoundStage, format_value
+from sketchloop.components import make_generator
+from sketchloop.domain import ControlValue, Iteration, SelectionEvent, Unavailable
+from sketchloop.experiments import Hardware, RoundStage, format_value
 from sketchloop.generation import Generator
 from sketchloop.session import RoundOutcome
-from sketchloop.settings import Settings, StorageSettings
+from sketchloop.settings import Settings
 
 
 GIBIBYTE: Final = 1024**3
@@ -49,24 +48,6 @@ def make_configured_generator(settings: Settings, console: Console) -> tuple[Gen
     console.print(generator.describe())
     console.print(f"Generator setup: {setup_seconds:.2f} s")
     return generator, setup_seconds
-
-
-def require_folder_store(settings: StorageSettings, command: Command) -> ExperimentStore:
-    """
-    Create the configured store, refusing one without a local folder, since the command prints saved file paths.
-
-    Args:
-        settings (StorageSettings): Storage settings naming the store.
-        command (Command): Command that needs the folder, named in the error.
-
-    Returns:
-        ExperimentStore: The store, whose root is a folder.
-    """
-    store = make_store(settings)
-    if store.root is None:
-        raise SketchLoopError(f"sketchloop {command} shows saved file paths, so it needs a store that keeps files in a folder.")
-
-    return store
 
 
 def format_timings(timings_seconds: Mapping[str, float], total_seconds: float | Unavailable) -> str:

@@ -8,14 +8,13 @@ from dataclasses import replace
 from rich.console import Console
 
 from sketchloop.backends.diffusers import GenerationMode, TorchDevice, TorchPrecision, select_device
-from sketchloop.cli.arguments import Command
-from sketchloop.cli.common import make_configured_generator, require_folder_store, show_round
+from sketchloop.cli.common import make_configured_generator, show_round
 from sketchloop.cli.show import print_comparison
 from sketchloop.components import FAKE_BACKEND, RERUNNABLE_BACKENDS, find_recorded_evaluator, make_evaluator
 from sketchloop.domain import SketchLoopError
 from sketchloop.evaluation import Evaluator
-from sketchloop.experiments import (RerunLink, RoundRecord, RoundStatus, SavedSession, compare_rounds, load_session,
-                                    rebuild_request)
+from sketchloop.experiments import (FolderStore, RerunLink, RoundRecord, RoundStatus, SavedSession, compare_rounds,
+                                    load_session, rebuild_request)
 from sketchloop.generation import Generator
 from sketchloop.preprocessing import PreprocessedSketch
 from sketchloop.session import SketchSession
@@ -110,7 +109,7 @@ def rerun_round(args: argparse.Namespace, console: Console) -> None:
     """
     # Take the store and models folder from settings, and everything else from the record, including a known evaluator.
     settings = args.settings
-    store = require_folder_store(settings.storage, Command.RERUN)
+    store = FolderStore(settings.storage.runs_dir)
     original = load_session(args.session_folder)
     record = find_rerunnable_round(original, args.round_number)
     generator, setup_seconds = make_rerun_generator(record, console, settings)

@@ -12,15 +12,14 @@ from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.candidate_generators.sketch_to_lines import SketchToLinesCandidateGenerator
 from sketchloop.candidate_pool import PoolPolicy
-from sketchloop.components import (EVALUATOR_MODELS, PROMPT_SUGGESTERS, RERUNNABLE_BACKENDS, check_component_names,
+from sketchloop.components import (EVALUATOR_MODELS, RERUNNABLE_BACKENDS, check_component_names,
                                    find_recorded_evaluator, make_candidate_generator, make_evaluator, make_generator,
-                                   make_pool_policy, make_preprocessor, make_prompt_suggester, make_reveal_params)
+                                   make_pool_policy, make_preprocessor, make_reveal_params)
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvaluator
 from sketchloop.preprocessing import MinimalPreprocessor
 from sketchloop.reveal import RevealParams
 from sketchloop.settings import (CandidateSettings, DiffusersSettings, EvaluatorSettings, GeneratorSettings, ModelsSettings,
-                                 PreprocessingSettings, PromptSuggesterSettings, Settings, SettingsError)
-from sketchloop.suggestion import FLORENCE_MODEL, FlorenceSuggester, SuggestionError, TemplateSuggester
+                                 PreprocessingSettings, Settings, SettingsError)
 
 
 def test_registries_build_components_without_loading(tmp_path: Path) -> None:
@@ -54,13 +53,14 @@ def test_registries_build_components_without_loading(tmp_path: Path) -> None:
     assert adapter_name != DiffusersSketchGenerator.ADAPTER_NAME, "The two real backends need distinct adapter names"
     assert RERUNNABLE_BACKENDS[adapter_name] == "t2i-adapter", "Rerun must map the adapter name to t2i-adapter"
 
-    # The default [candidates] table builds the fake generator, the pool policy's defaults, and the reveal's cost limit.
-    candidates = CandidateSettings(pool_size=8, max_alignment_cost_pixels=3.5)
+    # The default [candidates] table builds the fake generator, the pool policy's defaults, and the settings' pool size.
+    candidates = CandidateSettings(pool_size=8)
     assert isinstance(make_candidate_generator(Settings()), FakeCandidateGenerator), "The default generator is the fake"
     assert make_pool_policy(CandidateSettings()) == PoolPolicy(), "Default settings must give the default pool policy"
-    assert make_reveal_params(CandidateSettings()) == RevealParams(), "Default settings must give the default reveal"
-    built = (make_pool_policy(candidates).pool_size, make_reveal_params(candidates).max_alignment_cost_pixels)
-    assert built == (8, 3.5), f"Expected the file's pool size and cost limit, got {built}"
+    stricter = CandidateSettings(min_reveal_pixels=150, require_attachment=True)
+    assert make_reveal_params(stricter) == RevealParams(), "The stricter rule must give the library's default reveal"
+    pool_size = make_pool_policy(candidates).pool_size
+    assert pool_size == 8, f"Expected the file's pool size, got {pool_size}"
 
     # The sketch-to-lines name builds the in-process generator from the models folder, warmed up in both canvas orientations.
     lines = make_candidate_generator(Settings(models=models, candidates=CandidateSettings(generator="sketch-to-lines")))
@@ -92,21 +92,3 @@ def test_unknown_component_settings_refused(settings: Settings, message: str) ->
     """
     with pytest.raises(SettingsError, match=re.escape(message)):
         check_component_names(settings, "sketchloop.toml")
-
-
-def test_suggester_registries_read_the_models_folder(tmp_path: Path) -> None:
-    """
-    The templates are the default prompt suggester, and Florence-2 looks for its weights in the models folder.
-    """
-    models = ModelsSettings(dir=tmp_path)
-    default = make_prompt_suggester(Settings())
-    florence = make_prompt_suggester(Settings(models=models, prompt_suggester=PromptSuggesterSettings(name="florence")))
-
-    # The templates are the default, and florence is registered.
-    assert isinstance(default, TemplateSuggester), f"Expected the templates by default, got {type(default).__name__}"
-    assert isinstance(florence, FlorenceSuggester), f"Expected Florence-2, got {type(florence).__name__}"
-    assert set(PROMPT_SUGGESTERS) == {"templates", "florence"}, f"Unexpected prompt suggesters {sorted(PROMPT_SUGGESTERS)}"
-
-    # Florence-2 looks for its weights in the configured models folder, which is empty here.
-    with pytest.raises(SuggestionError, match=re.escape(f"{(tmp_path / FLORENCE_MODEL.folder).as_posix()} is missing")):
-        florence.warm_up()
