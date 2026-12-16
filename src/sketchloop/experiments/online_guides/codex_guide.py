@@ -39,6 +39,8 @@ CODEX_COMMAND: Final = "codex"  # Codex CLI's command on the PATH
 CODEX_MODEL: Final = "gpt-6-sol"  # Model checked with Codex CLI's ChatGPT subscription catalog
 CODEX_MODEL_NOTES: Final = {CODEX_MODEL: "The one our trial used.", "gpt-6.1-sol": "The subscription refused it in our trial."}
 CATALOG_TIMEOUT_SECONDS: Final = 10.0  # Longest wait for Codex CLI to list its models
+KILL_ATTEMPTS: Final = 20  # Most times a stopped turn's process group is killed, so a helper just starting ends too
+KILL_STEP_SECONDS: Final = 0.005  # Wait between those kills
 CODEX_PROMPT_VERSION: Final = "codex-completion-v4"
 CODEX_PROMPT: Final = """You are a product designer sketching alongside a beginner. See their actual partial sketch and
 complete it into an inspiring, coherent design direction that they can choose to draw. Image generation takes time:
@@ -540,8 +542,11 @@ class CodexProcess:
             process.kill()
             return
 
+        # A helper that the CLI starts during the kill can survive it on macOS, so repeat until no running member is left.
         with suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
+            for _ in range(KILL_ATTEMPTS):
+                os.killpg(process.pid, signal.SIGKILL)
+                time.sleep(KILL_STEP_SECONDS)
 
     def _run_command(self, arguments: Sequence[str], timeout_seconds: float) -> tuple[int, str]:
         """
@@ -656,6 +661,13 @@ class CodexProcess:
             "failure": failure or (f"Codex exited with code {exit_code}. Check its login and error log." if exit_code else None),
         }
 
+    @property
+    def is_cancelled(self) -> bool:
+        """
+        Tell whether the session was cancelled, so it cannot take another turn.
+        """
+        return self._cancelled
+
     def kill(self) -> None:
         """
         Cancel the session, ending a running turn at once.
@@ -688,6 +700,7 @@ class CodexGuide(ClaudeGuide):
     prompt_version = CODEX_PROMPT_VERSION
     timeout_seconds = 240.0
     plain_reference = True
+    _process: CodexProcess | None  # Current CLI session, replaced after a page action cancels it
 
     def __init__(self, command: Sequence[str], *, model: str, initial_prompt: str, canvas_size: tuple[int, int],
                  folder: Path | None, idle_seconds: float = 15.0, min_turn_seconds: float = 2.0, max_suggestions: int = 3,
@@ -740,16 +753,13 @@ class CodexGuide(ClaudeGuide):
         """
         Queue an event, cancelling a running refinement when the person acts on the page.
         """
-        # A fresh human request takes priority over an obsolete background image.
-        process = None
+        # A fresh human request takes priority over an obsolete background image, stopped under the lock so it is still running.
         with self._condition:
             if by_person:
                 self._request_revision += 1
-                if self._reply_phase == CodexPhase.REFINE and self._thinking_since is not None:
-                    process = self._process
+                if self._reply_phase == CodexPhase.REFINE and self._thinking_since is not None and self._process is not None:
+                    self._process.kill()
             super()._add_event(event, by_person=by_person)
-        if process is not None:
-            process.kill()
 
     def _wait_for_turn(self) -> tuple[np.ndarray, list[str], list[GuideSuggestion], str] | None:
         """
@@ -758,6 +768,11 @@ class CodexGuide(ClaudeGuide):
         with self._condition:
             turn = super()._wait_for_turn()
             self._turn_revision = self._request_revision
+
+            # A page action that came just as the last reply arrived cancelled its session, so this turn needs a new one.
+            if self._process is not None and self._process.is_cancelled:
+                self._process.close()
+                self._process = None
             return turn
 
     def _ask(self, image: np.ndarray, text: str) -> dict[str, object]:

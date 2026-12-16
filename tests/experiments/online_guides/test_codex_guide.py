@@ -434,6 +434,41 @@ def test_a_new_request_cancels_slow_refinement_without_waiting_for_its_timeout(t
         guide.close()
 
 
+def test_a_request_as_a_refinement_ends_is_answered_by_the_next_turn(sheet_frame: np.ndarray, fake_codex: Callable,
+                                                                     wait_until: Callable) -> None:
+    """
+    Suggest pressed after a refinement's process ended, but before its reply is applied, reaches the next turn.
+    """
+    quick = json.dumps({"sketching": "pausing", "note": "Try a curved frame.", "remove": [],
+                        "show": [{"id": "draft", "label": "curved frame", "shapes": [{"ellipse": [430, 90, 24, 24]}]}]})
+    command, received, images_root = fake_codex([quick, WAIT_REPLY])
+
+    class LateRequestGuide(CodexGuide):
+        """
+        Guide on which the person presses Suggest while the second turn's reply is being read.
+        """
+        def _read_reply(self, result: dict[str, object], gray: np.ndarray, number: int) -> GuideReply:
+            """
+            Press Suggest once in the second turn, then read the reply.
+            """
+            if number == 2:
+                self.request_suggestion()
+            return super()._read_reply(result, gray, number)
+
+    guide = LateRequestGuide(command, model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None,
+                             idle_seconds=60, start_process=make_process_factory(images_root))
+    guide.start_thread()
+    try:
+        guide.observe(make_paper_canvas(sheet_frame, 0, 512, 360))
+        delivered = wait_until(lambda: received.exists() and "pressed Suggest" in received.read_text())
+        assert delivered, "The late Suggest was lost"
+        assert wait_until(lambda: guide.describe().turns >= 3), "The turn after the late Suggest did not end"
+        errors = [turn["error"] for turn in guide._log["turns"]]
+        assert errors == [None] * len(errors), f"The late Suggest failed a turn: {errors}"
+    finally:
+        guide.close()
+
+
 @pytest.mark.parametrize("reply", [IMAGE_REPLY, "invalid reply", '{"sketching":"pausing","show":1}'])
 def test_codex_refusals_reach_the_next_turn_and_bad_turns_stop(tmp_path: Path, sheet_frame: np.ndarray,
                                                              fake_codex: Callable, wait_until: Callable, reply: str) -> None:
