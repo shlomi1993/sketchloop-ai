@@ -233,7 +233,7 @@ function sketchSettings(form) {
     const area = html`<div class="picker"><div class="camera" id="focus_area" tabindex="0" role="application"
         aria-label="Focus area, ${form.focus_area ? "set" : "the whole picture"}. Arrow keys move it, and with Shift they resize it.">
         ${TABLE_PICTURE}<video muted playsinline hidden></video><i hidden></i></div>
-        <button class="link" id="show-camera" data-action="camera">${state.camera ? "Hide camera" : "Show camera"}</button></div>`;
+        <button class="link" id="show-camera" data-action="camera">${state.camera ? "Close camera" : "Open camera"}</button></div>`;
     return html`${setting("source", "Source", "", segments("source", form.source, sources, "Sketch source"))}
         ${setting("orientation", "Paper orientation", "", segments("orientation", form.orientation, papers, "Paper orientation"))}
         ${paperSettings(form)}
