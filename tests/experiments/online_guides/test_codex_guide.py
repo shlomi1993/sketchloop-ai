@@ -1,0 +1,492 @@
+"""
+Verify subscription CLI replies, generated-image registration, and page events without a network or login.
+"""
+
+import cv2
+import json
+import numpy as np
+import os
+import pytest
+import sys
+import time
+
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from pathlib import Path
+
+from sketchloop.cli.serve import make_guide_factory
+from sketchloop.experiments.online_guides.claude_guide import (GuideReply, GuideReplyError, GuideSketching,
+                                                               GuideSuggestion, describe_place, draw_guide_overlay,
+                                                               find_suggestion_at)
+from sketchloop.experiments.online_guides.codex_guide import (CODEX_WARNING, CodexGuide, CodexProcess,
+                                                              choose_completion_box, find_drawing_ink,
+                                                              make_image_strokes, measure_tracking_distance,
+                                                              track_sketch_ink)
+from sketchloop.preprocessing import encode_grayscale_png, flatten_shading, make_paper_canvas
+from sketchloop.settings import DebugSettings, Settings
+
+
+IMAGE_REPLY = json.dumps({"sketching": "pausing", "note": "Try a curved detail.", "remove": [],
+                          "show": [{"id": "s1", "label": "curved detail", "image": "$IMAGE"}]})
+WAIT_REPLY = json.dumps({"sketching": "pausing", "note": "Waiting.", "remove": [], "show": []})
+
+
+def make_process_factory(images_root: Path) -> Callable[..., CodexProcess]:
+    """
+    Return what starts a CodexProcess that reads its generated images from the test's folder.
+    """
+    def start_process(command: Sequence[str], model: str, prompt: str, error_log: Path | None) -> CodexProcess:
+        """
+        Start the process on the test\'s images folder.
+        """
+        return CodexProcess(command, model, prompt, error_log, images_root=images_root)
+
+    return start_process
+
+
+def draw_reference() -> np.ndarray:
+    """
+    Draw an asymmetric outline, whose anchors register an image and whose edges test subtraction.
+    """
+    canvas = np.full((360, 512), 255, np.uint8)
+    cv2.rectangle(canvas, (140, 90), (330, 180), 70, 2)
+    cv2.line(canvas, (140, 180), (125, 285), 70, 2)
+    cv2.line(canvas, (330, 180), (350, 270), 70, 2)
+    return canvas
+
+
+def test_image_strokes_align_and_preserve_nearby_detail() -> None:
+    """
+    A shifted image is aligned and gives only its new strokes, and an unrelated, stretched, or sheared one is refused.
+    """
+    original = draw_reference()
+    generated = original.copy()
+    cv2.line(generated, (145, 183), (325, 183), 50, 2)
+    moved = cv2.warpAffine(generated, np.float32([[1.1, 0, -20], [0, 1.1, -10]]), (512, 360), borderValue=255)
+    payload = cv2.imencode(".png", cv2.resize(moved, (1024, 720)))[1].tobytes()
+    strokes, details = make_image_strokes(payload, original)
+
+    # Registration recovers the shifted edit, keeps the close parallel line, and removes the repeated original edge.
+    assert details["resized"] and details["native_size"] == [1024, 720], f"Unexpected normalization {details}"
+    assert strokes.shape == original.shape and np.count_nonzero(strokes[182:186, 170:300]) > 80, "New nearby line lost"
+    assert np.count_nonzero(strokes[88:93, 160:310]) < 8, "Repeated source edge was left in the overlay"
+    assert describe_place((), np.zeros_like(original)) == "outside the canvas", "Off-screen raster broke turn placement"
+
+    # Unrelated or blank images are refused instead of displaying an unregistered suggestion.
+    blank = cv2.imencode(".png", np.full_like(original, 255))[1].tobytes()
+    with pytest.raises(GuideReplyError, match="cannot be aligned"):
+        make_image_strokes(blank, original)
+
+    # Native near-square rounding is acceptable when unchanged source anchors still verify its placement.
+    near_square = cv2.resize(original, (200, 206), interpolation=cv2.INTER_AREA)
+    rounded = near_square.copy()
+    cv2.line(rounded, (150, 185), (180, 185), 50, 2)
+    payload = cv2.imencode(".png", cv2.resize(rounded, (256, 256)))[1].tobytes()
+    rounded_strokes, _ = make_image_strokes(payload, near_square)
+    assert np.count_nonzero(rounded_strokes[182:190, 150:180]) > 40, "Near-square native rounding lost the completion"
+
+    # A major aspect change remains a refusal rather than stretching the concept onto the person's drawing.
+    portrait = cv2.imencode(".png", cv2.resize(rounded, (256, 512)))[1].tobytes()
+    with pytest.raises(GuideReplyError, match="page proportions"):
+        make_image_strokes(portrait, near_square)
+
+    # A matching sketch that needs excessive shear is refused instead of deforming the new concept to fit.
+    sheared = cv2.warpAffine(original, np.float32([[1, 0.25, -45], [0, 1, 0]]), (512, 360), borderValue=255)
+    with pytest.raises(GuideReplyError, match="implausible alignment"):
+        make_image_strokes(cv2.imencode(".png", sheared)[1].tobytes(), original)
+
+
+def test_image_strokes_preserve_a_completion_larger_than_the_source() -> None:
+    """
+    A completion with much more geometry than the sketch keeps all its new strokes, also when it is displaced.
+    """
+    original = np.full((360, 512), 255, np.uint8)
+    cv2.rectangle(original, (200, 130), (290, 180), 70, 2)
+    cv2.line(original, (200, 180), (190, 205), 70, 2)
+    anchors = original.copy()
+    generated = original.copy()
+
+    # One tentative leg stroke differs from the concept, while the rest of the existing structure agrees exactly.
+    cv2.line(original, (210, 200), (210, 224), 70, 2)
+    cv2.ellipse(generated, (245, 95), (90, 65), 0, 180, 360, 50, 2)
+    cv2.line(generated, (155, 95), (200, 180), 50, 2)
+    cv2.line(generated, (335, 95), (290, 180), 50, 2)
+
+    # A coordinated back, support frame, and legs dominate the image while keeping the person's seat unchanged.
+    for column in (155, 180, 205, 230, 255, 280, 305, 335):
+        cv2.line(generated, (column, 95), (245 + (column - 245) // 2, 135), 50, 2)
+    for column in (195, 205, 285, 295):
+        cv2.line(generated, (column, 180), (column + (column - 245) // 2, 320), 50, 2)
+    cv2.line(generated, (170, 270), (320, 270), 50, 2)
+    cv2.line(generated, (170, 278), (320, 278), 50, 2)
+    strokes, details = make_image_strokes(cv2.imencode(".png", generated)[1].tobytes(), original)
+
+    # Extra geometry must survive even when whole-image correlation cannot match this substantially changed image.
+    assert details["alignment_distance_p80_pixels"] <= 3, f"The original anchors moved: {details}"
+    assert details["alignment_method"] in {"unchanged", "translated"}, "A tentative stroke distorted the whole concept"
+    assert np.count_nonzero(strokes[:125]) > 1500, "The completed back was lost"
+    assert np.count_nonzero(strokes[210:]) > 1500, "The completed frame and legs were lost"
+    assert not np.any(strokes[128:133, 210:280]), "The existing seat was repeated in the overlay"
+
+    # A displaced completion with much more geometry is translated as a whole without requiring global correlation.
+    moved = cv2.warpAffine(generated, np.float32([[1, 0, 12], [0, 1, -8]]), (512, 360), borderValue=255)
+    translated, details = make_image_strokes(cv2.imencode(".png", moved)[1].tobytes(), anchors)
+    assert details["alignment_method"] == "translated", f"Expected anchor translation, got {details}"
+    assert details["alignment_distance_p95_pixels"] <= 1.4, f"The fixed anchors were not recovered: {details}"
+    assert np.count_nonzero(translated[:125]) > 1500, "Translation discarded the completed back"
+
+
+def test_completion_reference_gives_a_small_sketch_room_without_page_edges() -> None:
+    """
+    The close-up is a square with room around a small sketch, ignores a page edge, and is the whole page when blank.
+    """
+    canvas = np.full((512, 360), 255, np.uint8)
+    cv2.ellipse(canvas, (180, 280), (40, 12), -10, 0, 360, 80, 1)
+    cv2.line(canvas, (195, 270), (210, 225), 80, 1)
+    cv2.line(canvas, (0, 105), (155, 105), 80, 1)
+    left, top, right, bottom = choose_completion_box(canvas)
+
+    # The edit target includes breathing room around the sketch without letting a thin page edge dominate the crop.
+    assert 0 < left < 140 and 105 < top < 225, f"The sketch was not isolated: {(left, top, right, bottom)}"
+    assert 220 < right < 360 and 300 < bottom < 512, "The completion has no room to extend the source drawing"
+    assert right - left == bottom - top, "A compact sketch should get a square edit target"
+    assert choose_completion_box(np.full_like(canvas, 255)) == (0, 0, 360, 512), "Blank paper should keep its full extent"
+
+
+def test_live_tracking_follows_the_drawing_and_rejects_distracting_page_edges() -> None:
+    """
+    Tracking follows the moved drawing despite a fixed page edge and another contour, and gives up without the drawing.
+    """
+    sketch = draw_reference()
+    reference = sketch.copy()
+    cv2.line(reference, (0, 335), (511, 335), 40, 2)
+    expected = np.float32([[1.1, 0, 20], [0, 1.1, -5]])
+    moved = cv2.warpAffine(sketch, expected, (512, 360), borderValue=255)
+    cv2.line(moved, (0, 335), (511, 335), 40, 2)
+    cv2.ellipse(moved, (490, 150), (25, 90), 0, 0, 360, 60, 2)
+    source, current = find_drawing_ink(reference), find_drawing_ink(moved)
+    warp = track_sketch_ink(source, current, np.float32([[1, 0, 0], [0, 1, 0]]))
+
+    # A fixed page edge and another large contour cannot hold the guide at the old drawing position.
+    assert warp is not None, "The moved drawing was not recovered"
+    points = np.float32([[140, 90], [330, 180], [125, 285], [350, 270]])
+    fitted = points @ warp[:, :2].T + warp[:, 2]
+    intended = points @ expected[:, :2].T + expected[:, 2]
+    assert float(np.linalg.norm(fitted - intended, axis=1).max()) < 4, f"The tracker followed a page edge: {warp}"
+    assert measure_tracking_distance(source, current, warp) <= 2.5, "The recovered placement does not match the drawing"
+    assert track_sketch_ink(source, np.zeros_like(source), warp) is None, "An obscured drawing retained an unsafe placement"
+
+
+def test_completion_replacement_preserves_the_previous_idea_until_the_new_one_can_be_shown() -> None:
+    """
+    A concept stays through its minimum time and failed or held replacements, then is swapped for the new one.
+    """
+    now = 0.0
+
+    def read_clock() -> float:
+        """
+        Return the test's current time.
+        """
+        return now
+
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None,
+                       clock=read_clock)
+    first = GuideSuggestion(id="first", label="curved frame", shapes=())
+    second = replace(first, id="second", label="sculpted frame")
+    initial = GuideReply(sketching=GuideSketching.PAUSING, note="A complete frame.", remove=(), show=(first,))
+    replacement = replace(initial, show=(second,))
+    try:
+        guide._apply_reply(initial, 1, None)
+        now = 5.0
+        guide._apply_reply(replacement, 2, None)
+
+        # A competing completion cannot bypass the original ten-second minimum.
+        assert [suggestion.id for suggestion in guide.list_suggestions()] == ["first"], "The young concept was replaced"
+        now = 20.0
+        refused = replace(initial, remove=(("first", "outdated"),), show=(), refused=("Image could not be aligned.",))
+        guide._apply_reply(refused, 3, None)
+        held = replace(replacement, sketching=GuideSketching.DRAWING, remove=(("first", "outdated"),))
+        guide._apply_reply(held, 4, None)
+
+        # A failed or drawing-held replacement leaves the usable concept visible while a new one is prepared.
+        assert [suggestion.id for suggestion in guide.list_suggestions()] == ["first"], "A failed refresh erased the concept"
+        guide._apply_reply(replacement, 5, None)
+
+        # A successful replacement swaps the complete direction instead of accumulating overlapping whole objects.
+        assert [suggestion.id for suggestion in guide.list_suggestions()] == ["second"], "Competing concepts were stacked"
+        assert guide._log["suggestions"]["first"]["removed_reason"] == "outdated", "The replaced idea was not recorded"
+    finally:
+        guide.close()
+
+
+@pytest.mark.parametrize("image_reference", ["generated", "$IMAGE"])
+def test_codex_guide_reads_images_resumes_and_delivers_page_events(tmp_path: Path, sheet_frame: np.ndarray,
+                                                                 fake_codex: Callable, wait_until: Callable,
+                                                                 image_reference: str) -> None:
+    """
+    A generated image becomes a tracked overlay, and the resumed session gets every page event, with all of it logged.
+    """
+    canvas = make_paper_canvas(sheet_frame, 0, 512, 360)
+    gray = flatten_shading(canvas.pixels)
+    left, top, right, bottom = choose_completion_box(gray)
+    center = (right - 35, top + 35)
+    generated = gray.copy()
+    cv2.circle(generated, center, 24, 30, 2)
+    image_path = tmp_path / "generated.png"
+    cv2.imwrite(str(image_path), generated[top:bottom, left:right])
+    reply = IMAGE_REPLY.replace("$IMAGE", image_reference)
+    command, received, images_root = fake_codex([reply, WAIT_REPLY], [image_path])
+    folder = tmp_path / "drawing"
+    guide = CodexGuide(command, model="test-codex", initial_prompt="a chair", canvas_size=(512, 360), folder=folder,
+                       idle_seconds=60, start_process=make_process_factory(images_root))
+    guide.start_thread()
+    try:
+        guide.observe(canvas)
+        shown = wait_until(lambda: guide.describe().shown == 1)
+        suggestions = guide.list_suggestions()
+
+        # The registered image becomes a colored overlay with a pixel-based hit target.
+        assert shown and suggestions[0].raster is not None, f"Expected a raster suggestion, got {suggestions}"
+        assert suggestions[0].raster[center[1], center[0] + 24] > 20, "The close-up was not placed back on the paper"
+        overlay = draw_guide_overlay(suggestions, 512, 360)
+        assert overlay is not None and int(overlay[:, :, 3].max()) > 0, "Expected visible pencil pixels"
+        rows, columns = np.nonzero(suggestions[0].raster > 20)
+        edge = int(np.argmax(columns))
+        hit = (int(columns[edge]), int(rows[edge]))
+        assert find_suggestion_at(suggestions, *hit, 512, 360) == "s1", f"Raster hit missed at {hit}"
+
+        # Tracking moves the image while turns are paused, and a click near its new pixels still dismisses it.
+        guide.set_paused(True)
+        moved = cv2.warpAffine(canvas.pixels, np.float32([[1, 0, 20], [0, 1, 12]]), (512, 360), borderValue=255)
+        moved_ref, moved_payload = encode_grayscale_png(moved, "canvas.png", "Cannot encode the moved test canvas.")
+        moved_canvas = replace(canvas, image=moved_ref, payload=moved_payload, pixels=moved)
+        immediate = guide.draw_overlay(moved_canvas)
+
+        # The very first preview after movement must not draw a stale warp while the tracker catches up.
+        assert immediate is None or immediate[hit[1], hit[0], 3] == 0, "A stale overlay was drawn on the new frame"
+        near_moved = (hit[0] + 24, hit[1] + 12)
+        tracked = wait_until(lambda: find_suggestion_at(guide.list_suggestions(), *near_moved, 512, 360) == "s1")
+        assert tracked, "The raster suggestion did not follow the moved paper"
+
+        # Already drawn pixels stay physical ink when the person follows part of a delayed image.
+        followed = moved.copy()
+        cv2.circle(followed, (center[0] + 20, center[1] + 12), 24, 30, 2)
+        traced = guide.draw_overlay(replace(moved_canvas, pixels=followed))
+        assert traced is not None and traced[center[1] + 12, center[0] + 44, 3] == 0, "Traced ink remained a colored ghost"
+
+        # Losing the drawing hides the overlay, and restoring the paper restores the same concept without generation.
+        hidden = guide.draw_overlay(replace(moved_canvas, pixels=np.full_like(moved, 255)))
+        assert hidden is None or not np.any(hidden[:, :, 3]), "The guide floated over a missing drawing"
+        restored = guide.draw_overlay(moved_canvas)
+        assert restored is not None and np.any(restored[:, :, 3]), "The recovered placement did not restore the concept"
+        assert guide.dismiss_at(*near_moved) == "s1", "Expected the nearby right click to hide the tracked image"
+
+        # The resumed session receives the pending dismissal, Suggest, Reset, and Guidance after Pause.
+        guide.set_guidance("curved armrests")
+        guide.request_suggestion()
+        guide.reset()
+        guide.set_paused(False)
+        delivered = wait_until(lambda: received.exists() and len(received.read_text().splitlines()) >= 2)
+        assert delivered, "Expected a resumed CLI turn"
+    finally:
+        guide.close()
+
+    # The actual CLI arguments preserve the session and send the fresh paper view with the accumulated page events.
+    entries = [json.loads(line) for line in received.read_text().splitlines()]
+    second = entries[1]
+    assert second["resumed"] and second["image_exists"] and second["reference_exists"], f"Unexpected CLI input {second}"
+    events = ["hid s1", "pressed Suggest", "curved armrests", "Reset"]
+    assert all(event in second["prompt"] for event in events), f"Page events missing from the resumed turn: {second}"
+    assert second["model"] == "test-codex" and "read-only" in second["arguments"], f"Bad CLI options {second}"
+    assert "--" in entries[0]["arguments"], "Initial image arguments would consume the prompt without a separator"
+
+    # The log retains native image bytes, derived strokes, CLI identity, and the person's dismissal separately.
+    log = json.loads((folder / "guide.json").read_text())
+    artifact = log["turns"][0]["images"][0]
+    assert (folder / artifact["image"]).read_bytes() == image_path.read_bytes(), "Native image was changed or lost"
+    assert (folder / artifact["strokes"]).exists(), f"Missing derived strokes {artifact}"
+    assert artifact["reference_box"] == [left, top, right, bottom], f"Missing reference crop provenance: {artifact}"
+    assert artifact["canvas_size"] == [512, 360], f"The layer does not use full-paper coordinates: {artifact}"
+    assert log["cli_version"] == "codex-cli fake", f"Missing CLI identity in {log}"
+    assert log["suggestions"]["s1"]["removed_by"] == "person", f"The person's dismissal was not recorded: {log}"
+
+
+def test_generated_reference_refuses_missing_or_ambiguous_native_artifacts() -> None:
+    """
+    A reply that names the generated image is refused unless the turn made exactly one.
+    """
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None)
+    try:
+        # Neither a missing native image nor several unused alternatives may be guessed into a completion.
+        for images in ({}, {"first": b"unused", "second": b"unused"}):
+            result = {"result": IMAGE_REPLY.replace("$IMAGE", "generated"), "generated_images": images}
+            reply = guide._read_reply(result, draw_reference(), 1)
+            assert not reply.show, "An ambiguous or missing image was displayed"
+            assert "exactly one image" in reply.refused[0], f"Missing native-binding refusal: {reply}"
+    finally:
+        guide.close()
+
+
+@pytest.mark.parametrize("valid_image", [True, False])
+def test_quick_concept_stays_visible_during_refinement_and_tracks_a_moved_paper(tmp_path: Path, sheet_frame: np.ndarray,
+                                                                            fake_codex: Callable, wait_until: Callable,
+                                                                            valid_image: bool) -> None:
+    """
+    The quick concept shows while the image is made, follows the moved paper, and is replaced only by a valid image.
+    """
+    canvas = make_paper_canvas(sheet_frame, 0, 512, 360)
+    gray = flatten_shading(canvas.pixels)
+    left, top, right, bottom = choose_completion_box(gray)
+    center = (right - 35, top + 35)
+    generated = gray.copy()
+    cv2.circle(generated, center, 24, 30, 2)
+    image = generated[top:bottom, left:right] if valid_image else np.full((bottom - top, right - left), 255, np.uint8)
+    image_path = tmp_path / "refined.png"
+    cv2.imwrite(str(image_path), image)
+    quick = json.dumps({"sketching": "pausing", "note": "Try a connected curved frame.", "remove": [],
+                        "show": [{"id": "draft", "label": "curved frame", "shapes": [{"ellipse": [*center, 24, 24]}]}]})
+    command, received, images_root = fake_codex([quick, IMAGE_REPLY, WAIT_REPLY], [None, image_path], [0, 1.5])
+    now = 0.0
+
+    def read_clock() -> float:
+        """
+        Return the test's current time.
+        """
+        return now
+
+    guide = CodexGuide(command, model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=tmp_path / "drawing",
+                       idle_seconds=60, clock=read_clock, start_process=make_process_factory(images_root))
+    guide.start_thread()
+    try:
+        guide.observe(canvas)
+        refining = wait_until(lambda: received.exists() and len(received.read_text().splitlines()) >= 2)
+        shown = guide.list_suggestions()
+
+        # A usable preview is already on screen while the slow native image command is still running.
+        assert refining and shown and shown[0].id == "draft", "The quick concept waited for the image renderer"
+        assert shown[0].image is None and guide.describe().thinking_seconds is not None, "Expected a pending refinement"
+        assert guide.describe().typical_turn_seconds is None, "A quick turn supplied the first image turn's estimate"
+
+        # The drawing moves during generation, and the fake clock represents a mature concept by completion.
+        moved = cv2.warpAffine(canvas.pixels, np.float32([[1, 0, 20], [0, 1, 12]]), (512, 360), borderValue=255)
+        moved_canvas = replace(canvas, pixels=moved)
+        guide.draw_overlay(moved_canvas)
+        now = 20.0
+        finished = wait_until(lambda: guide.describe().turns >= 2)
+        shown = guide.list_suggestions()
+        assert finished and len(shown) == 1, "Refinement lost the existing concept"
+        assert (shown[0].image is not None) == valid_image, "An invalid refinement replaced the preview"
+        attached = wait_until(lambda: find_suggestion_at(guide.list_suggestions(), center[0] + 44, center[1] + 12,
+                                                        512, 360) is not None)
+        assert attached, "The completed guide used the old paper position"
+    finally:
+        guide.close()
+
+    # Only refinement enables the native image tools, and every stage uses the same subscription session.
+    entries = [json.loads(line) for line in received.read_text().splitlines()]
+    first, second = entries[:2]
+    assert "Guide phase: quick" in first["prompt"] and "Guide phase: refine" in second["prompt"], "Stages were not routed"
+    assert first["arguments"].count("--image") == 1, "The quick stage sent a confusing second coordinate frame"
+    assert second["arguments"].count("--image") == 2 and second["resumed"], "Refinement lost its reference or session"
+    assert first["arguments"][first["arguments"].index("image_generation") - 1] == "--disable", "Quick image tools stayed on"
+    assert second["arguments"][second["arguments"].index("image_generation") - 1] == "--enable", "Refinement tools stayed off"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Owned descendant process-group termination is verified on POSIX.")
+def test_a_new_request_cancels_slow_refinement_without_waiting_for_its_timeout(tmp_path: Path, sheet_frame: np.ndarray,
+                                                                            fake_codex: Callable, wait_until: Callable) -> None:
+    """
+    Suggest stops a slow image and shows a new concept, and the stopped turn counts as cancelled rather than failed.
+    """
+    quick = json.dumps({"sketching": "pausing", "note": "Try a curved frame.", "remove": [],
+                        "show": [{"id": "draft", "label": "curved frame", "shapes": [{"ellipse": [430, 90, 24, 24]}]}]})
+    fresh = quick.replace('"draft"', '"fresh"')
+    command, received, images_root = fake_codex([quick, IMAGE_REPLY, fresh, WAIT_REPLY], delays_seconds=[0, 30, 0, 1.5])
+    now = 0.0
+
+    def read_clock() -> float:
+        """
+        Return the test's current time.
+        """
+        return now
+
+    guide = CodexGuide(command, model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=tmp_path / "drawing",
+                       idle_seconds=60, clock=read_clock, start_process=make_process_factory(images_root))
+    guide.start_thread()
+    try:
+        guide.observe(make_paper_canvas(sheet_frame, 0, 512, 360))
+        refining = wait_until(lambda: received.exists() and len(received.read_text().splitlines()) >= 2)
+        assert refining, "The fake slow refinement did not start"
+        now = 20.0
+        requested_at = time.monotonic()
+        guide.request_suggestion()
+        delivered = wait_until(lambda: any(item.id == "fresh" for item in guide.list_suggestions()))
+
+        # A new idea is delivered promptly, and the obsolete image cannot reappear as a failure or a stale suggestion.
+        assert delivered and time.monotonic() - requested_at < 5, "Suggest waited behind the obsolete refinement"
+        assert any(turn.get("cancelled") for turn in guide._log["turns"]), "The interrupted refinement was not recorded"
+        assert guide.describe().problem is None and not guide.describe().stopped, "Intentional cancellation counted as failure"
+        assert all(item.image is None for item in guide.list_suggestions()), "An obsolete image replaced the fresh preview"
+        next_refinement = wait_until(lambda: len(received.read_text().splitlines()) >= 4)
+        assert next_refinement and guide.describe().typical_turn_seconds is None, "Cancelled work supplied a false image estimate"
+    finally:
+        guide.close()
+
+
+@pytest.mark.parametrize("reply", [IMAGE_REPLY, "invalid reply", '{"sketching":"pausing","show":1}'])
+def test_codex_refusals_reach_the_next_turn_and_bad_turns_stop(tmp_path: Path, sheet_frame: np.ndarray,
+                                                             fake_codex: Callable, wait_until: Callable, reply: str) -> None:
+    """
+    A refused image is explained in the next turn, and malformed replies stop the guide after three turns.
+    """
+    command, received, images_root = fake_codex([reply, reply, reply])
+    guide = CodexGuide(command, model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=tmp_path / "drawing",
+                       idle_seconds=0.02, min_turn_seconds=0.01, start_process=make_process_factory(images_root))
+    guide.start_thread()
+    try:
+        guide.observe(make_paper_canvas(sheet_frame, 0, 512, 360))
+        if reply == IMAGE_REPLY:
+            refused = wait_until(lambda: received.exists() and "generated in this turn" in received.read_text())
+
+            # An unregistered image is refused and explained in the next message, with no suggestion shown.
+            assert refused and guide.describe().shown == 0, "Expected an image refusal delivered to the next turn"
+        else:
+            stopped = wait_until(lambda: guide.describe().stopped)
+
+            # Repeated malformed JSON stops the guide after three failed turns, leaving the failure visible.
+            assert stopped and guide.describe().turns == 3, f"Expected three failed turns, got {guide.describe()}"
+    finally:
+        guide.close()
+
+
+def test_codex_guide_replaces_hidden_candidates_in_the_app(fake_codex: Callable, line_reply: str,
+                                                           check_guide_in_app: Callable) -> None:
+    """
+    The app shows the Codex guide's suggestions in place of hidden candidates and routes every page action to it.
+    """
+    command, received, images_root = fake_codex([line_reply])
+
+    def make_app_guide(initial_prompt: str, canvas_size: tuple[int, int], folder: Path | None) -> CodexGuide:
+        """
+        Make a guide that answers from the stand-in command.
+        """
+        return CodexGuide(command, model="test", initial_prompt=initial_prompt, canvas_size=canvas_size, folder=folder,
+                          idle_seconds=60.0, start_process=make_process_factory(images_root))
+
+    check_guide_in_app(make_app_guide, CODEX_WARNING, received)
+
+
+def test_settings_make_a_codex_guide() -> None:
+    """
+    The guide named codex in the settings is a CodexGuide with the configured command, model, and shared limits.
+    """
+    debug = DebugSettings(guide="codex", temporary_runs=True, guide_command=sys.executable, guide_model="configured-model",
+                          guide_max_suggestions=2)
+    chosen = make_guide_factory(Settings(debug=debug))
+    assert chosen is not None and chosen[1] == CODEX_WARNING, "Expected a Codex guide factory with its warning"
+    guide = chosen[0]("a chair", (512, 360), None)
+    try:
+        assert isinstance(guide, CodexGuide) and guide._model == "configured-model", "Codex model or guide type was lost"
+        assert guide.describe().max_suggestions == 2, "Shared guide settings were lost"
+    finally:
+        guide.close()

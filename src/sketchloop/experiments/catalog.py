@@ -9,8 +9,10 @@ from typing import Final
 
 from sketchloop.experiments.approaches import Approach
 from sketchloop.experiments.online_guides.claude_guide import ClaudeGuide
+from sketchloop.experiments.online_guides.codex_guide import CodexGuide
 
 
 EXPERIMENTS: Final[tuple[type[Approach], ...]] = (
     ClaudeGuide,  # [debug] guide = "claude", run with configs/claude.toml
+    CodexGuide,  # [debug] guide = "codex", run with configs/codex.toml
 )

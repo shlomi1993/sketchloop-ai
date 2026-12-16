@@ -79,6 +79,78 @@ def provide_fake_claude(tmp_path: Path) -> Callable[[Sequence[str]], tuple[list[
     return make_fake_claude
 
 
+FAKE_CODEX_SCRIPT: Final = '''
+import json
+import shutil
+import subprocess
+import sys
+
+from pathlib import Path
+
+if "--version" in sys.argv[4:]:
+    print("codex-cli fake")
+    raise SystemExit(0)
+
+replies_path, received_path, images_root = (Path(value) for value in sys.argv[1:4])
+recipes = json.loads(replies_path.read_text())
+index = len(received_path.read_text().splitlines()) if received_path.exists() else 0
+recipe = recipes[min(index, len(recipes) - 1)]
+session = "00000000-0000-0000-0000-000000000001"
+arguments = sys.argv[4:]
+view = Path(arguments[arguments.index("--image") + 1])
+entry = {
+    "prompt": arguments[-1],
+    "resumed": "resume" in arguments,
+    "model": arguments[arguments.index("--model") + 1],
+    "image_exists": view.exists(),
+    "reference_exists": view.with_name("paper.png").exists(),
+    "arguments": arguments,
+}
+with received_path.open("a") as stream:
+    stream.write(json.dumps(entry) + "\\n")
+
+reply = recipe["reply"]
+delay = recipe.get("delay_seconds", 0)
+if delay:
+    subprocess.run([sys.executable, "-c", f"import time; time.sleep({float(delay)})"])
+if recipe["image"] is not None:
+    target = images_root / session / f"generated-{index}.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(recipe["image"], target)
+    reply = reply.replace('"$IMAGE"', json.dumps(str(target)))
+
+print(json.dumps({"type": "thread.started", "thread_id": session}))
+print(json.dumps({"type": "turn.started"}))
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": reply}}))
+print(json.dumps({"type": "turn.completed"}))
+'''
+
+
+@pytest.fixture(name="fake_codex")
+def provide_fake_codex(tmp_path: Path) -> Callable[..., tuple[list[str], Path, Path]]:
+    """
+    Provide a function that makes a stand-in codex command answering each turn with the next canned reply, image, and
+    delay, with the file where it logs each turn's arguments and the folder that receives its images.
+    """
+    script = tmp_path / "fake_codex.py"
+    script.write_text(FAKE_CODEX_SCRIPT)
+
+    def make_fake_codex(replies: Sequence[str], images: Sequence[Path | None] = (),
+                        delays_seconds: Sequence[float] = ()) -> tuple[list[str], Path, Path]:
+        """
+        Write the recipes outside the CLI's empty folder, so successive fake processes share one journal.
+        """
+        replies_path, received = tmp_path / "codex-replies.json", tmp_path / "codex-received.jsonl"
+        images_root = tmp_path / "codex-images"
+        recipes = [{"reply": reply, "image": str(images[index]) if index < len(images) and images[index] else None,
+                    "delay_seconds": delays_seconds[index] if index < len(delays_seconds) else 0}
+                   for index, reply in enumerate(replies)]
+        replies_path.write_text(json.dumps(recipes))
+        return [sys.executable, str(script), str(replies_path), str(received), str(images_root)], received, images_root
+
+    return make_fake_codex
+
+
 @pytest.fixture
 def check_guide_in_app(tmp_path: Path, sheet_frame: np.ndarray) -> Callable[[GuideFactory, str, Path], None]:
     """
