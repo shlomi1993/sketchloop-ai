@@ -141,7 +141,7 @@
 
 /* Keep the theme selector in the header, using the same palette and clear keyboard focus in either mode. */
 #page-title { flex: 1 1 auto !important; min-width: 0 !important; }
-#theme-switch { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
+:is(#theme-switch, #settings-button) { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
 .theme-options { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--block-border-color);
                  border-radius: 10px; background: var(--block-background-fill); }
 .theme-options button { padding: 7px 12px; border: 1px solid transparent; border-radius: 6px;
@@ -149,6 +149,19 @@
 .theme-options button[aria-pressed="true"] { background: var(--button-primary-background-fill);
                                             color: var(--button-primary-text-color); }
 .theme-options button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+
+/* The settings menu opens over the page from the header, and ui.js places it under its button. */
+#settings-menu { position: fixed; inset: auto; width: 300px; min-width: 0 !important; margin: 0; padding: 16px; gap: 14px;
+                 overflow: visible; border: 1px solid var(--block-border-color); border-radius: 12px;
+                 background: var(--block-background-fill); color: var(--body-text-color);
+                 box-shadow: 0 12px 32px rgb(0 0 0 / 0.18); }
+#settings-menu:not(:popover-open), #settings-refresh, body:has(#settings-loading [role="status"]) #settings-menu { display: none !important; }
+#settings-menu .html-container { padding: 0 !important; }
+
+/* Cover the page while the server starts again with other settings. */
+#settings-loading:not(:has([role="status"])) { display: none !important; }
+#settings-loading [role="status"] { position: fixed; inset: 0; z-index: 10000; display: grid; place-content: center; gap: 6px;
+                                    text-align: center; font-size: 1.1rem; background: var(--body-background-fill); }
 
 @media (max-width: 480px) {
     #header { gap: 8px; }

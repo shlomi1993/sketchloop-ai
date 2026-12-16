@@ -238,27 +238,32 @@ def check_settings(args: argparse.Namespace, settings: Settings, label: str) -> 
         raise SettingsError(NO_RUN_SKETCH_MESSAGE)
 
 
-def resolve_settings(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+def read_settings(args: argparse.Namespace, config: Path | None) -> None:
     """
-    Read the settings file, apply the given flags, and check the result, storing it in args.settings.
+    Read a settings file, apply the given flags, and check the result, storing it in args.settings.
 
     Args:
-        parser (argparse.ArgumentParser): The subcommand parser, used to report errors with exit code 2.
-        args (argparse.Namespace): Parsed options, which gain settings and settings_file.
+        args (argparse.Namespace): Parsed options, which gain settings and settings_file, unchanged by a refused file.
+        config (Path | None): Settings file, or None for the built-in settings.
     """
     # Check the file's own values before flags replace any of them, so a typo in the file is always reported.
+    settings_file = find_settings_file(config)
+    label = settings_file.as_posix() if settings_file else "built-in settings"
+    file_settings = load_settings(settings_file)
+    check_component_names(file_settings, label)
+    settings = override_settings(file_settings, collect_flag_overrides(args))
+    check_settings(args, settings, label)
+    args.settings_file, args.settings = settings_file, settings
+
+
+def resolve_settings(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """
+    Read the settings the command starts with, reporting a problem with exit code 2.
+    """
     try:
-        settings_file = find_settings_file(args.config)
-        label = settings_file.as_posix() if settings_file else "built-in settings"
-        file_settings = load_settings(settings_file)
-        check_component_names(file_settings, label)
-        settings = override_settings(file_settings, collect_flag_overrides(args))
-        check_settings(args, settings, label)
+        read_settings(args, args.config)
     except SettingsError as error:
         parser.error(str(error))
-
-    args.settings_file = settings_file
-    args.settings = settings
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:

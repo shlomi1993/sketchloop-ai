@@ -27,6 +27,7 @@ from sketchloop.domain import Rotation, SketchLoopError, SketchSource
 from sketchloop.experiments import StudyCondition
 from sketchloop.reveal import InvalidLassoError
 from sketchloop.settings import UiSettings
+from sketchloop.settings_switch import SettingsSwitch
 
 
 SOURCE_CHOICES: Final = [("Webcam", SketchSource.WEBCAM), ("File", SketchSource.UPLOAD)]
@@ -153,6 +154,13 @@ CONFIRM_ORIENTATION_SCRIPT: Final = """(orientation) => {
     if (open && !window.confirm(message)) return "Cancel";
     window.sketchloop?.markReorienting();
     return orientation;
+}"""
+
+# Ask before loading settings while a drawing is open, and send no file if declined.
+CONFIRM_LOAD_SCRIPT: Final = """(name) => {
+    const open = document.querySelector("#experimenter .locked-field");
+    const message = "A drawing is open. Loading settings stops it without finishing it. Continue?";
+    return open && !window.confirm(message) ? null : name;
 }"""
 
 # Soften the sketch view while a new rotation turns it, passing the rotation on unchanged.
@@ -591,7 +599,8 @@ class SketchPage:
     """
 
     def __init__(self, controller: AppController, *, page_settings: UiSettings = UiSettings(),
-                 show_hidden_images: bool = False, show_sketching_light: bool = False) -> None:
+                 show_hidden_images: bool = False, show_sketching_light: bool = False,
+                 settings_switch: SettingsSwitch | None = None) -> None:
         """
         Store the controller and the page defaults.
 
@@ -603,11 +612,14 @@ class SketchPage:
                 controls. Defaults to False.
             show_sketching_light (bool, optional): Show a light under the help icon that turns green while sketching is
                 detected. Defaults to False.
+            settings_switch (SettingsSwitch | None, optional): Loads another settings file, or None to offer none.
+                Defaults to None.
 
         Returns:
             None: No return value.
         """
         self.controller = controller
+        self.settings_switch = settings_switch
         self.page_settings = page_settings
         self.show_hidden_images = show_hidden_images
         self.show_sketching_light = show_sketching_light
@@ -1094,8 +1106,11 @@ class SketchPage:
 
     def should_close_server(self) -> bool:
         """
-        Close after the last tab disconnects and the reload grace period passes.
+        Close when other settings were loaded, or after the last tab disconnects and the reload grace period passes.
         """
+        if self.settings_switch is not None and self.settings_switch.is_requested:
+            return True
+
         with self.tab_lock:
             return self.last_tab_closed_at is not None and time.monotonic() - self.last_tab_closed_at >= RECONNECT_WAIT_SECONDS
 
@@ -1488,6 +1503,44 @@ class SketchPage:
         warnings = self.controller.list_stand_in_warnings()
         return "".join(f'<p class="settings-warning">{escape(warning)}</p>' for warning in warnings)
 
+    def list_settings_files(self) -> gr.Dropdown:
+        """
+        Offer the settings files as they are now, since the settings page may have added or deleted some.
+        """
+        with report_on_page():
+            return gr.Dropdown(choices=self.settings_switch.list_names())
+
+    def load_settings(self, name: str | None) -> str | dict[str, object]:
+        """
+        Load a settings file, which starts the server again, and cover the page until it comes back.
+        """
+        if not name:
+            return gr.skip()
+
+        with report_on_page():
+            self.settings_switch.load(name)
+        return f'<div role="status"><p>Loading {escape(name)}.</p><p>The page comes back by itself.</p></div>'
+
+    def _build_settings_menu(self) -> None:
+        """
+        Build the menu ui.js opens from the header's Settings button, with the files to load and the settings page's link.
+        """
+        switch = self.settings_switch
+        names = switch.list_names()
+        with gr.Column(elem_id="settings-menu"):
+            file = gr.Dropdown(choices=names, value=switch.current if switch.current in names else None, label="Settings file",
+                               info="Loading one starts SketchLoop again with it.")
+            load = gr.Button("Load", variant="primary")
+            gr.HTML(f'<a href="{escape(switch.page_url)}" target="_blank" rel="noopener">Open the settings page</a>',
+                    padding=False)
+            refresh = gr.Button("List settings files", visible="hidden", elem_id="settings-refresh")
+
+        # The menu lists the files each time it opens, and loading one covers the page until the server is back.
+        cover = gr.HTML("", elem_id="settings-loading")
+        refresh.click(self.list_settings_files, None, file, show_progress="hidden")
+        load.click(self.load_settings, file, cover, js=CONFIRM_LOAD_SCRIPT, concurrency_id="session", concurrency_limit=1,
+                   show_progress="hidden")
+
     def _build_layout(self) -> tuple[ParticipantArea, ExperimenterPanel]:
         """
         Lay out the logo and title, the sketch with the camera and its settings below it, and the experiment sidebar.
@@ -1496,10 +1549,15 @@ class SketchPage:
         with gr.Row(elem_id="header"):
             gr.HTML(build_header_logo(), elem_id="logo-box")
             gr.Markdown("# SketchLoop", elem_id="page-title")
+            if self.settings_switch is not None:
+                gr.HTML('<div class="theme-options"><button type="button" popovertarget="settings-menu">Settings</button></div>',
+                        elem_id="settings-button")
             gr.HTML('<div class="theme-options" role="group" aria-label="Color theme">'
                     '<button type="button" data-sketchloop-theme="light" aria-pressed="false">Light</button>'
                     '<button type="button" data-sketchloop-theme="dark" aria-pressed="false">Dark</button></div>',
                     elem_id="theme-switch")
+        if self.settings_switch is not None:
+            self._build_settings_menu()
 
         # The source and rotation the page starts with, where no rotation setting means the source's usual one.
         settings = self.page_settings
@@ -1751,7 +1809,7 @@ def serve_app(app: gr.Blocks, controller: AppController, page: "SketchPage") -> 
 
 
 def launch_app(controller: AppController, *, page_settings: UiSettings = UiSettings(), show_hidden_images: bool = False,
-               show_sketching_light: bool = False) -> None:
+               show_sketching_light: bool = False, settings_switch: SettingsSwitch | None = None) -> None:
     """
     Build the page for the controller and serve it on this machine.
 
@@ -1763,10 +1821,12 @@ def launch_app(controller: AppController, *, page_settings: UiSettings = UiSetti
             controls. Defaults to False.
         show_sketching_light (bool, optional): Show a light under the help icon that turns green while sketching is
             detected. Defaults to False.
+        settings_switch (SettingsSwitch | None, optional): Loads another settings file, which ends serving, or None to
+            offer none. Defaults to None.
 
     Returns:
         None: No return value.
     """
     page = SketchPage(controller, page_settings=page_settings, show_hidden_images=show_hidden_images,
-                      show_sketching_light=show_sketching_light)
+                      show_sketching_light=show_sketching_light, settings_switch=settings_switch)
     serve_app(page.build(), controller, page)

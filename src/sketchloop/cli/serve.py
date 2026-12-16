@@ -10,13 +10,16 @@ import signal
 import tempfile
 import threading
 
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
 from rich.console import Console
 
 from sketchloop.app import AppController
+from sketchloop.backends.diffusers import free_device_memory
+from sketchloop.cli.arguments import read_settings
 from sketchloop.cli.common import make_configured_generator
 from sketchloop.components import (make_candidate_generator, make_evaluator, make_pool_policy, make_preprocessor,
                                    make_reveal_params)
@@ -25,6 +28,9 @@ from sketchloop.experiments import FolderStore, StudyCondition
 from sketchloop.guide import GuideFactory, find_guide_class
 from sketchloop.hands import HandDetector, PalmDetector, StillPalmFilter
 from sketchloop.settings import Settings, UiSettings
+from sketchloop.settings_files import SettingsFolder
+from sketchloop.settings_page import SettingsServer
+from sketchloop.settings_switch import SettingsSwitch
 
 
 def make_hand_detector(settings: Settings, console: Console) -> HandDetector | None:
@@ -132,29 +138,56 @@ def open_configured_drawing(controller: AppController, page_settings: UiSettings
     console.print(f"Drawing {experiment!r} is open with condition {condition} and the Initial prompt {initial_prompt!r}.")
 
 
-def launch_ui(args: argparse.Namespace, console: Console) -> None:
+@contextmanager
+def serve_settings_switch(args: argparse.Namespace) -> Iterator[SettingsSwitch | None]:
     """
-    Serve the browser interface until its last tab closes or the person presses Ctrl+C.
+    Serve the settings page beside the drawing page, and provide what loads one of its files into the drawing page.
 
     Args:
-        args (argparse.Namespace): Parsed ui options.
-        console (Console): Console used for output.
-    """
-    # Turn off Gradio and Hugging Face telemetry before Gradio is imported.
-    os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
-    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+        args (argparse.Namespace): Parsed ui options, whose settings a loaded file replaces while given flags still win.
 
+    Returns:
+        Iterator[SettingsSwitch | None]: The switch while the settings page is served, or None without a settings folder.
+    """
+    folder = args.settings_file.parent if args.settings_file is not None else Path("configs")
+    if not folder.is_dir():
+        yield None
+        return
+
+    def read_usable_settings(path: Path) -> None:
+        """
+        Keep a file's settings, unless its guide cannot run here, which would otherwise stop the server.
+        """
+        previous = args.settings_file, args.settings
+        read_settings(args, path)
+        try:
+            make_guide_factory(args.settings)
+        except SketchLoopError:
+            args.settings_file, args.settings = previous
+            raise
+
+    current = args.settings_file.stem if args.settings_file is not None else None
+    with SettingsServer(SettingsFolder(folder)) as server:
+        threading.Thread(target=server.serve_forever, name="settings-page", daemon=True).start()
+        try:
+            yield SettingsSwitch(server.folder, server.url, current, read_usable_settings)
+        finally:
+            server.shutdown()
+
+
+def serve_drawing_page(settings: Settings, console: Console, settings_switch: SettingsSwitch | None) -> None:
+    """
+    Serve the drawing page with one set of settings until its last tab closes, other settings are loaded, or Ctrl+C.
+
+    Args:
+        settings (Settings): Effective settings.
+        console (Console): Console used for output.
+        settings_switch (SettingsSwitch | None): Loads other settings from the page, or None to offer none.
+    """
     # Import Gradio only for this command, so the other commands start without loading it.
     from sketchloop.ui import launch_app
 
-    # Print every thread's stack on SIGUSR1, which Windows lacks, so a page stuck on a blocked handler can be diagnosed
-    # without stopping it. A captured stderr without a file descriptor, as under tests, cannot take the dump.
-    if hasattr(signal, "SIGUSR1"):
-        with suppress(OSError, ValueError):
-            faulthandler.register(signal.SIGUSR1, all_threads=True)
-
     # With temporary runs, keep every record in a folder deleted at exit, so trying the page never adds to the runs folder.
-    settings = args.settings
     temporary_dir = Path(tempfile.mkdtemp(prefix="sketchloop-runs-")) if settings.debug.temporary_runs else None
     if temporary_dir is not None:
         settings = replace(settings, storage=replace(settings.storage, runs_dir=temporary_dir))
@@ -183,10 +216,39 @@ def launch_ui(args: argparse.Namespace, console: Console) -> None:
     try:
         open_configured_drawing(controller, settings.ui, console)
         launch_app(controller, page_settings=settings.ui, show_hidden_images=settings.debug.show_hidden_images,
-                   show_sketching_light=settings.debug.show_sketching_light)
+                   show_sketching_light=settings.debug.show_sketching_light, settings_switch=settings_switch)
     finally:
         if previous_terminate is not None:
             signal.signal(signal.SIGTERM, previous_terminate)
         controller.close()
         if temporary_dir is not None:
             shutil.rmtree(temporary_dir, ignore_errors=True)
+
+
+def launch_ui(args: argparse.Namespace, console: Console) -> None:
+    """
+    Serve the browser interface until its last tab closes or the person presses Ctrl+C, starting it again when the person
+    loads other settings on the page.
+
+    Args:
+        args (argparse.Namespace): Parsed ui options.
+        console (Console): Console used for output.
+    """
+    # Turn off Gradio and Hugging Face telemetry before Gradio is imported.
+    os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+
+    # Print every thread's stack on SIGUSR1, which Windows lacks, so a page stuck on a blocked handler can be diagnosed
+    # without stopping it. A captured stderr without a file descriptor, as under tests, cannot take the dump.
+    if hasattr(signal, "SIGUSR1"):
+        with suppress(OSError, ValueError):
+            faulthandler.register(signal.SIGUSR1, all_threads=True)
+
+    # A tab left open reloads by itself once the page is served again.
+    with serve_settings_switch(args) as settings_switch:
+        serve_drawing_page(args.settings, console, settings_switch)
+        while settings_switch is not None and settings_switch.take_request():
+            # Closing released the previous models, so free their memory before other settings load theirs.
+            free_device_memory()
+            console.print(f"Settings: {args.settings_file.as_posix()}", markup=False, soft_wrap=True)
+            serve_drawing_page(args.settings, console, settings_switch)

@@ -88,6 +88,8 @@ Settings live in TOML files passed with `--config`. Flags override the file, and
 
 Run `sketchloop config` to edit them in the browser. It shows only the settings that apply to what you choose, takes back any unsaved change, resets a section or the whole file to the defaults, and saves only files the app accepts.
 
+While the app runs, **Settings** at the top of its page opens the same settings page, and loads another file without going back to the terminal. Loading starts SketchLoop again with that file, and the open tab comes back by itself. Flags given at the start still win.
+
 | File | Use it for |
 | --- | --- |
 | [configs/study.toml](configs/study.toml) | The user study, with the real models and the webcam |

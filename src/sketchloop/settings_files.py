@@ -484,7 +484,7 @@ class SettingsFolder:
 
         self.folder = folder
 
-    def _find_path(self, name: str) -> Path:
+    def find_path(self, name: str) -> Path:
         """
         Return the path of a listed file, so a name from the page can never reach outside the folder.
         """
@@ -522,7 +522,7 @@ class SettingsFolder:
         """
         Read one settings file by its name without the suffix.
         """
-        return self._read_path(self._find_path(name))
+        return self._read_path(self.find_path(name))
 
     def _read_unchanged(self, name: str, version: str) -> SettingsFile:
         """
@@ -611,7 +611,7 @@ class SettingsFolder:
         # Check the result as sketchloop start will, before the file changes.
         text = self.build_text(name, form)
         check_text(text, self.folder, name)
-        path = self._find_path(name)
+        path = self.find_path(name)
         write_bytes_atomic(path, text.encode("utf-8"))
         return self._read_path(path)
 
@@ -620,7 +620,7 @@ class SettingsFolder:
         Delete a file, refusing when it is no longer the version the page shows.
         """
         self._read_unchanged(name, version)
-        self._find_path(name).unlink()
+        self.find_path(name).unlink()
 
 
 def is_writable(value: object) -> bool:

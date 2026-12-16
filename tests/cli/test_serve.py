@@ -170,3 +170,45 @@ def test_sketching_light_loads_the_palm_detector_only_in_debug(tmp_path: Path) -
     output = console.export_text()
     assert detectors == (None, None), f"Expected no detector without the light or the model, got {detectors}"
     assert output.count("palm detector is not downloaded") == 1 and "follows strokes only" in output, f"Bad warning {output}"
+
+
+def test_loading_settings_serves_the_page_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                launches: list[tuple[AppController, dict[str, object]]]) -> None:
+    """
+    A settings file loaded on the page closes the controller and serves a new page with it, and a refused file changes nothing.
+    """
+    (tmp_path / "first.toml").write_text('[ui]\nexperiment = "first"\n', encoding="utf-8")
+    (tmp_path / "second.toml").write_text('[ui]\nexperiment = "second"\norientation = "portrait"\n', encoding="utf-8")
+    (tmp_path / "remote.toml").write_text('[ui]\nexperiment = "remote"\n', encoding="utf-8")
+    (tmp_path / "broken.toml").write_text("[ui\n", encoding="utf-8")
+    stub_launch = sys.modules["sketchloop.ui"].launch_app
+
+    def refuse_remote(settings: Settings) -> None:
+        """
+        Stand in for a guide whose command is missing on this machine.
+        """
+        if settings.ui.experiment == "remote":
+            raise SketchLoopError("The guide cannot run here.")
+
+    def load_second_file(controller: AppController, **options: object) -> None:
+        """
+        Try a file whose guide cannot run, then load the second file, as the person would on the first page.
+        """
+        stub_launch(controller, **options)
+        switch = options["settings_switch"]
+        if len(launches) > 1:
+            return
+
+        assert switch.current == "first" and sorted(switch.list_names()) == ["first", "remote", "second"], "Bad list of files"
+        with pytest.raises(SketchLoopError, match="cannot run here"):
+            switch.load("remote")
+        assert switch.current == "first" and not switch.is_requested, "A refused file must leave the page running"
+        switch.load("second")
+
+    # The page is served twice, once per file, and the flag still wins over the second file.
+    monkeypatch.setattr("sketchloop.cli.serve.make_guide_factory", refuse_remote)
+    sys.modules["sketchloop.ui"].launch_app = load_second_file
+    exit_code = main(["start", "--config", str(tmp_path / "first.toml"), "--orientation", "landscape"])
+    shown = [(options["page_settings"].experiment, options["page_settings"].orientation) for _, options in launches]
+    assert exit_code == 0 and shown == [("first", "landscape"), ("second", "landscape")], f"Unexpected pages {shown}"
+    assert launches[0][0] is not launches[1][0], "Other settings need a controller of their own"

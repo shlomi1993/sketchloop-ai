@@ -8,7 +8,7 @@ A researcher can make or edit a settings file without knowing every setting, and
 
 ## The page
 
-`sketchloop config` opens it. The list of files on the left, the last modified first, scrolls apart from the settings on the right, and no file is open until the person chooses one.
+`sketchloop config` opens it, and so does the Settings menu of the drawing page, which also loads a file. The list of files on the left, the last modified first, scrolls apart from the settings on the right, and no file is open until the person chooses one.
 
 1. **Suggestion approach:** hidden images or an online AI guide. Test shapes, which need no model, appear only for a file that already uses them, since they are for tests and not for drawing.
 2. **The settings of that choice:**

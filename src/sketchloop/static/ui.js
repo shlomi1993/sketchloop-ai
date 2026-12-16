@@ -49,6 +49,21 @@ window.sketchloop = {
             refresh();
         });
     },
+
+    // Make the settings menu a popup the header's button opens below itself, listing the files anew each time.
+    syncSettingsMenu() {
+        const menu = document.getElementById("settings-menu");
+        if (!menu || menu.popover) return;
+        menu.popover = "auto";
+        menu.addEventListener("beforetoggle", event => {
+            if (event.newState !== "open") return;
+            const button = document.querySelector("#settings-button button").getBoundingClientRect();
+            menu.style.top = `${button.bottom + 10}px`;
+            menu.style.right = `${document.documentElement.clientWidth - button.right}px`;
+            document.getElementById("settings-refresh")?.click();
+        });
+    },
+
     // Press Gradio's grant and record controls until the stream runs. Recheck the selectors after Gradio upgrades.
     startWebcam(attemptsLeft = 80) {
         const webcam = document.getElementById("webcam");
@@ -617,6 +632,7 @@ window.sketchloop = {
             if (isVisible && !wasVisible && window.sketchloopAutostartRecord !== false) this.startWebcam();
             wasVisible = isVisible;
             this.syncThemeControls();
+            this.syncSettingsMenu();
             this.syncLassoLayer();
             this.syncFocusLayer();
         }, 500);

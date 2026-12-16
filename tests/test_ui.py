@@ -464,3 +464,30 @@ def test_study_save_timer_follows_tabs_and_flags_problems(controller: AppControl
     notice, panel, *_ = page.save_study_capture("webcam", None, 0, "", shown)
     assert "Free disk space" in notice.value and "needs-check" in panel.elem_classes, f"A failed save must flag, got {notice}"
     controller.close()
+
+
+@pytest.mark.usefixtures("no_network")
+def test_settings_menu_loads_a_file_and_ends_serving(controller: AppController) -> None:
+    """
+    The header's menu offers the files with the settings page's link, and loading one ends serving so it can start again.
+    """
+    from sketchloop import ui
+
+    switch = Mock(page_url="http://127.0.0.1:7861", current="study", is_requested=False)
+    switch.list_names.return_value = ["debug", "study"]
+    page = ui.SketchPage(controller, settings_switch=switch)
+    components = [block.get_config() for block in page.build().blocks.values()]
+    files = next(config for config in components if config.get("label") == "Settings file")
+    assert files["value"] == "study" and len(files["choices"]) == 2, f"Expected the files with the one in use, got {files}"
+    assert any(switch.page_url in str(config.get("value")) for config in components), "The menu must link to the settings page"
+
+    # Declining the question loads nothing, and a loaded file covers the page and closes the server.
+    page.load_settings(None)
+    assert not switch.load.called and not page.should_close_server(), "No file must change nothing"
+    switch.load.side_effect = lambda name: setattr(switch, "is_requested", True)
+    assert "Loading debug" in page.load_settings("debug"), "The page must say it is loading"
+    assert page.should_close_server(), "Loading a file must end serving"
+
+    # Without a settings folder there is no menu.
+    plain = [block.get_config() for block in ui.SketchPage(controller).build().blocks.values()]
+    assert not any(config.get("label") == "Settings file" for config in plain), "No switch must mean no menu"
