@@ -29,6 +29,12 @@ TARGET_LONG_SIDE_PIXELS: Final = 512
 MIN_PAPER_AREA_RATIO: Final = 0.2
 MAX_PAPER_AREA_RATIO: Final = 0.95
 
+# Straight sides fitted to the paper count only if the paper fills this share of the shape they enclose, so a hand over the
+# sheet does not count, and that shape holds this share of the bright region. Sides meeting at under 30 degrees do not count.
+MIN_FITTED_FILL_RATIO: Final = 0.97
+MIN_FITTED_REGION_RATIO: Final = 0.8
+MIN_CORNER_SINE: Final = 0.5
+
 # Bright areas joined to the paper by a neck narrower than twice this share of the paper's deepest inner distance are not paper.
 PAPER_NECK_RATIO: Final = 0.1
 
@@ -40,6 +46,7 @@ PAPER_BLUR_PIXELS: Final = 31
 MIN_STROKE_AREA_PIXELS: Final = 20
 STROKE_REACH_PIXELS: Final = 40
 THICKEN_PIXELS: Final = 3
+SIDE_TOLERANCE_PIXELS: Final = 2
 
 # Pencil strokes are pixels this much darker than the surrounding paper.
 LOCAL_STROKE_CONTRAST: Final = 12
@@ -330,6 +337,99 @@ def cut_bright_necks(region: np.ndarray) -> np.ndarray:
     return (near_core & (region > 0)).astype(np.uint8)
 
 
+def fit_sheet_sides(outline: np.ndarray, tolerance: float) -> list[np.ndarray]:
+    """
+    Fit lines to the four longest straight sides of an outline, passing by any bumps between their straight pieces.
+
+    Args:
+        outline (np.ndarray): Every point of a closed outline.
+        tolerance (float): Distance in pixels within which a point lies on a side.
+
+    Returns:
+        list[np.ndarray]: Up to four sides, each a unit direction followed by a point on the line.
+    """
+    # Every straight piece of the outline is a candidate for a side.
+    starts = cv2.approxPolyDP(outline, tolerance, True).reshape(-1, 2).astype(np.float64)
+    directions = list_outline_edges(starts)
+    directions /= np.hypot(directions[:, 0], directions[:, 1])[:, None]
+    points = outline.reshape(-1, 2).astype(np.float64)
+    sides = []
+
+    # Take the piece whose line passes along the most outline points as a side, drop those points, and look for the next one.
+    while len(sides) < 4 and len(points) > 1:
+        offsets = points[None] - starts[:, None]
+        distances = np.abs(offsets[..., 0] * directions[:, None, 1] - offsets[..., 1] * directions[:, None, 0])
+        on_lines = distances <= tolerance
+        on_side = on_lines[int(np.argmax(on_lines.sum(axis=1)))]
+        if np.count_nonzero(on_side) < 2:
+            break
+
+        sides.append(cv2.fitLine(points[on_side].astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01).ravel().astype(np.float64))
+        points = points[~on_side]
+
+    return sides
+
+
+def cross_sheet_sides(sides: list[np.ndarray], center: np.ndarray) -> np.ndarray | None:
+    """
+    Cross each of four sides with the next one around the center, giving the shape they enclose.
+
+    Args:
+        sides (list[np.ndarray]): Four sides, each a unit direction followed by a point on the line.
+        center (np.ndarray): A point between the sides.
+
+    Returns:
+        np.ndarray | None: The corners as a 4x2 float array, or None when two neighboring sides are nearly parallel.
+    """
+    # Order the sides by the direction in which each lies from the center.
+    feet = [side[2:] + side[:2] * np.dot(center - side[2:], side[:2]) - center for side in sides]
+    ordered = [sides[index] for index in np.argsort([np.arctan2(foot[1], foot[0]) for foot in feet])]
+    corners = []
+
+    for side, following in zip(ordered, ordered[1:] + ordered[:1]):
+        sine = side[0] * following[1] - side[1] * following[0]
+        if abs(sine) < MIN_CORNER_SINE:
+            return None
+
+        gap = following[2:] - side[2:]
+        corners.append(side[2:] + side[:2] * (gap[0] * following[1] - gap[1] * following[0]) / sine)
+
+    return np.array(corners, dtype=np.float32)
+
+
+def cut_bright_bumps(paper_mask: np.ndarray) -> np.ndarray:
+    """
+    Drop bright bumps outside the sheet's four straight sides, such as a reflection on the table that touches its edge.
+
+    Args:
+        paper_mask (np.ndarray): Mask that is 255 on one filled bright region.
+
+    Returns:
+        np.ndarray: Mask that is 255 on the paper, or the mask itself when four sides do not enclose a sheet full of paper.
+    """
+    # Fit the sides to the region's outline, which a speck without an area does not have.
+    outline = max(cv2.findContours(paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)
+    moments = cv2.moments(outline)
+    if moments["m00"] == 0:
+        return paper_mask
+
+    tolerance = SIDE_TOLERANCE_PIXELS * max(1.0, max(paper_mask.shape) / REFERENCE_LONG_SIDE_PIXELS)
+    sides = fit_sheet_sides(outline, tolerance)
+    center = np.array([moments["m10"], moments["m01"]]) / moments["m00"]
+    sheet = cross_sheet_sides(sides, center) if len(sides) == 4 else None
+    if sheet is None or not cv2.isContourConvex(sheet):
+        return paper_mask
+
+    # Keep only what lies inside the sides, when that is full of paper and holds most of the region.
+    inside = np.zeros_like(paper_mask)
+    cv2.fillConvexPoly(inside, np.round(sheet).astype(np.int32), 255)
+    inside &= paper_mask
+    paper_area = np.count_nonzero(inside)
+    is_full = paper_area >= MIN_FITTED_FILL_RATIO * cv2.contourArea(sheet)
+    holds_region = paper_area >= MIN_FITTED_REGION_RATIO * np.count_nonzero(paper_mask)
+    return inside if is_full and holds_region else paper_mask
+
+
 def find_paper_mask(image: np.ndarray, scale: float) -> np.ndarray:
     """
     Fill the largest bright region without specks, which finds the paper even when an edge is outside the frame.
@@ -347,13 +447,14 @@ def find_paper_mask(image: np.ndarray, scale: float) -> np.ndarray:
     count, labels, stats, _ = cv2.connectedComponentsWithStats(bright)
     paper_mask = np.zeros_like(image)
 
-    # Cut the largest region off from bright areas joined to it by a narrow neck, then fill its outline so dark strokes on
-    # the paper are not holes in it.
+    # Cut the largest region off from bright areas joined to it by a narrow neck, fill its outline so dark strokes on the
+    # paper are not holes in it, then drop bright bumps on its sides.
     if count > 1:
         paper_label = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
         paper = cut_bright_necks((labels == paper_label).astype(np.uint8))
         contours = cv2.findContours(paper, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
         cv2.drawContours(paper_mask, contours, -1, 255, cv2.FILLED)
+        paper_mask = cut_bright_bumps(paper_mask)
 
     return paper_mask
 

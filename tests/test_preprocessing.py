@@ -259,6 +259,35 @@ def test_paper_canvas_looks_for_the_sheet_only_in_the_focus_area() -> None:
     assert worst <= 6, f"Expected the sheet's corners {sorted(sheet_corners)}, got {found}"
 
 
+def test_paper_canvas_ignores_a_reflection_touching_the_sheet_but_not_a_hand() -> None:
+    """
+    Reflections touching the sheet's edge change neither its corners nor its crop, while a hand over the edge hides its corners.
+    """
+    sheet_corners = [(150, 110), (660, 80), (690, 480), (120, 500)]
+    photo = cv2.imdecode(np.frombuffer(photograph_sheet(sheet_corners), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    lit, covered = photo.copy(), photo.copy()
+    cv2.circle(lit, (715, 330), 45, 255, -1)
+    cv2.rectangle(lit, (660, 130), (685, 230), 215, -1)
+    cv2.rectangle(covered, (560, 260), (799, 350), 60, -1)
+
+    # The corners beside the reflections are the sheet's own, so nothing beside the sheet enters the canvas.
+    found = make_paper_canvas(cv2.imencode(".png", lit)[1].tobytes(), 0, *CANVAS_SIZE).geometry.corners
+    assert found is not None, "Reflections touching the sheet's edge must not hide its corners"
+    worst = float(np.abs(np.array(found) - np.array(sheet_corners)).max())
+    assert worst <= 8, f"Expected the sheet's corners {sheet_corners}, got {found}"
+
+    # A sheet cut by the frame has no corners, but a reflection beside it neither tilts nor widens its crop.
+    cut = cv2.imdecode(np.frombuffer(photograph_cut_sheet(with_hand=False), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    plain = make_paper_canvas(cv2.imencode(".png", cut)[1].tobytes(), 0, *CANVAS_SIZE).geometry
+    cv2.rectangle(cut, (60, 100), (199, 170), 215, -1)
+    beside = make_paper_canvas(cv2.imencode(".png", cut)[1].tobytes(), 0, *CANVAS_SIZE).geometry
+    assert beside == plain, f"The reflection must not change the crop, expected {plain}, got {beside}"
+
+    # A hand covering part of the sheet is not paper, so the corners are left to the held sheet.
+    hidden = make_paper_canvas(cv2.imencode(".png", covered)[1].tobytes(), 0, *CANVAS_SIZE).geometry.corners
+    assert hidden is None, f"A hand over the sheet must hide its corners, got {hidden}"
+
+
 def test_paper_canvas_without_corners_crops_to_the_paper_and_fills_a_hand() -> None:
     """
     A sheet cut by the frame is cropped to the paper's box, and a hand reaching in from the edge is filled and marked.
