@@ -24,7 +24,6 @@ orientation = "portrait"
 experiment = "codex"
 condition = "ai"
 initial_prompt = "a wooden chair with comfortable armrests"
-focus_area = [0.1665, 0.0512, 0.6898, 0.8434]  # fractions of the turned frame for the development camera
 
 # Development options. A guide runs only with temporary runs, which deletes SketchLoop's copies when the server stops.
 # Codex and OpenAI may still keep the frames they received, also in session files on this machine.
