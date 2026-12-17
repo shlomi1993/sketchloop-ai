@@ -9,11 +9,13 @@ import pytest
 import time
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.candidate_pool import PooledCandidate
+from sketchloop.candidates import encode_png
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import InvalidRecordError, SketchLoopError, SketchSource, Unavailable
 from sketchloop.drawing import GuidedDrawing
@@ -23,6 +25,7 @@ from sketchloop.experiments import (FINAL_PROMPT_NOT_RECORDED, ORIGIN_NOT_RECORD
                                     decide_suggestion, drawing_from_dict, drawing_to_dict)
 from sketchloop.follow import PROVISIONAL_RULE, FollowResult, FollowRule
 from sketchloop.preprocessing import decode_grayscale, make_paper_canvas
+from sketchloop.reveal import RevealParams, trace_candidate
 
 
 SESSION_ID: Final = "session"
@@ -342,6 +345,45 @@ def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndar
     # The finished record was saved and loads back unchanged.
     assert store.drawings[(SESSION_ID, 1)] == record, "The finish must save the record"
     assert drawing_from_dict(json.loads(json.dumps(drawing_to_dict(record), allow_nan=False))) == record, "Bad round trip"
+
+
+def test_outlines_show_lines_to_draw_over_and_take_clicks_in_the_whole_lasso(sheet_frame: np.ndarray, make_pool: PoolMaker,
+                                                                             sheet_capture: CapturedSketch) -> None:
+    """
+    With outlines on, a lasso shows the image's new lines in color with the paper between them, saved as the piece to follow.
+    """
+    store = MemoryStore()
+    params = RevealParams(show_outlines=True, min_attached_share=0.0)
+    drawing = GuidedDrawing(store, SESSION_ID, 1, FakeCandidateGenerator(), canvas_width=CANVAS_SIZE[0], initial_prompt="a car",
+                            canvas_height=CANVAS_SIZE[1], save_interval_seconds=2.0, reveal_params=params)
+
+    # Stand in for an image drawn over the sketch, with a dark wheel below the sketch's rectangle.
+    candidate = make_pool(sheet_capture, (0,))[0]
+    width, height = CANVAS_SIZE
+    picture = decode_grayscale(candidate.result.payloads[candidate.result.model_input.path]).copy()
+    cv2.circle(picture, (250, 285), 40, 30, -1)
+    output, payload = encode_png(picture, candidate.result.output.path)
+    payloads = dict(candidate.result.payloads) | {output.path: payload}
+    result = replace(candidate.result, output=output, payloads=payloads, canvas_box=(0, 0, width, height), preserves_layout=True)
+    pool = [replace(candidate, result=result, outlines=trace_candidate(result))]
+    plain = compose_preview_of(drawing, sheet_frame)
+    reveal = reveal_in(drawing, sheet_capture, pool, points=LOWER_LASSO)
+    shown = np.any(compose_preview_of(drawing, sheet_frame) != plain, axis=2)
+    mask = decode_grayscale(store.drawing_files[(SESSION_ID, 1, reveal.mask.path)]) > 0
+
+    # Only the saved lines are drawn over the sketch view, which cover a small part of the lasso.
+    lasso_area = (330 - 170) * (340 - 225)
+    assert mask.any() and np.array_equal(shown, mask), "The preview must show exactly the saved lines"
+    assert mask.sum() < 0.2 * lasso_area, f"Expected thin lines, got {mask.sum()} of {lasso_area} lasso pixels"
+    assert reveal.pixel_count == mask.sum(), f"The record must count the lines, got {reveal.pixel_count}"
+
+    # A click anywhere in the lasso hits the piece, also far from its thin lines, and the record names the outline method.
+    assert not mask[275:296, 240:261].any(), "The wheel's middle must stay empty"
+    assert drawing.find_piece_at(250, 285) == 1, "A click between the lines must hit the piece"
+    assert drawing.record.candidate_method.params["outline_method"] == "traced-outlines", "The outline method must be recorded"
+
+    # A lasso without any of the image's lines waits instead of showing an empty piece.
+    assert reveal_in(drawing, sheet_capture, pool, points=EMPTY_LASSO) is None, "An empty lasso must not be revealed"
 
 
 def test_nothing_is_revealed_where_the_camera_cannot_see(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,

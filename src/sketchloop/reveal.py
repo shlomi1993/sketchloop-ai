@@ -15,6 +15,7 @@ from sketchloop.domain import ControlValue, SketchLoopError, require
 from sketchloop.follow import find_occluders, make_ellipse
 from sketchloop.line_parts import (LinePartParams, count_skeleton_pixels, drop_specks, extract_new_lines,
                                    list_extraction_settings)
+from sketchloop.outlines import OUTLINE_METHOD, trace_outlines
 from sketchloop.preprocessing import decode_grayscale, encode_grayscale_png, extract_canvas_strokes
 
 
@@ -49,6 +50,7 @@ class RevealParams:
     dismiss_reach_pixels: int = 6  # A click this close to a revealed line dismisses it
     max_stroke_width_pixels: int = 11  # Thicker extracted marks, such as a clipboard clip or a filled area, are not strokes
     outline_width_pixels: int = 2  # A revealed area thicker than a line is shown as an outline this wide
+    show_outlines: bool = False  # Show an image drawn over the sketch as its outlines instead of its own pixels
     lines: LinePartParams = LinePartParams()  # Extraction of new lines
 
 
@@ -200,6 +202,22 @@ def decode_candidate(candidate: GeneratedCandidate) -> np.ndarray:
     return gray[top:top + height, left:left + width]
 
 
+def trace_candidate(candidate: GeneratedCandidate) -> tuple[np.ndarray, ...]:
+    """
+    Trace the outlines of a candidate drawn over the sketch, in canvas pixels.
+
+    Args:
+        candidate (GeneratedCandidate): Candidate whose output keeps the strokes' layout.
+
+    Returns:
+        tuple[np.ndarray, ...]: The lines, each an Nx2 array of x, y points.
+    """
+    left, top, width, height = candidate.canvas_box
+    image = cv2.imdecode(np.frombuffer(candidate.payloads[candidate.output.path], np.uint8), cv2.IMREAD_COLOR)
+    sketch = decode_grayscale(candidate.payloads[candidate.model_input.path])
+    return trace_outlines(image[top:top + height, left:left + width], sketch)
+
+
 def find_candidate_lines(candidate_gray: np.ndarray, params: LinePartParams) -> np.ndarray:
     """
     Find the candidate's line pixels, clearly darker than the local paper or dark outright.
@@ -335,6 +353,26 @@ def measure_attached_share(revealed: np.ndarray, strokes: np.ndarray, params: Re
     return attached_pixels / component_pixels if component_pixels else 0.0
 
 
+def score_revealed_mask(mask: np.ndarray, strokes: np.ndarray, params: RevealParams) -> RevealedLines:
+    """
+    Count and score revealed lines by their pixels that attach to the sketch, usable once both minimums are met.
+
+    Args:
+        mask (np.ndarray): Revealed lines, 255 where shown.
+        strokes (np.ndarray): Sketch strokes, nonzero where drawn.
+        params (RevealParams): Attachment and usability settings.
+
+    Returns:
+        RevealedLines: The mask with its counts, attachment, score, and whether it is usable.
+    """
+    pixel_count = cv2.countNonZero(mask)
+    attached_share = measure_attached_share(mask, strokes, params)
+    usable = pixel_count >= params.min_reveal_pixels and attached_share >= params.min_attached_share
+    score = pixel_count * attached_share if params.min_attached_share > 0 else float(pixel_count)
+    return RevealedLines(mask=mask, pixel_count=pixel_count, skeleton_pixels=count_skeleton_pixels(mask) if pixel_count else 0,
+                         attached_share=attached_share, score=score, usable=usable)
+
+
 def reveal_lines(placed_gray: np.ndarray, strokes: np.ndarray, lasso: np.ndarray, params: RevealParams) -> RevealedLines:
     """
     Reveal the placed candidate's new lines inside the lasso and score them.
@@ -355,14 +393,7 @@ def reveal_lines(placed_gray: np.ndarray, strokes: np.ndarray, lasso: np.ndarray
 
     # Keep the outlined lines inside the lasso, without specks, so the lasso's cut through an area adds no line.
     mask = drop_specks(cv2.bitwise_and(outlined, lasso), params.lines.min_speck_pixels)
-    pixel_count = cv2.countNonZero(mask)
-
-    # Score the reveal by its pixels that attach to the sketch, usable once both minimums are met.
-    attached_share = measure_attached_share(mask, strokes, params)
-    usable = pixel_count >= params.min_reveal_pixels and attached_share >= params.min_attached_share
-    score = pixel_count * attached_share if params.min_attached_share > 0 else float(pixel_count)
-    return RevealedLines(mask=mask, pixel_count=pixel_count, skeleton_pixels=count_skeleton_pixels(mask) if pixel_count else 0,
-                         attached_share=attached_share, score=score, usable=usable)
+    return score_revealed_mask(mask, strokes, params)
 
 
 def rank_reveals(reveals: Sequence[RevealedLines | None], prompt_versions: Sequence[int]) -> list[int]:
@@ -419,4 +450,6 @@ def describe_reveal_params(params: RevealParams) -> dict[str, ControlValue]:
     """
     name, version = REVEAL_METHOD
     values = {field.name: getattr(params, field.name) for field in fields(params) if field.name != "lines"}
-    return {"reveal_method": name, "reveal_method_version": version} | values | list_extraction_settings(params.lines)
+    outline_name, outline_version = OUTLINE_METHOD
+    outlines = {"outline_method": outline_name, "outline_method_version": outline_version} if params.show_outlines else {}
+    return {"reveal_method": name, "reveal_method_version": version} | values | outlines | list_extraction_settings(params.lines)

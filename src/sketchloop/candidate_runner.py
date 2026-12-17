@@ -27,7 +27,7 @@ from sketchloop.follow import FollowDetector, find_occluders, make_ellipse
 from sketchloop.pausing import GenerationCancelled, gate_steps
 from sketchloop.preprocessing import CANVAS_STROKES_FILE, PaperCanvas, decode_grayscale, encode_grayscale_png, is_same_sheet
 from sketchloop.reveal import (CandidateFit, RevealParams, decode_candidate, find_sketch_strokes, fit_to_sketch,
-                               keep_thin_strokes)
+                               keep_thin_strokes, trace_candidate)
 
 
 STOP_TIMEOUT_SECONDS: Final = 30.0  # Longest wait for a closed runner, longer than one image on the Apple GPU
@@ -869,11 +869,12 @@ class CandidateRunner:
                 result = self._generator.generate(request, strokes_payload)
             check_candidate_fits_request(result, request)
             candidate_gray = decode_candidate(result)
+            outlines = trace_candidate(result) if self._params.show_outlines and result.preserves_layout else ()
         except Exception as error:
             # Any error, typed or not, fails only this job, so the runner keeps going and reports it.
             return self._finish_failed(job, error)
 
-        return self._finish_generated(job, source, guidance, result, candidate_gray, epoch)
+        return self._finish_generated(job, source, guidance, result, candidate_gray, outlines, epoch)
 
     def _finish_failed(self, job: Job, error: Exception) -> bool:
         """
@@ -903,7 +904,7 @@ class CandidateRunner:
         return True
 
     def _finish_generated(self, job: Job, source: Observation, guidance: str, result: GeneratedCandidate,
-                          candidate_gray: np.ndarray, epoch: int) -> bool:
+                          candidate_gray: np.ndarray, outlines: tuple[np.ndarray, ...], epoch: int) -> bool:
         """
         Add a generated candidate to the pool, refit the pool, and try a waiting lasso again.
 
@@ -913,6 +914,7 @@ class CandidateRunner:
             guidance (str): Guidance prompt text used.
             result (GeneratedCandidate): Generator result with its bytes.
             candidate_gray (np.ndarray): Output in grayscale, cropped to the canvas.
+            outlines (tuple[np.ndarray, ...]): Lines traced from the output, empty when outlines are off.
             epoch (int): Sketch resets counted when the job started.
 
         Returns:
@@ -929,7 +931,8 @@ class CandidateRunner:
             self._job_durations.append(self._measure_job_seconds(at))
             pooled = PooledCandidate(id=uuid.uuid4().hex, job=job.kind, prompt_version=job.prompt_version, prompt=guidance,
                                      seed=result.seed, source_seconds=source.seconds, after_capture=source.after_capture,
-                                     generated_seconds=seconds, result=result, candidate_gray=candidate_gray, fit=None)
+                                     generated_seconds=seconds, result=result, candidate_gray=candidate_gray, fit=None,
+                                     outlines=outlines)
             events = [CandidateEvent(kind=CandidateEventKind.GENERATED, seconds_since_start=seconds, candidate=pooled.id,
                                      job=job.kind, prompt_version=job.prompt_version,
                                      generation_seconds=result.timings_seconds["generation"])]

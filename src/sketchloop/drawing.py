@@ -27,11 +27,12 @@ from sketchloop.experiments.drawings import PART_COLORS
 from sketchloop.follow import (MIN_OCCLUDER_SHARE, PROVISIONAL_RULE, AlignedStrokeFollowDetector, CaptureScores,
                                FollowDetector, FollowMethod, describe_follow_method, make_ellipse)
 from sketchloop.line_parts import count_skeleton_pixels
+from sketchloop.outlines import draw_new_outlines
 from sketchloop.preprocessing import (FocusArea, PaperCanvas, SheetStabilizer, decode_grayscale, encode_grayscale_png,
                                       flatten_shading, make_paper_canvas)
 from sketchloop.reveal import (CandidateFit, RevealedLines, RevealParams, describe_reveal_params, fill_lasso, find_dismissed,
                                find_hidden_area, find_sketch_strokes, fit_to_sketch, keep_thin_strokes, place_candidate,
-                               rank_reveals, reveal_lines)
+                               rank_reveals, reveal_lines, score_revealed_mask)
 
 
 CAPTURE_TIMING: Final = "capture"  # Timing key of the time taken to receive and encode the frame
@@ -54,6 +55,7 @@ class VisibleReveal:
     color: str  # Overlay color the person sees
     mask: np.ndarray  # Revealed lines at the canvas size, 255 on the piece
     patch: np.ndarray  # RGBA pixels of the hidden image the page shows inside the lasso, transparent elsewhere
+    click_area: np.ndarray  # Pixels a click on the piece may hit, 255 inside, the whole lasso for outlines
     mask_payload: bytes  # PNG bytes of the mask, scored as the reveal's one part
     baseline: PaperCanvas  # Canvas of the reveal's baseline capture
     shown_seconds: float  # Seconds from the drawing's start to when it was shown
@@ -98,15 +100,18 @@ def parse_hex_color(color: str) -> tuple[int, int, int]:
     return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
 
 
-def build_reveal_patch(candidate: PooledCandidate, placed_gray: np.ndarray, area: np.ndarray, color: str) -> np.ndarray:
+def build_reveal_patch(candidate: PooledCandidate, placed_gray: np.ndarray, area: np.ndarray, color: str,
+                       outline_mask: np.ndarray | None = None) -> np.ndarray:
     """
-    Make the RGBA piece the page shows inside the lasso: a layout-preserving candidate's own pixels, or tinted lines.
+    Make the RGBA piece the page shows inside the lasso: a layout-preserving candidate's own pixels or outlines, or tinted lines.
 
     Args:
         candidate (PooledCandidate): Revealed candidate.
         placed_gray (np.ndarray): Candidate placed on the canvas in grayscale.
         area (np.ndarray): Visible lasso area, 255 inside.
         color (str): Overlay color as "#RRGGBB".
+        outline_mask (np.ndarray | None, optional): Outlines shown instead of the candidate's pixels, 255 on them, or None.
+            Defaults to None.
 
     Returns:
         np.ndarray: RGBA pixels at the canvas size, transparent outside the area.
@@ -114,6 +119,11 @@ def build_reveal_patch(candidate: PooledCandidate, placed_gray: np.ndarray, area
     # A candidate drawn over the sketch shows its own color pixels inside the lasso, and other candidates their lines tinted.
     height, width = area.shape
     patch = np.zeros((height, width, 4), dtype=np.uint8)
+    if outline_mask is not None:
+        patch[..., :3] = parse_hex_color(color)
+        patch[..., 3] = outline_mask
+        return patch
+
     if candidate.result.preserves_layout:
         left, top, canvas_width, canvas_height = candidate.result.canvas_box
         bgr = cv2.imdecode(np.frombuffer(candidate.result.payloads[candidate.result.output.path], np.uint8), cv2.IMREAD_COLOR)
@@ -715,10 +725,15 @@ class GuidedDrawing:
         # A candidate drawn over the sketch, such as a full SD image, shows its own pixels in the whole lasso, so it is always
         # usable when the lasso has a visible area, and the newest such candidate wins.
         area_pixels = cv2.countNonZero(area)
-        if area_pixels:
+        if area_pixels and not params.show_outlines:
             whole_lasso = RevealedLines(mask=area, pixel_count=area_pixels, skeleton_pixels=max(count_skeleton_pixels(area), 1),
                                         attached_share=1.0, score=float(area_pixels), usable=True)
             revealed = [whole_lasso if layout else reveal for reveal, layout in zip(revealed, in_place, strict=True)]
+
+        # With outlines on, such a candidate shows only the lines the sketch lacks, so it needs enough of them in the lasso.
+        if params.show_outlines:
+            revealed = [score_revealed_mask(draw_new_outlines(candidate.outlines, strokes, area, params.lines), strokes, params)
+                        if layout else reveal for candidate, reveal, layout in zip(candidates, revealed, in_place, strict=True)]
         timings["reveal"] = time.perf_counter() - started
         return fits, revealed, rank_reveals(revealed, [candidate.prompt_version for candidate in candidates]), placed, area
 
@@ -790,9 +805,12 @@ class GuidedDrawing:
             self._record = replace(self._record, reveals=merge_numbered(self._record.reveals, reveal))
             for item in replaced:
                 del self._visible[item.number]
-            patch = build_reveal_patch(candidates[winner], placed[winner], area, reveal.color)
+            is_outlined = self.reveal_params.show_outlines and candidates[winner].result.preserves_layout
+            outline_mask = lines.mask if is_outlined else None
+            patch = build_reveal_patch(candidates[winner], placed[winner], area, reveal.color, outline_mask)
             self._visible[number] = VisibleReveal(number=number, color=reveal.color, mask=lines.mask, patch=patch,
-                                                  mask_payload=mask_payload, baseline=canvas, shown_seconds=shown_seconds)
+                                                  click_area=area if is_outlined else lines.mask, mask_payload=mask_payload,
+                                                  baseline=canvas, shown_seconds=shown_seconds)
             self._refresh_reveal_overlay()
             return reveal
 
@@ -816,7 +834,7 @@ class GuidedDrawing:
             self._require_candidates()
 
             # A click away from every visible piece changes nothing and takes no capture.
-            masks = {number: visible.mask for number, visible in self._visible.items()}
+            masks = {number: visible.click_area for number, visible in self._visible.items()}
             hit = find_dismissed(masks, x, y, self.reveal_params)
             if hit is None:
                 return None
@@ -843,7 +861,7 @@ class GuidedDrawing:
         """
         # Leave the piece in the record and in the follow scores, so the dismiss capture still scores it.
         with self._lock:
-            masks = {number: visible.mask for number, visible in self._visible.items() if number not in self._hiding}
+            masks = {number: visible.click_area for number, visible in self._visible.items() if number not in self._hiding}
             hit = find_dismissed(masks, x, y, self.reveal_params)
             if hit is not None:
                 self._hiding.add(hit)
@@ -867,7 +885,7 @@ class GuidedDrawing:
         Return the number of the newest visible piece under a point, or None when the point misses every piece.
         """
         with self._lock:
-            masks = {number: visible.mask for number, visible in self._visible.items()}
+            masks = {number: visible.click_area for number, visible in self._visible.items()}
             return find_dismissed(masks, x, y, self.reveal_params)
 
     def clear_reveals(self) -> None:
