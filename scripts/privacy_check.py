@@ -107,6 +107,33 @@ def find_staged_ignored_paths(relative_paths: list[str], root: Path) -> set[str]
         return find_ignored_paths(relative_paths, root, worktree=worktree)
 
 
+def read_blobs(object_ids: list[str], root: Path) -> dict[str, bytes]:
+    """
+    Read index blobs with one Git process, since starting one per file takes most of the guard's time.
+
+    Args:
+        object_ids (list[str]): Blob ids to read.
+        root (Path): Repository directory.
+
+    Returns:
+        dict[str, bytes]: Contents by blob id.
+    """
+    output = git("cat-file", "--batch", root=root, stdin="".join(f"{object_id}\n" for object_id in object_ids).encode()).stdout
+    blobs, position = {}, 0
+    for object_id in object_ids:
+        # Each reply is "id blob size", a newline, the contents, and a newline. Stop on anything else, such as a missing blob.
+        header_end = output.index(b"\n", position)
+        header = output[position:header_end].decode("ascii").split()
+        if header[:2] != [object_id, "blob"]:
+            raise RuntimeError(f"Git could not read staged blob {object_id}. Run git fsck and check the index.")
+
+        content_start = header_end + 1
+        position = content_start + int(header[2])
+        blobs[object_id] = output[content_start:position]
+        position += 1
+    return blobs
+
+
 def is_public_article(relative_path: str) -> bool:
     """
     Return True if the path points to a PDF directly under `docs/articles/`, where openly licensed articles are stored.
@@ -189,12 +216,17 @@ def check(root: Path = REPOSITORY_ROOT) -> list[str]:
         findings.extend(f"worktree {relative_path}: {issue}" for issue in issues)
 
     # Scan index blobs too: a cleaned worktree must not hide an older staged secret.
-    entries = git("ls-files", "--stage", "-z", root=root).stdout.split(NUL)
-    for entry in filter(None, entries):
+    entries = []
+    for entry in filter(None, git("ls-files", "--stage", "-z", root=root).stdout.split(NUL)):
         # Each entry is "mode object stage<TAB>path".
         metadata, encoded_path = entry.split(b"\t", 1)
-        mode, object_id, stage = metadata.decode("ascii").split()
-        relative_path = encoded_path.decode("utf-8")
+        entries.append((*metadata.decode("ascii").split(), encoded_path.decode("utf-8")))
+
+    # Symlink and submodule entries have no file content to scan, and article PDFs are allowed.
+    scanned = [object_id for mode, object_id, _, relative_path in entries
+               if mode not in {"120000", "160000"} and not is_public_article(relative_path)]
+    blobs = read_blobs(scanned, root)
+    for mode, object_id, stage, relative_path in entries:
         issues = path_findings(relative_path)
         if relative_path in ignored or relative_path in staged_ignored:
             issues.append("ignored artifact path")
@@ -202,12 +234,11 @@ def check(root: Path = REPOSITORY_ROOT) -> list[str]:
         if stage != "0":
             issues.append("unresolved merge entry")
 
-        # Symlink and submodule entries have no file content to scan, so they need a human look.
+        # Symlinks and submodules need a human look, since nothing scans them.
         if mode in {"120000", "160000"}:
             issues.append("symlink/submodule requires explicit publication review")
         elif not is_public_article(relative_path):
-            blob = git("cat-file", "blob", object_id, root=root).stdout
-            issues += content_findings(blob)
+            issues += content_findings(blobs[object_id])
         findings.extend(f"index {relative_path}: {issue}" for issue in issues)
     return findings
 
