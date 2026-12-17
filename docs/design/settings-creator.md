@@ -27,7 +27,7 @@ A researcher can make or edit a settings file without knowing every setting, and
 | Camera | Always, including how often the drawing is saved |
 | Suggestions | With hidden images or test shapes |
 | Guide pace | With an online AI guide |
-| For developers | Always, as the hidden images or guide view and the sketching light |
+| For developers | Always, as the hidden images or guide view, the sketching light, and with hidden images, suggestions as lines |
 
 Every section folds under its title, which says how many of its settings differ from their defaults. Those of steps 2 and 3 start open, and the others folded. A button in the title gives the section its defaults. A setting with an unsaved change has a small button beside its value that takes the change back and names the saved value on hover. Pointing at a choice whose name does not say enough, such as Automatic, or reaching it with the keyboard, explains it. Reset all to defaults sets every setting on the page, the suggestion approach included, and writes nothing until Save. A new file starts with every setting at its default, and Duplicate copies another file.
 

@@ -264,7 +264,10 @@ function developerSettings(form) {
     return html`${setting("show_hidden_images", shown, "Below the experimenter controls.",
             toggle("show_hidden_images", form.show_hidden_images, shown))}
         ${setting("show_sketching_light", "Sketching light", "Turns green while the person draws.",
-            toggle("show_sketching_light", form.show_sketching_light, "Sketching light"))}`;
+            toggle("show_sketching_light", form.show_sketching_light, "Sketching light"))}
+        ${form.method === "image" && setting("show_outlines", "Suggestions as lines",
+            "Circling an area shows thin lines to draw over, not a piece of the image.",
+            toggle("show_outlines", form.show_outlines, "Suggestions as lines"))}`;
 }
 
 // The listed settings the other choices use, which are the only ones shown.

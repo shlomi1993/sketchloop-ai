@@ -174,6 +174,7 @@ class DebugSettings:
     temporary_runs: bool = False  # Save runs in a temporary folder that is deleted when the server stops
     show_hidden_images: bool = False  # Show the open drawing's hidden candidate images below the experimenter controls
     show_sketching_light: bool = False  # Show a light under the help icon that turns green while sketching is detected
+    show_outlines: bool = False  # Show suggestions as thin lines to draw over instead of pieces of the hidden images
     guide: str | None = None  # Key of the experimental guide in place of hidden candidates, None for hidden candidates
     guide_command: str | None = None  # Command that runs the guide's CLI, None for the guide's own default
     guide_model: str | None = None  # Model name or alias the guide's CLI accepts, None for the guide's own default

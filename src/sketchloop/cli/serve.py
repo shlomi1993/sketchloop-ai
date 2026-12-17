@@ -101,7 +101,7 @@ def make_controller(settings: Settings, console: Console) -> AppController:
                          save_interval_seconds=drawing.save_interval_seconds,
                          candidate_generator=make_candidate_generator(settings),
                          pool_policy=make_pool_policy(settings.candidates),
-                         reveal_params=make_reveal_params(settings.candidates),
+                         reveal_params=make_reveal_params(settings.candidates, settings.debug.show_outlines),
                          hand_detector=make_hand_detector(settings, console),
                          guide_factory=guide[0] if guide is not None else None,
                          guide_warning=guide[1] if guide is not None else "",

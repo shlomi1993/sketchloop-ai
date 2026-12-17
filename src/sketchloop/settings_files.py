@@ -77,6 +77,7 @@ class SettingsForm:
     runs_dir: str = ""  # Folder records are kept in, as a full path on the page, empty for the default
     show_hidden_images: bool = False  # Show the hidden images, or what the guide sees
     show_sketching_light: bool = False  # Show the light that turns green while the person draws
+    show_outlines: bool = False  # Show suggestions as lines, when the method makes images
     listed: dict[str, object] = field(default_factory=make_listed_defaults)  # Listed settings by key
 
 
@@ -151,6 +152,7 @@ def read_form(values: Mapping[str, object]) -> SettingsForm:
         runs_dir=values.get("storage.runs_dir", defaults.runs_dir),
         show_hidden_images=values.get("debug.show_hidden_images", defaults.show_hidden_images),
         show_sketching_light=values.get("debug.show_sketching_light", defaults.show_sketching_light),
+        show_outlines=values.get("debug.show_outlines", defaults.show_outlines),
         listed={key: values.get(key, default) for key, default in defaults.listed.items()},
     )
 
@@ -200,6 +202,7 @@ def list_form_values(form: SettingsForm) -> dict[str, object]:
         "debug.temporary_runs": temporary or None,
         "debug.show_hidden_images": form.show_hidden_images or None,
         "debug.show_sketching_light": form.show_sketching_light or None,
+        "debug.show_outlines": form.show_outlines or None if is_image else None,
         "debug.guide": form.guide if is_guide else None,
         "debug.guide_model": form.guide_model if is_guide else None,
     }
