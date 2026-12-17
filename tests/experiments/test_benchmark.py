@@ -13,6 +13,7 @@ from sketchloop.session import SketchSession
 
 
 # The p95 of five values lies 80% of the way from the fourth to the fifth sorted value: 4 + 0.8 * (10 - 4).
+@pytest.mark.sanity
 def test_compute_statistics() -> None:
     """
     Five values give their median, extremes, and the inclusive interpolated p95.
@@ -25,6 +26,7 @@ def test_compute_statistics() -> None:
     assert values == pytest.approx(expected), f"Expected count, median, p95, min, max {expected}, got {values}"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("counting_clock")
 def test_summarize_benchmark(first_load_generator: Generator) -> None:
     """

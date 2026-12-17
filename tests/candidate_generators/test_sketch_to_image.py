@@ -29,6 +29,7 @@ def generate_from(runner: PipelineRunner, guidance: str = "two wheels") -> Gener
     return generator.generate(CandidateRequest(strokes=strokes_ref, prompt="a car", seed=7, guidance=guidance), payload)
 
 
+@pytest.mark.sanity
 def test_generator_draws_the_whole_paper(recording_runner: type[PipelineRunner]) -> None:
     """
     The backend gets the whole paper scaled to 512 px with both prompts, and the image covers the whole paper.
@@ -67,6 +68,7 @@ def test_generator_draws_the_whole_paper(recording_runner: type[PipelineRunner])
     assert helpers == ((360, 512), (512, 64), f"a car, {OBJECT_STYLE}"), f"Unexpected size or prompt {helpers}"
 
 
+@pytest.mark.sanity
 def test_generator_failures_name_the_cause(recording_runner: type[PipelineRunner]) -> None:
     """
     A backend error and an image of another size both fail the candidate with a typed error, never a stand-in image.
@@ -103,6 +105,7 @@ def test_generator_failures_name_the_cause(recording_runner: type[PipelineRunner
         generate_from(SquareRunner())
 
 
+@pytest.mark.sanity
 def test_start_makes_one_short_warm_up_image(recording_runner: type[PipelineRunner]) -> None:
     """
     Starting the generator makes one blank 512 px image with two steps, so the first hidden image waits for no setup.

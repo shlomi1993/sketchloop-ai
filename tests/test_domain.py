@@ -25,6 +25,7 @@ def make_request(controls: dict[str, ControlValue] | None = None, sketch: ImageR
     return GenerationRequest(sketch=sketch, guidance=Guidance(prompt="chair", controls=controls or {}), **changes)
 
 
+@pytest.mark.sanity
 def test_select_candidates_rejects_foreign_and_duplicate_ids() -> None:
     """
     Selecting a foreign or repeated candidate ID must fail and name that ID.
@@ -40,6 +41,7 @@ def test_select_candidates_rejects_foreign_and_duplicate_ids() -> None:
             select_candidates(iteration, candidate_ids)
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize("path", ["/sketches/s1.png", "sketches/../s1.png"], ids=["absolute", "parent"])
 def test_image_ref_rejects_unsafe_paths(path: str) -> None:
     """
@@ -50,6 +52,7 @@ def test_image_ref_rejects_unsafe_paths(path: str) -> None:
         dataclasses.replace(SKETCH, path=path)
 
 
+@pytest.mark.sanity
 def test_iteration_rejects_fewer_candidates_than_requested() -> None:
     """
     An iteration must reject a result with fewer candidates than requested.

@@ -22,6 +22,7 @@ def make_drawing_record(number: int) -> DrawingRecord:
                          final_capture=None)
 
 
+@pytest.mark.sanity
 def test_folder_store_claims_a_name_once_ignoring_case(tmp_path: Path) -> None:
     """
     FolderStore creates the named folder, then refuses the name in any letter case, or a file's name, touching nothing.
@@ -47,6 +48,7 @@ def test_folder_store_claims_a_name_once_ignoring_case(tmp_path: Path) -> None:
         store.claim_session("notes")
 
 
+@pytest.mark.sanity
 def test_memory_store_claims_names_and_keeps_drawings_without_folders() -> None:
     """
     MemoryStore refuses a name already claimed in any letter case, and keeps drawing records and bytes without folders.
@@ -67,6 +69,7 @@ def test_memory_store_claims_names_and_keeps_drawings_without_folders() -> None:
     assert store.locate_drawing("session", 1) is None, "A memory store has no drawing folders"
 
 
+@pytest.mark.sanity
 def test_folder_store_saves_drawing_files_then_record(tmp_path: Path) -> None:
     """
     FolderStore writes a drawing's files under drawing-<n>/ and then drawing.json, and names a file it cannot write.

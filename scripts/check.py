@@ -1,9 +1,10 @@
 """
-Run every offline repository check: the publication guard, syntax, TOML, Markdown links, Ruff, and pytest.
+Run the offline repository checks: the publication guard, syntax, TOML, Markdown links, Ruff, and pytest.
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
 import re
 import subprocess
@@ -23,6 +24,10 @@ def main() -> int:
     Returns:
         int: Process exit code, 0 when every check passes.
     """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all", action="store_true", help="run every offline test, as CI does, not only the sanity tests")
+    arguments = parser.parse_args()
+
     # Stop before any other check if publishable content leaks private data.
     if privacy_main():
         return 1
@@ -73,8 +78,12 @@ def main() -> int:
     if subprocess.run([sys.executable, "-m", "ruff", "check", "."], cwd=REPOSITORY_ROOT).returncode:
         return 1
 
-    # Run the test suite last and pass its exit code through.
-    result = subprocess.run([sys.executable, "-m", "pytest"], cwd=REPOSITORY_ROOT)
+    # Run the tests last and pass their exit code through.
+    test_selection = [] if arguments.all else ["-m", "sanity"]
+    result = subprocess.run([sys.executable, "-m", "pytest", *test_selection], cwd=REPOSITORY_ROOT)
+    if not arguments.all:
+        print("Only the sanity tests ran. CI runs every offline test, and so does --all.")
+
     return result.returncode
 
 

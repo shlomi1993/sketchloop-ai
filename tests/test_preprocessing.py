@@ -33,6 +33,7 @@ def make_noisy_scene() -> np.ndarray:
     return scene
 
 
+@pytest.mark.sanity
 def test_preprocessing_crops_to_strokes_resizes_and_records_steps() -> None:
     """
     A page with one off-center rectangle is cropped around it and resized to 512 px, while minimal preprocessing keeps it whole.
@@ -73,6 +74,7 @@ def test_preprocessing_crops_to_strokes_resizes_and_records_steps() -> None:
     assert turned.shape == (512, 341), f"Expected the uncropped page turned and resized, got {turned.shape}"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("angle", "center", "corners_found", "tilt", "aspect_ratio"), [
     (60, (400, 300), True, -30, 1 / 1.8),
     (-25, (180, 320), False, -25, 1.8)
@@ -100,6 +102,7 @@ def test_tilted_sheet_straightened(angle: float, center: tuple[int, int], corner
     assert abs(crop_ratio - aspect_ratio) < 0.15, f"Expected a crop aspect near {aspect_ratio:.2f}, got {crop_ratio:.2f}"
 
 
+@pytest.mark.sanity
 def test_noisy_capture() -> None:
     """
     An upside-down noisy capture yields only the upright, faint house drawing, without the hand or the tablecloth.
@@ -166,6 +169,7 @@ def decode_filled_mask(payload: bytes) -> np.ndarray:
     return cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_GRAYSCALE) > 0
 
 
+@pytest.mark.sanity
 def test_paper_canvas_keeps_shifted_captures_in_one_frame() -> None:
     """
     Two photos of a skewed sheet, moved a few pixels apart, give canvases of the configured size with aligned strokes.
@@ -232,6 +236,7 @@ def photograph_cut_sheet(with_hand: bool, with_shadow: bool = False) -> bytes:
     return cv2.imencode(".png", photo)[1].tobytes()
 
 
+@pytest.mark.sanity
 def test_paper_canvas_looks_for_the_sheet_only_in_the_focus_area() -> None:
     """
     A larger light board beside the sheet wins the whole frame, while a focus area on the sheet finds the sheet's corners.
@@ -259,6 +264,7 @@ def test_paper_canvas_looks_for_the_sheet_only_in_the_focus_area() -> None:
     assert worst <= 6, f"Expected the sheet's corners {sorted(sheet_corners)}, got {found}"
 
 
+@pytest.mark.sanity
 def test_paper_canvas_ignores_a_reflection_touching_the_sheet_but_not_a_hand() -> None:
     """
     Reflections touching the sheet's edge change neither its corners nor its crop, while a hand over the edge hides its corners.
@@ -288,6 +294,7 @@ def test_paper_canvas_ignores_a_reflection_touching_the_sheet_but_not_a_hand() -
     assert hidden is None, f"A hand over the sheet must hide its corners, got {hidden}"
 
 
+@pytest.mark.sanity
 def test_paper_canvas_without_corners_crops_to_the_paper_and_fills_a_hand() -> None:
     """
     A sheet cut by the frame is cropped to the paper's box, and a hand reaching in from the edge is filled and marked.
@@ -317,6 +324,7 @@ def test_paper_canvas_without_corners_crops_to_the_paper_and_fills_a_hand() -> N
     assert 0.03 < filled.mean() < 0.3, f"Expected the hand and the paper's rim filled, got share {filled.mean():.3f}"
 
 
+@pytest.mark.sanity
 def test_paper_canvas_keeps_the_held_sheet_when_a_shadow_moves_its_detection() -> None:
     """
     A shadow on the sheet's edge moves the frame's own crop, but the held sheet gives the same canvas, still marking the shadow.
@@ -361,6 +369,7 @@ def make_sheet_geometry(left: int, with_corners: bool) -> SheetGeometry:
     return SheetGeometry(frame_width=800, frame_height=600, rotation=0, corners=corners, tilt_degrees=0.0, crop=crop)
 
 
+@pytest.mark.sanity
 def test_sheet_stabilizer_holds_a_steady_sheet_and_follows_a_lasting_move() -> None:
     """
     The stabilizer keeps its first sheet through jitter, a hidden corner, and a brief jump, and moves only for a lasting one.
@@ -390,6 +399,7 @@ def test_sheet_stabilizer_holds_a_steady_sheet_and_follows_a_lasting_move() -> N
     assert stabilizer.hold(first) == first, "A reset stabilizer must adopt the next detection"
 
 
+@pytest.mark.sanity
 def test_paper_canvas_without_paper_or_image() -> None:
     """
     A black frame gives a canvas of the requested size recording that no paper was found, and non-image bytes are refused.
@@ -407,6 +417,7 @@ def test_paper_canvas_without_paper_or_image() -> None:
         extract_canvas_strokes(b"not an image")
 
 
+@pytest.mark.sanity
 def test_canvas_strokes_keep_strokes_far_from_the_drawing() -> None:
     """
     The canvas strokes keep a short stroke far from the main drawing, which the generation preprocessing drops.
@@ -459,6 +470,7 @@ def photograph_lit_sheet(corners: list[tuple[int, int]], draw_strokes: bool) -> 
     return cv2.imencode(".jpg", noisy, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize("corners", BLANK_SHEET_CORNERS.values(), ids=BLANK_SHEET_CORNERS.keys())
 def test_lit_sheet_on_a_table_marks_only_its_strokes(corners: list[tuple[int, int]]) -> None:
     """
@@ -504,6 +516,7 @@ def photograph_full_frame_sheet(with_hand: bool) -> bytes:
     return cv2.imencode(".png", photo)[1].tobytes()
 
 
+@pytest.mark.sanity
 def test_paper_canvas_ignores_a_hand_from_the_frame_edge_when_leveling() -> None:
     """
     A hand reaching in from the frame edge is not read as the sheet's edge, so the canvas is not turned and its strokes stay put.

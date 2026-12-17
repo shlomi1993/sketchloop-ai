@@ -16,6 +16,7 @@ SKETCH = ImageRef(path="sketches/s1.png", width=8, height=8, mode="L", media_typ
 SKETCH_BYTES = b"unused by the fake"
 
 
+@pytest.mark.sanity
 def test_every_unsupported_setting_is_reported_together() -> None:
     """
     A request that breaks every capability fails once, listing all issues in order, as the shared control check does.

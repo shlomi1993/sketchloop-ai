@@ -80,6 +80,7 @@ def start_study_drawing(store: MemoryStore, condition: StudyCondition) -> Guided
                          save_interval_seconds=2.0, study=DrawingStudy(condition=condition))
 
 
+@pytest.mark.sanity
 def test_drawing_survives_failed_saves(sheet_capture: CapturedSketch, make_prompt_suggestion: PromptMaker) -> None:
     """
     Failed saves of a capture, a prompt suggestion, and the finish raise, lose nothing, and can be retried.
@@ -112,6 +113,7 @@ def test_drawing_survives_failed_saves(sheet_capture: CapturedSketch, make_promp
     assert record.end == DrawingEnd.FINISHED and store.drawings[(SESSION_ID, 1)] == record, f"Unexpected end {record.end}"
 
 
+@pytest.mark.sanity
 def test_drawing_saved_by_older_versions_loads(tmp_path: Path, write_legacy_drawing: LegacyWriter) -> None:
     """
     A legacy drawing recomputes its decisions, one without newer keys loads them as unrecorded, and one without alignment loads.
@@ -176,6 +178,7 @@ def break_window_record(data: dict[str, object], case: str) -> None:
         first["decision"]["result"] = "not_followed"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("case", "message"), [
     ("decision-without-window", "decision exactly when its window ended"),
     ("early-last-capture", "scored captures"),
@@ -194,6 +197,7 @@ def test_drawing_with_contradicting_windows_is_refused(tmp_path: Path, write_leg
         drawing_from_dict(data)
 
 
+@pytest.mark.sanity
 def test_no_ai_drawing_refuses_all_ai_help(sheet_capture: CapturedSketch, make_prompt_suggestion: PromptMaker) -> None:
     """
     A drawing without AI records its condition with suggestions off and refuses both kinds of suggestion.
@@ -216,6 +220,7 @@ def test_no_ai_drawing_refuses_all_ai_help(sheet_capture: CapturedSketch, make_p
     assert store.drawings[(SESSION_ID, 1)].captures == (), "A refused reveal must take no capture"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("prompt", "suggestion_id", "end", "expected_prompt", "expected_origin"), [
     ("a sports car, low and wide", "prompt-a", DrawingEnd.FINISHED, "a sports car, low and wide",
      PromptOrigin(kind=PromptOriginKind.EDITED, prompt_suggestion="prompt-a")),
@@ -248,6 +253,7 @@ def break_study_record(data: dict[str, object], case: str) -> None:
         data["suggestions"][0]["prompt_origin"]["kind"] = "edited"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("case", "message"), [
     ("condition-disagrees", "condition no_ai has suggestions off"),
     ("kind-disagrees", "recorded as edited, but its prompt and suggestion give suggested"),
@@ -347,6 +353,7 @@ def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndar
     assert drawing_from_dict(json.loads(json.dumps(drawing_to_dict(record), allow_nan=False))) == record, "Bad round trip"
 
 
+@pytest.mark.sanity
 def test_outlines_show_lines_to_draw_over_and_take_clicks_in_the_whole_lasso(sheet_frame: np.ndarray, make_pool: PoolMaker,
                                                                              sheet_capture: CapturedSketch) -> None:
     """

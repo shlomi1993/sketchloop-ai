@@ -33,6 +33,7 @@ class FixedPalmDetector(HandDetector):
         return (Palm(center=self.center, score=0.9),)
 
 
+@pytest.mark.sanity
 def test_decoded_palms_land_in_frame_pixels() -> None:
     """
     A confident anchor becomes a palm at its center in the frame's own pixels, past the letterbox, and a weak one is dropped.
@@ -54,6 +55,7 @@ def test_decoded_palms_land_in_frame_pixels() -> None:
     assert found == [(25.0, -125.0, 0.95)], f"Expected one palm in frame pixels, got {found}"
 
 
+@pytest.mark.sanity
 def test_a_palm_counts_only_on_the_sheet_of_the_turned_and_cut_frame(tmp_path: Path) -> None:
     """
     The frame is turned and cut as the canvas was before the detector sees it, and only a palm inside the sheet counts.
@@ -79,6 +81,7 @@ def test_a_palm_counts_only_on_the_sheet_of_the_turned_and_cut_frame(tmp_path: P
         PalmDetector(tmp_path)
 
 
+@pytest.mark.sanity
 def test_a_palm_that_stays_at_its_spot_is_dropped_but_a_moving_one_is_kept() -> None:
     """
     A palm found at the same spot for four seconds is dropped as still, a palm that moved on is kept, and a spot is forgotten

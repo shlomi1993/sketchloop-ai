@@ -21,6 +21,7 @@ def repository(tmp_path: Path) -> Path:
     return tmp_path
 
 
+@pytest.mark.sanity
 def test_renamed_pdf() -> None:
     """
     PDF content must be flagged by its bytes, even under another file name.
@@ -30,6 +31,7 @@ def test_renamed_pdf() -> None:
 
 
 # Build each sample from pieces so this file never contains a literal match for the guard to flag.
+@pytest.mark.sanity
 @pytest.mark.parametrize("value", ["sample" + "@" + "example.invalid", "/Users" + "/fictional-account/file.txt",
                                    "123" + "456" + "789", "sk-" + "x" * 25, "-----BEGIN " + "PRIVATE KEY-----"],
     ids=["email", "home-path", "identifier", "api-key", "private-key"])
@@ -71,6 +73,7 @@ def test_publication_paths(repository: Path) -> None:
         assert not any(relative_path in finding for finding in findings), f"Public file blocked: {relative_path}"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize("folder", ["", "nested"])
 def test_staged_ignore_rules_survive_unstaged_edits(repository: Path, folder: str) -> None:
     """

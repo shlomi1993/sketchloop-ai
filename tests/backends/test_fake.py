@@ -4,6 +4,7 @@ Test of one full fake round from generation through selection to a child iterati
 
 import dataclasses
 import hashlib
+import pytest
 
 from typing import Any
 
@@ -33,6 +34,7 @@ def payloads_of(output: GenerationOutput) -> list[bytes]:
     return [output.payloads[candidate.image.path] for candidate in output.result.candidates]
 
 
+@pytest.mark.sanity
 def test_fake_loop_generates_selects_and_builds_child_iteration() -> None:
     """
     One full round with the fake: generate, record provenance, select, and continue.

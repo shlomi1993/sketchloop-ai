@@ -94,6 +94,7 @@ def baseline_canvas() -> bytes:
     return photograph(draw_canvas(), make_camera_motion((0, 0), 0), seed=1)
 
 
+@pytest.mark.sanity
 def test_alignment_recovers_camera_motion(baseline_canvas: bytes) -> None:
     """
     A shifted, slightly rotated, and unevenly lit capture of the same drawing aligns within 2 px and has no new strokes.
@@ -112,6 +113,7 @@ def test_alignment_recovers_camera_motion(baseline_canvas: bytes) -> None:
     assert alignment.occluded_share == 0.0, f"Expected no occluder, got {alignment.occluded_share}"
 
 
+@pytest.mark.sanity
 def test_alignment_masks_hand_and_counts_new_strokes(baseline_canvas: bytes) -> None:
     """
     A hand over the paper is flagged as an occluded share and not counted as strokes, while a new leg is.
@@ -131,6 +133,7 @@ def test_alignment_masks_hand_and_counts_new_strokes(baseline_canvas: bytes) -> 
     assert with_leg.converged, f"Expected the capture with a new leg to align, got {with_leg}"
 
 
+@pytest.mark.sanity
 def test_alignment_failure_is_recorded(baseline_canvas: bytes) -> None:
     """
     A blank capture does not align, which is recorded with the reason instead of raised.
@@ -144,6 +147,7 @@ def test_alignment_failure_is_recorded(baseline_canvas: bytes) -> None:
     assert new_stroke_pixels is None, f"A failed alignment counts no new strokes, got {new_stroke_pixels}"
 
 
+@pytest.mark.sanity
 def test_find_occluders_ignores_strokes_and_soft_shadows() -> None:
     """
     Strokes and a soft cast shadow are not occluders, even where it touches a sharp edge, while a sharp-edged hand is.
@@ -190,6 +194,7 @@ def build_part_scores(**changes: object) -> PartScores:
     return PartScores(**(fields | changes))
 
 
+@pytest.mark.sanity
 def test_alignment_records_refuse_invalid_values(read_refusal: Callable[..., str]) -> None:
     """
     Alignment and capture score records refuse values that contradict whether ECC converged.
@@ -238,6 +243,7 @@ def draw_followed(canvas: np.ndarray) -> None:
     cv2.line(canvas, (343, 234), (343, 296), 40, 3)
 
 
+@pytest.mark.sanity
 def test_scores_followed_differently_drawn_and_undrawn_parts(baseline_canvas: bytes) -> None:
     """
     One capture scores a copied leg as covered, a circle in a part's place as covered, and a part with nothing near as not.
@@ -272,6 +278,7 @@ def test_scores_followed_differently_drawn_and_undrawn_parts(baseline_canvas: by
     assert undrawn.chamfer_part_to_new == 64, f"The part's distance must be capped at 64 px, got {undrawn.chamfer_part_to_new}"
 
 
+@pytest.mark.sanity
 def test_scores_a_part_under_a_hand_as_occluded(baseline_canvas: bytes) -> None:
     """
     A hand over the part hides it, so its coverage is unavailable rather than counted against it.
@@ -290,6 +297,7 @@ def test_scores_a_part_under_a_hand_as_occluded(baseline_canvas: bytes) -> None:
     assert isinstance(part.chamfer_part_to_new, Unavailable) and part.new_pixels_near == 0, f"Unexpected scores {part}"
 
 
+@pytest.mark.sanity
 def test_filled_area_counts_as_occluded(baseline_canvas: bytes) -> None:
     """
     A part inside the area a canvas filled in, as under a hand reaching in from the frame edge, is occluded, not undrawn.
@@ -319,6 +327,7 @@ def test_filled_area_counts_as_occluded(baseline_canvas: bytes) -> None:
     assert hand_share == pytest.approx(0.0, abs=1e-9), f"No hand was in the capture, got a hand share {hand_share}"
 
 
+@pytest.mark.sanity
 def test_canvases_and_masks_of_another_size_are_refused(baseline_canvas: bytes) -> None:
     """
     A capture canvas or a part mask that is not the baseline's size is a caller error, raised rather than recorded.
@@ -345,6 +354,7 @@ def decode_canvas(payload: bytes) -> np.ndarray:
     return cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
 
 
+@pytest.mark.sanity
 def test_new_strokes_away_from_the_drawing_do_not_drag_the_alignment(baseline_canvas: bytes) -> None:
     """
     Hatching drawn away from the drawing, with a small camera shift and turn, aligns within 1 px, while whole-canvas ECC drifts.
@@ -369,6 +379,7 @@ def test_new_strokes_away_from_the_drawing_do_not_drag_the_alignment(baseline_ca
     assert new_stroke_pixels > 1000 and len(parts) == 1, f"Expected the hatching counted and scored, got {new_stroke_pixels}"
 
 
+@pytest.mark.sanity
 def test_baseline_with_few_strokes_aligns_on_the_whole_canvas() -> None:
     """
     A baseline with a single dash has too few strokes to align on, so ECC uses the whole canvas and says so.
@@ -385,6 +396,7 @@ def test_baseline_with_few_strokes_aligns_on_the_whole_canvas() -> None:
     assert alignment.aligned_on == AlignmentRegion.WHOLE_CANVAS, f"Expected the whole-canvas fallback, got {alignment}"
 
 
+@pytest.mark.sanity
 def test_alignment_pixels_skip_hidden_areas_and_new_strokes() -> None:
     """
     ECC uses baseline pixels near its visible strokes and capture pixels away from new strokes, never a hidden pixel.
@@ -419,6 +431,7 @@ def test_alignment_pixels_skip_hidden_areas_and_new_strokes() -> None:
 BOGUS_WARP: Final = ((0.535, 0.021, 127.787), (0.331, 1.462, -164.789), (-0.001, 0.002, 1.0))
 
 
+@pytest.mark.sanity
 def test_implausible_warps_are_refused() -> None:
     """
     The recorded warp moving a canvas corner over 32 px, or a correlation under 0.4, is not a usable alignment.
@@ -434,6 +447,7 @@ def test_implausible_warps_are_refused() -> None:
     assert weak.reason.startswith(IMPLAUSIBLE_WARP_REASON), f"Expected the weak correlation refused, got {weak}"
 
 
+@pytest.mark.sanity
 def test_scaled_capture_is_recorded_as_not_converged(baseline_canvas: bytes) -> None:
     """
     A capture whose canvas is shrunk, as when the paper outline changes, does not align, which is recorded as failed.
@@ -471,6 +485,7 @@ def score_window_capture(coverage_16: float | Unavailable = 0.6, precision_16: f
                          parts=parts)
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("window", "result", "deciding_capture", "reason"), [
     ([(3, score_window_capture())], FollowResult.FOLLOWED, 3, None),
     ([(3, score_window_capture(coverage_16=0.2))], FollowResult.NOT_FOLLOWED, 3, None),
@@ -525,6 +540,7 @@ def decide_parts(part_results: tuple[FollowResult, ...]) -> FollowDecision:
     return decide_follow(window, len(part_results), PROVISIONAL_RULE, ALIGNED_STROKES_METHOD)
 
 
+@pytest.mark.sanity
 def test_suggestion_result_combines_its_parts() -> None:
     """
     A suggestion is followed when any part is, otherwise not followed when any part is not, otherwise undetermined, and
@@ -553,6 +569,7 @@ def test_suggestion_result_combines_its_parts() -> None:
                        parts=(followed_part,))
 
 
+@pytest.mark.sanity
 def test_decide_follow_recomputes_with_another_rule() -> None:
     """
     The same stored scores decided with a stricter rule change the result, without reading any image.

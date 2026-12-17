@@ -28,6 +28,7 @@ INVALID_OPTIONS: Final = (
 )
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("launches")
 def test_cli_rejects_invalid_options(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """
@@ -58,6 +59,7 @@ def test_cli_rejects_invalid_options(tmp_path: Path, capsys: pytest.CaptureFixtu
         assert not (tmp_path / "runs").exists(), f"No session folder may be created for {arguments}"
 
 
+@pytest.mark.sanity
 def test_cli_without_command_opens_ui_with_settings(tmp_path: Path) -> None:
     """
     A bare command opens the page with built-in defaults despite a local settings file.
@@ -70,6 +72,7 @@ def test_cli_without_command_opens_ui_with_settings(tmp_path: Path) -> None:
     assert args.settings.generator.backend == "fake", f"Expected fake backend, got {args.settings.generator.backend!r}"
 
 
+@pytest.mark.sanity
 def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
     """
     Every page key is read from the file and replaced by its start flag, and the built-in values apply without either.

@@ -97,6 +97,7 @@ def test_fit_cost_rejects_unrelated_candidates_and_needs_strokes() -> None:
     assert fit_candidate(canvas, find_sketch_strokes(blank, None), PARAMS) is None, "A blank sketch must give no fit"
 
 
+@pytest.mark.sanity
 def test_reveal_shows_new_lines_only_inside_the_lasso_and_off_the_strokes() -> None:
     """
     An attached wheel inside the lasso is revealed, lines outside it and on strokes stay hidden, and solid marks are handled.
@@ -144,6 +145,7 @@ def test_reveal_shows_new_lines_only_inside_the_lasso_and_off_the_strokes() -> N
     assert not cut.mask[233:257, 200:206].any(), "The lasso's cut through a filled area must not show as a line"
 
 
+@pytest.mark.sanity
 def test_detached_shape_is_not_usable_and_ranking_prefers_attached() -> None:
     """
     A shape away from the strokes is revealed but not usable, and ranking keeps usable reveals, newer Prompt versions first.
@@ -169,6 +171,7 @@ def test_detached_shape_is_not_usable_and_ranking_prefers_attached() -> None:
     assert order == [4, 0, 3], f"Expected the newer Prompt version first, then the score, got {order}"
 
 
+@pytest.mark.sanity
 def test_check_lasso_refuses_unusable_loops_and_clamps_usable_ones(read_refusal: Callable[..., str]) -> None:
     """
     Too few points, no area, a tiny area, too many points, or malformed points are refused with the one-line message, while
@@ -193,6 +196,7 @@ def test_check_lasso_refuses_unusable_loops_and_clamps_usable_ones(read_refusal:
     assert checked == ((0, 0), (511, 0), (511, 359), (0, 359)), f"Unexpected checked lasso {checked}"
 
 
+@pytest.mark.sanity
 def test_find_dismissed_hits_the_newest_piece_within_reach() -> None:
     """
     A click near overlapping pieces dismisses the newest, and a click beyond the reach dismisses nothing.

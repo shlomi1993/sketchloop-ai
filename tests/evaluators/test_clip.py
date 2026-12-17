@@ -49,6 +49,7 @@ class StubEmbedder:
         return self.image_embeddings, self.text_embedding
 
 
+@pytest.mark.sanity
 def test_clip_scores_each_candidate_against_the_prompt() -> None:
     """
     Each candidate gets its own finite score under its ID, from one embedding call with every image and the prompt.
@@ -71,6 +72,7 @@ def test_clip_scores_each_candidate_against_the_prompt() -> None:
     assert similarities == pytest.approx([1.0, 0.0, -1.0]), f"Expected 1, 0, and -1, got {similarities}"
 
 
+@pytest.mark.sanity
 def test_clip_loads_lazily_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """
     Creating the evaluator loads nothing, and the model loads once, on the first evaluation or an explicit load.
@@ -102,6 +104,7 @@ def test_clip_loads_lazily_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     assert loads[1:] == [tmp_path / CLIP_B32_MODEL.folder], f"load() must load the model once, got {loads}"
 
 
+@pytest.mark.sanity
 def test_clip_missing_download_and_undefined_scores(tmp_path: Path) -> None:
     """
     A missing model folder fails with one helpful line, and a zero embedding's undefined score never reaches the record.
@@ -121,6 +124,7 @@ def test_clip_missing_download_and_undefined_scores(tmp_path: Path) -> None:
     assert CLIP_B32_MODEL.folder in message and "download_models.py" in message, f"Unhelpful error {message!r}"
 
 
+@pytest.mark.sanity
 def test_clip_describes_its_pinned_scores() -> None:
     """
     The evaluator names its repository, pinned revision, and what the score means, and both models download safely.

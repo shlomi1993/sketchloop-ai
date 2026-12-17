@@ -19,6 +19,7 @@ SUGGESTED_TEXT = "the sketched object, product design render, studio lighting, w
 PromptMaker = Callable[..., PromptSuggestionRecord]  # Builds a shown prompt suggestion from its text and ID
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("prompt", "expected"), [
     ("", PromptOriginKind.TYPED),
     (f"  {SUGGESTED_TEXT} ", PromptOriginKind.SUGGESTED),
@@ -36,6 +37,7 @@ def test_classify_prompt_origin(make_prompt_suggestion: PromptMaker, prompt: str
     assert origin.prompt_suggestion == expected_id, f"Expected suggestion {expected_id}, got {origin.prompt_suggestion}"
 
 
+@pytest.mark.sanity
 def test_prompt_origin_refuses_a_typed_prompt_naming_a_suggestion() -> None:
     """
     A typed origin that names a prompt suggestion contradicts itself and is refused.
@@ -52,6 +54,7 @@ def fail_suggestion(record: PromptSuggestionRecord) -> PromptSuggestionRecord:
     return replace(record, status=PromptSuggestionStatus.FAILED, shown_at=None, text=None, list_position=None, failure=failure)
 
 
+@pytest.mark.sanity
 def test_failed_prompt_suggestion_refuses_text(make_prompt_suggestion: PromptMaker) -> None:
     """
     A failed prompt suggestion that claims a text contradicts its status and is refused.
@@ -61,6 +64,7 @@ def test_failed_prompt_suggestion_refuses_text(make_prompt_suggestion: PromptMak
         replace(failed, text=SUGGESTED_TEXT)
 
 
+@pytest.mark.sanity
 def test_prompt_suggestion_round_trips(make_prompt_suggestion: PromptMaker) -> None:
     """
     Shown and failed records and every origin survive JSON, and a missing origin loads as not recorded.
@@ -85,6 +89,7 @@ def test_prompt_suggestion_round_trips(make_prompt_suggestion: PromptMaker) -> N
     assert data["suggester"] == expected, f"Unexpected suggester {data['suggester']}"
 
 
+@pytest.mark.sanity
 def test_resolve_prompt_origin(make_prompt_suggestion: PromptMaker) -> None:
     """
     A shown suggestion's ID classifies the prompt, no ID is typed, and an unknown, failed, or later suggestion is outside.

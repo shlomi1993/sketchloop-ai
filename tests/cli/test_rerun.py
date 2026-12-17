@@ -27,6 +27,7 @@ def refuse_generator(*args: object, **kwargs: object) -> None:
     raise AssertionError("This command must not create this generator")
 
 
+@pytest.mark.sanity
 def test_cli_rerun_links_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """
     Rerunning a fake round saved before sources, with a diffusers settings file, makes a linked fake session in the file's folder.

@@ -15,6 +15,7 @@ from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.preprocessing import preprocess_sketch
 
 
+@pytest.mark.sanity
 def test_t2i_adapter_maps_request(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     A request maps to adapter arguments with a white-on-black PIL sketch and the adapter scale, and fast mode adds the LoRA.
@@ -67,6 +68,7 @@ def test_t2i_adapter_maps_request(recording_runner: type[PipelineRunner], small_
     assert "on CPU in fast mode and float32, running 4 steps" in description, f"Unexpected description {description}"
 
 
+@pytest.mark.sanity
 def test_t2i_adapter_missing_model(tmp_path: Path, small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     A missing adapter folder fails with one line that names the folder and the download script.

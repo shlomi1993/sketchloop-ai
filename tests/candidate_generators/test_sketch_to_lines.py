@@ -70,6 +70,7 @@ def generate_from(captured: CapturedSketch, generator: SketchToLinesCandidateGen
     return generator.generate(request, strokes.payload), strokes
 
 
+@pytest.mark.sanity
 def test_generator_draws_over_the_strokes_and_records_its_settings(sheet_capture: CapturedSketch) -> None:
     """
     The candidate starts from the strokes at the canvas size, keeps their layout, and records its prompt, seed, and settings.
@@ -98,6 +99,7 @@ def test_generator_draws_over_the_strokes_and_records_its_settings(sheet_capture
     assert recorded == (5, 4, len(prompt.split()) + 2, 1), f"Unexpected recorded settings {recorded}"
 
 
+@pytest.mark.sanity
 def test_generator_failures_name_the_cause(sheet_capture: CapturedSketch) -> None:
     """
     A pipeline error and an output of another size both fail the request with a typed error, never a stand-in image.
@@ -123,6 +125,7 @@ def test_generator_failures_name_the_cause(sheet_capture: CapturedSketch) -> Non
         generate_from(sheet_capture, make_generator(RingDrawingRunner(output_size=(256, 256))))
 
 
+@pytest.mark.sanity
 def test_layout_preserving_candidate_is_revealed_in_place(sheet_capture: CapturedSketch) -> None:
     """
     A candidate that keeps the sketch's layout is revealed at scale 1 and no shift over the whole lasso, its own pixels included.

@@ -116,6 +116,7 @@ def make_candidate_status(*, lasso: int | None = None, outcome: RevealOutcome | 
 LOWER_LASSO = [[170, 225], [330, 225], [330, 340], [170, 340]]  # Below the sheet's rectangle, where the fake adds a ring
 
 
+@pytest.mark.sanity
 def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     """
     The participant's status hides the name and condition, the lasso controls exist only with AI, and gestures parse.
@@ -219,6 +220,7 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
 
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("no_network")
 def test_study_page_builds_only_the_participant_and_experimenter_controls(controller: AppController) -> None:
     """
@@ -409,6 +411,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     assert record.ended_at is not None and record.guidance_prompt == "two round wheels", "One click must finish the AI drawing"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("no_network")
 def test_study_save_timer_follows_tabs_and_flags_problems(controller: AppController, sheet_frame: np.ndarray,
                                                                 monkeypatch: pytest.MonkeyPatch,
@@ -466,6 +469,7 @@ def test_study_save_timer_follows_tabs_and_flags_problems(controller: AppControl
     controller.close()
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("no_network")
 def test_settings_menu_loads_a_file_and_ends_serving(controller: AppController) -> None:
     """

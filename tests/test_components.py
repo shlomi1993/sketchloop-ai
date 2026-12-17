@@ -22,6 +22,7 @@ from sketchloop.settings import (CandidateSettings, DiffusersSettings, Evaluator
                                  PreprocessingSettings, Settings, SettingsError)
 
 
+@pytest.mark.sanity
 def test_registries_build_components_without_loading(tmp_path: Path) -> None:
     """
     Each registered evaluator, preprocessor, and real backend is built from the settings with the models folder, loading nothing.
@@ -68,6 +69,7 @@ def test_registries_build_components_without_loading(tmp_path: Path) -> None:
     assert built == (SketchToLinesCandidateGenerator, tmp_path, ((512, 360), (360, 512))), f"Unexpected generator {built}"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("evaluator", "score_details", "expected"), [
     ("ClipEvaluator", {"model": CLIP_B32_MODEL.repo_id, "revision": "older"}, "clip-b32"),
     ("ClipEvaluator", {"model": "someone/other-clip"}, None),
@@ -80,6 +82,7 @@ def test_find_recorded_evaluator(evaluator: str | None, score_details: dict[str,
     assert found == expected, f"Expected {expected} for {evaluator} with {score_details}, got {found}"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("settings", "message"), [
     (Settings(evaluator=EvaluatorSettings(name="clip")), 'evaluator.name must be one of none, clip-b32, or clip-l14, got "clip"'),
     (Settings(generator=GeneratorSettings(diffusers=DiffusersSettings(precision="fp16"))),

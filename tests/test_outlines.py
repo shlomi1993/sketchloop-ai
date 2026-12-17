@@ -28,6 +28,7 @@ def make_picture() -> tuple[np.ndarray, np.ndarray]:
     return picture, sketch
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize("shrink", [1, 3], ids=["large", "small"])
 def test_outlines_show_the_missing_part_without_the_sketch_or_the_ground(shrink: int) -> None:
     """
@@ -55,6 +56,7 @@ def test_outlines_show_the_missing_part_without_the_sketch_or_the_ground(shrink:
     assert covered >= 9, f"Expected most of the wheel's lower half, got {covered} of 16 sectors"
 
 
+@pytest.mark.sanity
 def test_outlines_stay_inside_the_area_and_need_an_object() -> None:
     """
     Lines are cut at the asked area's edge, and an empty picture or sketch gives none.

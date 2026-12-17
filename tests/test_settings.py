@@ -2,6 +2,8 @@
 Tests of the settings file loader: values, relative folders, and refused mistakes.
 """
 
+import pytest
+
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -10,6 +12,7 @@ from sketchloop.settings import (CandidateSettings, Settings, SettingsError, UiS
                                  load_settings)
 
 
+@pytest.mark.sanity
 def test_file_values_resolve_against_the_file(tmp_path: Path) -> None:
     """
     A file sets the guided sketching and study keys, with relative folders read next to the file.
@@ -66,6 +69,7 @@ FILE_MISTAKES: Final = (
 )
 
 
+@pytest.mark.sanity
 def test_settings_mistakes_refused(tmp_path: Path, read_refusal: Callable[..., str]) -> None:
     """
     Each mistake in a settings file is refused with its one-line message, and so are candidate keys that contradict others.

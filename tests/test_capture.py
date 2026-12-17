@@ -54,6 +54,7 @@ def no_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("no_windows")
 def test_camera_capture() -> None:
     """
@@ -83,6 +84,7 @@ def test_camera_capture() -> None:
     assert "\n" not in str(error.value) and missing.released, f"Expected a one-line error and a release, got {error.value!r}"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("no_windows", "counting_clock")
 def test_camera_capture_excludes_preview(monkeypatch: pytest.MonkeyPatch) -> None:
     """
@@ -102,6 +104,7 @@ def test_camera_capture_excludes_preview(monkeypatch: pytest.MonkeyPatch) -> Non
     assert captured.capture_seconds == 7.0, f"The preview must not count as capture time, got {captured.capture_seconds}"
 
 
+@pytest.mark.sanity
 def test_encode_frame_jpeg() -> None:
     """
     A BGRA frame is encoded as a JPEG raw frame without alpha, and a bad quality or a frame that is not 8-bit is refused.

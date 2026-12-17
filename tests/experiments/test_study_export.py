@@ -145,6 +145,7 @@ def test_a_code_that_is_not_from_the_alphabet_is_refused(study_runs: Path, tmp_p
     assert list(tmp_path.iterdir()) == [study_runs], f"Expected nothing written, got {list(tmp_path.iterdir())}"
 
 
+@pytest.mark.sanity
 def test_make_export_code_uses_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Codes have the fixed length and alphabet, do not repeat, and come only from secrets.choice.
@@ -240,6 +241,7 @@ def insert_text_chunk(payload: bytes, text: bytes) -> bytes:
     return payload[:33] + struct.pack(">I", len(text)) + chunk + struct.pack(">I", zlib.crc32(chunk)) + payload[33:]
 
 
+@pytest.mark.sanity
 def test_reencoding_drops_text_chunks_and_keeps_pixels() -> None:
     """
     Re-encoding a PNG drops a text chunk naming a participant and condition while keeping the pixels.

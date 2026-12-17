@@ -238,6 +238,7 @@ def test_runner_leaves_a_lasso_replaced_during_its_deferred_reveal(sheet_capture
     assert revealed == [2], f"Only lasso 2 may be revealed, got pieces in lassos {revealed}"
 
 
+@pytest.mark.sanity
 def test_runner_failures_make_it_unavailable_and_fail_the_waiting_lasso(sheet_capture: CapturedSketch) -> None:
     """
     Failed jobs are events, wait the retry delay, and after three in a row the runner is unavailable and the lasso failed.
@@ -266,6 +267,7 @@ def test_runner_failures_make_it_unavailable_and_fail_the_waiting_lasso(sheet_ca
     assert drawing.record.lassos[0].status == LassoStatus.FAILED, f"Expected a failed lasso, got {drawing.record.lassos}"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize("closed", [True, False], ids=["closed", "open"])
 def test_runner_discards_a_result_that_arrives_after_close(closed: bool, sheet_capture: CapturedSketch,
                                                            gated_candidate_generator: FakeCandidateGenerator) -> None:
@@ -292,6 +294,7 @@ def test_runner_discards_a_result_that_arrives_after_close(closed: bool, sheet_c
     assert kept == ((0, 0) if closed else (1, 1)), f"Expected {'nothing' if closed else 'one candidate'} kept, got {kept}"
 
 
+@pytest.mark.sanity
 def test_runner_reports_a_fault_after_generation_and_takes_the_next_job(sheet_capture: CapturedSketch,
                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
     """
@@ -513,6 +516,7 @@ def test_pause_holds_an_image_between_its_steps_and_resume_goes_on_from_there(sh
     assert events == [(CandidateEventKind.GENERATED, JobKind.BATCH, None)], f"Expected no failure, got {events}"
 
 
+@pytest.mark.sanity
 def test_moved_stroke_pixels_ignore_flicker_and_count_new_lines() -> None:
     """
     A line shifted by 1 px counts almost nothing, a new 50 px line counts its pixels, and one under a hand or shadow does not.

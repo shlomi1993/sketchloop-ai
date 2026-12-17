@@ -37,7 +37,10 @@ sketchloop = "sketchloop.cli:main"
 testpaths = ["tests"]
 pythonpath = ["scripts"]
 addopts = "--import-mode=importlib --strict-markers -m \"not model\""
-markers = ["model: runs a real generative model, needs downloaded weights"]
+markers = [
+    "model: runs a real generative model, needs downloaded weights",
+    "sanity: takes under about 0.3 s with its setup, so scripts/check.py runs it locally, while CI runs every offline test",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

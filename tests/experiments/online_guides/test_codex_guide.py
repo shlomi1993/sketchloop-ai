@@ -97,6 +97,7 @@ def test_image_strokes_align_and_preserve_nearby_detail() -> None:
         make_image_strokes(cv2.imencode(".png", sheared)[1].tobytes(), original)
 
 
+@pytest.mark.sanity
 def test_image_strokes_preserve_a_completion_larger_than_the_source() -> None:
     """
     A completion with much more geometry than the sketch keeps all its new strokes, also when it is displaced.
@@ -137,6 +138,7 @@ def test_image_strokes_preserve_a_completion_larger_than_the_source() -> None:
     assert np.count_nonzero(translated[:125]) > 1500, "Translation discarded the completed back"
 
 
+@pytest.mark.sanity
 def test_completion_reference_gives_a_small_sketch_room_without_page_edges() -> None:
     """
     The close-up is a square with room around a small sketch, ignores a page edge, and is the whole page when blank.
@@ -154,6 +156,7 @@ def test_completion_reference_gives_a_small_sketch_room_without_page_edges() -> 
     assert choose_completion_box(np.full_like(canvas, 255)) == (0, 0, 360, 512), "Blank paper should keep its full extent"
 
 
+@pytest.mark.sanity
 def test_live_tracking_follows_the_drawing_and_rejects_distracting_page_edges() -> None:
     """
     Tracking follows the moved drawing despite a fixed page edge and another contour, and gives up without the drawing.
@@ -178,6 +181,7 @@ def test_live_tracking_follows_the_drawing_and_rejects_distracting_page_edges() 
     assert track_sketch_ink(source, np.zeros_like(source), warp) is None, "An obscured drawing retained an unsafe placement"
 
 
+@pytest.mark.sanity
 def test_completion_replacement_preserves_the_previous_idea_until_the_new_one_can_be_shown() -> None:
     """
     A concept stays through its minimum time and failed or held replacements, then is swapped for the new one.
@@ -312,6 +316,7 @@ def test_codex_guide_reads_images_resumes_and_delivers_page_events(tmp_path: Pat
     assert log["suggestions"]["s1"]["removed_by"] == "person", f"The person's dismissal was not recorded: {log}"
 
 
+@pytest.mark.sanity
 def test_generated_reference_refuses_missing_or_ambiguous_native_artifacts() -> None:
     """
     A reply that names the generated image is refused unless the turn made exactly one.
@@ -512,6 +517,7 @@ def test_codex_guide_replaces_hidden_candidates_in_the_app(fake_codex: Callable,
     check_guide_in_app(make_app_guide, CODEX_WARNING, received)
 
 
+@pytest.mark.sanity
 def test_settings_make_a_codex_guide() -> None:
     """
     The guide named codex in the settings is a CodexGuide with the configured command, model, and shared limits.
@@ -528,6 +534,7 @@ def test_settings_make_a_codex_guide() -> None:
         guide.close()
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("catalog", "expected"), [
     ('{"models": [{"slug": "new", "display_name": "New-One", "visibility": "list"},'
      ' {"slug": "old", "display_name": "Old", "visibility": "hide"}]}', [("gpt-6-sol", "GPT-6 Sol"), ("new", "New One")]),

@@ -41,6 +41,7 @@ def show_text(folder: Path, capsys: pytest.CaptureFixture[str]) -> str:
     return " ".join(capsys.readouterr().out.split())
 
 
+@pytest.mark.sanity
 def test_show_prints_round_timings_scores_and_older_records(tmp_path: Path, capsys: pytest.CaptureFixture[str],
                                                             constant_evaluator: Evaluator) -> None:
     """
@@ -86,6 +87,7 @@ def capture_webcam_frame(frame: np.ndarray) -> CapturedSketch:
     return CapturedSketch(image=image, payload=payload, capture_seconds=0.01)
 
 
+@pytest.mark.sanity
 def test_show_prints_a_drawing_open_finished_and_older(tmp_path: Path, capsys: pytest.CaptureFixture[str],
                                                       write_legacy_drawing: LegacyWriter) -> None:
     """
@@ -143,6 +145,7 @@ def test_show_prints_a_drawing_open_finished_and_older(tmp_path: Path, capsys: p
     assert "drawing-1/suggestions/suggestion-1/part-2.png does not match its recorded checksum." in older, older
 
 
+@pytest.mark.sanity
 def test_show_prints_study_conditions_prompt_suggestions_and_final_prompts(
         tmp_path: Path, capsys: pytest.CaptureFixture[str], sheet_capture: CapturedSketch,
         write_legacy_drawing: LegacyWriter) -> None:

@@ -31,6 +31,7 @@ def decode_output(payload: bytes) -> np.ndarray:
     return cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("width", "height", "padded"), [(512, 360, (512, 384)), (360, 512, (384, 512))])
 def test_fake_redraws_strokes_with_known_transform(width: int, height: int, padded: tuple[int, int]) -> None:
     """
@@ -57,6 +58,7 @@ def test_fake_redraws_strokes_with_known_transform(width: int, height: int, padd
     assert abs(corner[0] - expected[0]) <= 2 and abs(corner[1] - expected[1]) <= 2, f"Corner {corner}, expected {expected}"
 
 
+@pytest.mark.sanity
 def test_fake_refuses_strokes_that_do_not_match_the_request() -> None:
     """
     Bytes that fail the request's checksum are refused before any drawing.

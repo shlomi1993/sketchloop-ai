@@ -132,11 +132,12 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [call graph](docs/call-graph
 ## Development
 
 ```sh
-python scripts/check.py        # privacy guard, lint, and the offline tests
+python scripts/check.py        # privacy guard, lint, and the sanity tests
+python scripts/check.py --all  # the same with every offline test, as CI runs it
 python -m pytest -m model      # real-model tests, after downloading the weights
 ```
 
-The checks need no camera, GPU, network, or model weights. CI runs them on Python 3.11 and 3.12. Coding agents start from [AGENTS.md](AGENTS.md), and [PRIVACY.md](docs/PRIVACY.md) lists what must never be committed.
+The checks need no camera, GPU, network, or model weights. CI runs all of them on Python 3.11 and 3.12. Coding agents start from [AGENTS.md](AGENTS.md), and [PRIVACY.md](docs/PRIVACY.md) lists what must never be committed.
 
 ## Project status
 

@@ -2,9 +2,12 @@
 Tests that failure descriptions redact absolute paths.
 """
 
+import pytest
+
 from sketchloop.experiments import describe_failure
 
 
+@pytest.mark.sanity
 def test_failure_message_hides_paths() -> None:
     """
     A saved failure message replaces absolute paths, which can name the user, and keeps URLs and relative paths.

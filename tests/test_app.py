@@ -33,6 +33,7 @@ LOWER_LASSO = [[170, 225], [330, 225], [330, 340], [170, 340]]  # Below the shee
 CORNER_LASSO = [[10, 10], [100, 10], [100, 60], [10, 60]]  # Blank paper at the top left, where the fake draws nothing
 
 
+@pytest.mark.sanity
 def test_app_guided_drawing_in_named_folder(tmp_path: Path, sheet_frame: np.ndarray) -> None:
     """
     Starting a drawing names the session folder and keeps its Initial prompt.
@@ -61,6 +62,7 @@ def test_app_guided_drawing_in_named_folder(tmp_path: Path, sheet_frame: np.ndar
     assert preview.shape[:2] == (360, 512), f"Expected a 512x360 preview, got {preview.shape}"
 
 
+@pytest.mark.sanity
 def test_app_drawing_operations_need_an_open_drawing(controller: AppController, sheet_frame: np.ndarray) -> None:
     """
     Without an open drawing, finish is refused, a taken name keeps an open drawing, and another experiment ends it.
@@ -114,6 +116,7 @@ class ManualClock:
         return self.now
 
 
+@pytest.mark.sanity
 def test_app_records_interval_captures_when_due(tmp_path: Path, sheet_frame: np.ndarray,
                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     """
@@ -153,6 +156,7 @@ def test_app_records_interval_captures_when_due(tmp_path: Path, sheet_frame: np.
     assert saved.problems == (), f"Expected no problems, got {saved.problems}"
 
 
+@pytest.mark.sanity
 def test_app_no_ai_drawing_refuses_ai_help(tmp_path: Path, sheet_frame: np.ndarray) -> None:
     """
     An unknown condition or a blank Initial prompt creates nothing, and a drawing without AI records the typed guidance.
@@ -428,6 +432,7 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     assert resumed and ends == [WindowEnd.DISMISSED, WindowEnd.RESET] and reset_drops, f"Expected the reset recorded, got {ends}"
 
 
+@pytest.mark.sanity
 def test_app_no_ai_drawing_keeps_the_prompt_and_refuses_reveals(tmp_path: Path, sheet_frame: np.ndarray) -> None:
     """
     A drawing without AI starts no runner, saves Guidance edits, and refuses every reveal call.

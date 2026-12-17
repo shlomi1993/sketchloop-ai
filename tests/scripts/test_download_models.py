@@ -16,6 +16,7 @@ from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL
 from sketchloop.hands import PALM_MODEL
 
 
+@pytest.mark.sanity
 def test_convert_pickled_weights(tmp_path: Path) -> None:
     """
     A pickled .bin becomes an equal safetensors file once under the name its library loads, and a rerun leaves it alone.
@@ -44,6 +45,7 @@ def test_convert_pickled_weights(tmp_path: Path) -> None:
     assert (transformers_folder / "model.safetensors").is_file(), f"Expected model.safetensors in {transformers_folder}"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("isolated_cwd")
 def test_download_defaults_to_required_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """

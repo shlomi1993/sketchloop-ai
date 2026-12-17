@@ -53,6 +53,7 @@ def drained_scheduler() -> CandidateScheduler:
     return scheduler
 
 
+@pytest.mark.sanity
 def test_start_batch_runs_on_a_blank_page_and_later_work_needs_strokes() -> None:
     """
     Start queues one batch that runs without strokes, while top-up and change batches wait for strokes.
@@ -74,6 +75,7 @@ def test_start_batch_runs_on_a_blank_page_and_later_work_needs_strokes() -> None
     assert scheduler.take_job(settled_at, pool_count=2).kind == JobKind.TOP_UP, "Settled strokes must start top-up"
 
 
+@pytest.mark.sanity
 def test_settling_needs_quiet_time_and_two_observations() -> None:
     """
     The sketch settles after settle_seconds without activity and two observations in that time, and activity resets it.
@@ -91,6 +93,7 @@ def test_settling_needs_quiet_time_and_two_observations() -> None:
     assert scheduler.observe(10.5, active=False, has_strokes=True) and scheduler.is_settled, "Two observations must settle"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("new_stroke_pixels", "expected"), [(400, JobKind.BATCH), (399, None), (None, None)])
 def test_settled_change_queues_a_batch_at_the_threshold(new_stroke_pixels: int | None, expected: JobKind | None) -> None:
     """
@@ -106,6 +109,7 @@ def test_settled_change_queues_a_batch_at_the_threshold(new_stroke_pixels: int |
     assert queued == (expected is not None), f"record_change must report the queued batch, got {queued}"
 
 
+@pytest.mark.sanity
 def test_top_up_runs_one_at_a_time_until_full_even_while_drawing() -> None:
     """
     Top-up runs one job at a time until the pool is full of current, aligned candidates, and drawing does not pause it.
@@ -129,6 +133,7 @@ def test_top_up_runs_one_at_a_time_until_full_even_while_drawing() -> None:
     assert stale.kind == JobKind.TOP_UP, f"A stale candidate in a full pool must start top-up, got {stale}"
 
 
+@pytest.mark.sanity
 def test_new_batch_replaces_unstarted_batch_jobs() -> None:
     """
     A batch queued while another has unstarted jobs replaces them, so only the latest sketch's batch runs.
@@ -145,6 +150,7 @@ def test_new_batch_replaces_unstarted_batch_jobs() -> None:
     assert [job.kind if job else None for job in kinds] == expected, f"Expected one batch only, got {kinds}"
 
 
+@pytest.mark.sanity
 def test_waiting_lasso_goes_first_and_gives_up() -> None:
     """
     A waiting lasso takes the next jobs ahead of a batch, stops after lasso_wait_candidates, and a resolved one stops at once.
@@ -171,6 +177,7 @@ def test_waiting_lasso_goes_first_and_gives_up() -> None:
     assert scheduler.cancel_lasso() == 4 and scheduler.waiting_lasso is None, "Cancel must return the waiting lasso"
 
 
+@pytest.mark.sanity
 def test_prompt_edit_is_used_only_after_it_settles() -> None:
     """
     A Prompt edit is adopted prompt_settle_seconds after its last edit, and then queues a batch with the new version.
@@ -209,6 +216,7 @@ def make_fit(cost_pixels: float) -> CandidateFit:
     return CandidateFit(scale=1.0, shift_x=0.0, shift_y=0.0, cost_pixels=cost_pixels)
 
 
+@pytest.mark.sanity
 def test_add_to_pool_replaces_misaligned_then_old_prompt_then_oldest() -> None:
     """
     A full pool gives up its oldest misaligned candidate, then its oldest from an older Prompt version, then its oldest.

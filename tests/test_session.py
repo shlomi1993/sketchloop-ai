@@ -183,6 +183,7 @@ class SlowLoadingEvaluator(Evaluator):
         return {candidate.id: 0.5 for candidate in candidates}
 
 
+@pytest.mark.sanity
 def test_session_runs_with_substituted_components(tmp_path: Path, constant_evaluator: Evaluator) -> None:
     """
     A session runs unchanged with a test camera, preprocessor, evaluator, and memory store, and a failed save loses nothing.
@@ -267,6 +268,7 @@ def test_session_runs_with_substituted_components(tmp_path: Path, constant_evalu
         AppController(FakeGenerator(), MemoryStore())
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("counting_clock")
 def test_session_records_stage_timings(first_load_generator: Generator) -> None:
     """
@@ -323,6 +325,7 @@ def test_session_records_stage_timings(first_load_generator: Generator) -> None:
     assert ages == expected_ages, f"Expected the frame age reasons, got {ages}"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("counting_clock")
 def test_session_times_evaluator_load_as_model_load(first_load_generator: Generator) -> None:
     """
@@ -348,6 +351,7 @@ def test_session_times_evaluator_load_as_model_load(first_load_generator: Genera
     assert second.timings_seconds["evaluation"] == pytest.approx(8.0), f"Unexpected evaluation {second.timings_seconds}"
 
 
+@pytest.mark.sanity
 def test_session_refuses_load_longer_than_call(first_load_generator: Generator) -> None:
     """
     A backend that reports a model load longer than its whole call fails the round in generation instead of being clamped.
@@ -362,6 +366,7 @@ def test_session_refuses_load_longer_than_call(first_load_generator: Generator) 
     assert failure.stage == "generation", f"An impossible load must fail in generation, got {failure}"
 
 
+@pytest.mark.sanity
 def test_named_session_claims_its_folder_and_records_name(tmp_path: Path) -> None:
     """
     A named session claims runs/<name>/ at once, records the name, holds its round and drawing, and refuses bad names.
@@ -387,6 +392,7 @@ def test_named_session_claims_its_folder_and_records_name(tmp_path: Path) -> Non
     assert not (tmp_path / "other-runs").exists(), "A refused name must create nothing"
 
 
+@pytest.mark.sanity
 def test_session_allows_one_open_drawing_with_a_matching_condition() -> None:
     """
     A study drawing whose condition disagrees with its candidate generator saves nothing, and only one drawing is open at a time.
@@ -416,6 +422,7 @@ def test_session_allows_one_open_drawing_with_a_matching_condition() -> None:
     assert not second.record.suggestions_enabled, "A drawing without a candidate generator has suggestions off"
 
 
+@pytest.mark.sanity
 def test_session_routes_prompt_suggestions_to_drawing_or_next_round(make_prompt_suggestion: Callable[..., PromptSuggestionRecord]) -> None:  # noqa: E501
     """
     A prompt suggestion goes to the open drawing or the next round, and each round's origin is found wherever it was shown.

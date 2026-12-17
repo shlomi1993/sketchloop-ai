@@ -4,6 +4,7 @@ Tests of the hidden-candidate drawing records: their JSON round trip, load check
 
 import hashlib
 import json
+import pytest
 
 from collections.abc import Callable
 from dataclasses import replace
@@ -131,6 +132,7 @@ def build_record() -> DrawingRecord:
                          lassos=lassos, reveals=reveals, candidate_events=events)
 
 
+@pytest.mark.sanity
 def test_hidden_candidate_drawing_round_trips_and_lists_its_files() -> None:
     """
     A drawing with every new record survives drawing.json unchanged and lists candidate and reveal files for verification.
@@ -148,6 +150,7 @@ def test_hidden_candidate_drawing_round_trips_and_lists_its_files() -> None:
     assert expected <= paths, f"Missing recorded files {sorted(expected - paths)}"
 
 
+@pytest.mark.sanity
 def test_older_drawing_loads_new_keys_as_null() -> None:
     """
     A drawing.json without the hidden-candidate keys loads each of them as null, as drawings saved before T09b do.
@@ -252,6 +255,7 @@ def break_prompt_versions(data: dict) -> None:
     data["prompt_versions"][1]["number"] = 3
 
 
+@pytest.mark.sanity
 def test_drawing_with_broken_hidden_candidate_records_is_refused(read_refusal: Callable[..., str]) -> None:
     """
     Gaps, missing references, wrong baselines and sizes, scores outside windows, and AI records without AI are refused on load.
@@ -279,6 +283,7 @@ def test_drawing_with_broken_hidden_candidate_records_is_refused(read_refusal: C
         assert message in refusal, f"Expected {message!r} after {breaker.__name__}, got {refusal!r}"
 
 
+@pytest.mark.sanity
 def test_decide_reveal_matches_decide_follow_on_stored_scores() -> None:
     """
     A reveal's decision recomputes from its window's stored scores, any rule applies, and an empty window is undetermined.

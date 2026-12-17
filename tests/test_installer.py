@@ -24,6 +24,7 @@ def run_command() -> Callable[..., None]:
     return runpy.run_path(str(INSTALLER))["run"]
 
 
+@pytest.mark.sanity
 def test_failed_command_propagates(run_command: Callable[..., None]) -> None:
     """
     A failing step must stop the installer with the child's exit code, not continue silently.

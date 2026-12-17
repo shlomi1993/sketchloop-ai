@@ -45,6 +45,7 @@ def make_candidate(**changes: object) -> GeneratedCandidate:
     return GeneratedCandidate(**(fields | changes))
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("initial_prompt", "guidance_prompt", "expected_request"), [
     ("", "", "one small plausible next part to this partial sketch."),
     ("   ", "  ", "one small plausible next part to this partial sketch."),
@@ -64,6 +65,7 @@ def test_build_instruction_names_the_prompts_only_when_given(initial_prompt: str
     assert instruction == expected, f"Unexpected instruction {instruction!r}"
 
 
+@pytest.mark.sanity
 def test_candidate_records_refuse_broken_fields(read_refusal: Callable[..., str]) -> None:
     """
     A request needs grayscale strokes and a seed from 0 to 2**31 - 1, and a candidate's payloads match their checksums, its
@@ -95,6 +97,7 @@ def test_candidate_records_refuse_broken_fields(read_refusal: Callable[..., str]
         assert message in refusal, f"Expected {message!r} for candidate {list(changes)}, got {refusal!r}"
 
 
+@pytest.mark.sanity
 def test_candidate_must_fit_its_request() -> None:
     """
     A candidate whose canvas box differs from the request's canvas size is refused, and a matching one passes.

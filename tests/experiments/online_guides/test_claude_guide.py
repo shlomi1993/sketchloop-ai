@@ -33,6 +33,7 @@ def make_guide(command: Sequence[str], folder: Path | None) -> ClaudeGuide:
                        idle_seconds=0.05, min_turn_seconds=0.01)
 
 
+@pytest.mark.sanity
 def test_parse_guide_reply_clips_shapes_and_skips_undrawable_ones() -> None:
     """
     A reply wrapped in text is read, paths become sampled lines, strokes are clipped, and undrawable shapes go.
@@ -55,6 +56,7 @@ def test_parse_guide_reply_clips_shapes_and_skips_undrawable_ones() -> None:
     assert [shape.polyline for shape in moves] == [((100, 100), (120, 100)), ((120, 120), (140, 120))], f"Got {moves}"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize("text", ["no json here", '{"note": "no judgment"}', '{"sketching": "sleeping"}', "{broken"])
 def test_parse_guide_reply_refuses_a_reply_without_a_judgment(text: str) -> None:
     """
@@ -64,6 +66,7 @@ def test_parse_guide_reply_refuses_a_reply_without_a_judgment(text: str) -> None
         parse_guide_reply(text, 512, 360)
 
 
+@pytest.mark.sanity
 def test_suggestions_are_drawn_and_hit_within_reach() -> None:
     """
     The overlay draws a suggestion in its color, and a right click near its stroke hits it while one far off misses.
@@ -81,6 +84,7 @@ def test_suggestions_are_drawn_and_hit_within_reach() -> None:
     assert hits == ["s1", None, None], f"Unexpected hits {hits}"
 
 
+@pytest.mark.sanity
 def test_tracking_keeps_suggestions_on_a_zoomed_and_shifted_drawing() -> None:
     """
     When the view zooms and shifts, tracking maps a suggestion's stroke to the same spot on the moved drawing.
@@ -156,6 +160,7 @@ def test_guide_stops_after_failing_turns_in_a_row(sheet_frame: np.ndarray, wait_
     assert "exit code 3" in (status.problem or ""), f"Expected the exit code in the problem, got {status.problem}"
 
 
+@pytest.mark.sanity
 def test_claude_guide_replaces_hidden_candidates_in_the_app(fake_claude: Callable, line_reply: str,
                                                             check_guide_in_app: Callable) -> None:
     """

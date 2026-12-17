@@ -21,6 +21,7 @@ from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.preprocessing import preprocess_sketch
 
 
+@pytest.mark.sanity
 def test_diffusers_maps_request(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     A request maps to pipeline arguments with an inverted 512 px scribble, seed + index seeds, and recorded settings.
@@ -69,6 +70,7 @@ def test_diffusers_maps_request(recording_runner: type[PipelineRunner], small_sk
     assert cuda == expected_cuda, f"CUDA must add the accelerator without slicing, got {cuda}"
 
 
+@pytest.mark.sanity
 def test_diffusers_precision(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     float16 is the default on a GPU, and the precision is recorded as the effective dtype and named in the description.
@@ -84,6 +86,7 @@ def test_diffusers_precision(recording_runner: type[PipelineRunner], small_sketc
     assert f"and {expected}," in generator.describe(), f"The description must name {expected}"
 
 
+@pytest.mark.sanity
 def test_diffusers_refuses_float16_on_cpu_and_names_missing_weights(tmp_path: Path, small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     float16 on the CPU is refused before any model loads, and a missing model folder fails with one helpful line.
@@ -103,6 +106,7 @@ def test_diffusers_refuses_float16_on_cpu_and_names_missing_weights(tmp_path: Pa
     assert "\n" not in message, "The error must be a single line"
 
 
+@pytest.mark.sanity
 def test_mask_surroundings_spares_the_drawing() -> None:
     """
     The mask is 0 over the drawing, fades over a share of its size, and is 1 on the paper beyond and on a blank sheet.
@@ -118,6 +122,7 @@ def test_mask_surroundings_spares_the_drawing() -> None:
     assert mask_surroundings(np.zeros((8, 8), np.uint8)).min() == 1, "A blank sheet must be all surroundings"
 
 
+@pytest.mark.sanity
 def test_runner_starts_masked_areas_from_white() -> None:
     """
     The starting latents hold the white page only where the mask asks, repeat for a seed, and are absent without a mask.
@@ -170,6 +175,7 @@ class FailingRunner(PipelineRunner):
         raise RuntimeError("synthetic sampling failure")
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("counting_clock")
 def test_diffusers_reports_model_load(monkeypatch: pytest.MonkeyPatch, recording_runner: type[PipelineRunner],
                                      small_sketch: tuple[ImageRef, bytes]) -> None:
@@ -249,6 +255,7 @@ class WordPipeline:
         return SimpleNamespace(images=[np.ones((8, 8, 3))])
 
 
+@pytest.mark.sanity
 def test_runner_reads_long_prompts_whole() -> None:
     """
     A prompt that fits goes to the pipeline as text, and a longer one as the embeddings of all its parts.
@@ -280,6 +287,7 @@ def test_runner_reads_long_prompts_whole() -> None:
     assert sizes == [70, 10, 75, 5], f"Expected breaks between words, got parts of {sizes}"
 
 
+@pytest.mark.sanity
 def test_closing_releases_the_models(recording_runner: type[PipelineRunner]) -> None:
     """
     Closing a hidden image generator lets go of its backend's pipeline, so the next settings have the memory.

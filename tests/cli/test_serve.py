@@ -19,6 +19,7 @@ from sketchloop.experiments import StudyCondition
 from sketchloop.settings import DebugSettings, ModelsSettings, Settings
 
 
+@pytest.mark.sanity
 def test_guides_need_temporary_runs_and_a_registered_key() -> None:
     """
     A guide is refused for study recordings, and a key no guide registered is explained.
@@ -100,6 +101,7 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert len(diffusers_calls) == 1, f"--backend fake must win over the file's diffusers, got {len(diffusers_calls)} calls"
 
 
+@pytest.mark.sanity
 def test_cli_ui_warns_about_stand_ins(capsys: pytest.CaptureFixture[str],
                                       launches: list[tuple[AppController, dict[str, object]]]) -> None:
     """
@@ -156,6 +158,7 @@ def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path,
     assert partial_exit == 0 and partial_view is None, f"A partial set must not open a drawing, got {partial_view}"
 
 
+@pytest.mark.sanity
 def test_sketching_light_loads_the_palm_detector_only_in_debug(tmp_path: Path) -> None:
     """
     The palm detector is loaded only for the debug sketching light, and a missing model leaves the light to strokes with a

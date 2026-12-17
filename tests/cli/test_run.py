@@ -21,6 +21,7 @@ from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import NOT_STREAMED_REASON, FolderStore, RoundRecord, SessionRecord, load_session
 
 
+@pytest.mark.sanity
 def test_cli_full_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """
     A run stores sketches and candidates, labels the fake backend, records the pick, and prints and saves its timings.
@@ -79,6 +80,7 @@ def raise_disk_full(source: object, target: object) -> None:
 FULL_DISK_LINE = r"Round failed: Cannot save [\w-]+/session\.json: No space left on device\. Free disk space or check write access to the runs folder, then retry\."  # noqa: E501
 
 
+@pytest.mark.sanity
 def test_cli_session_survives_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """
     A save on a full disk and a missing new file are reported, and the session continues to the menu and summary.
@@ -157,6 +159,7 @@ class CountingStore(FolderStore):
         super().save_round(session_id, record, files)
 
 
+@pytest.mark.sanity
 def test_cli_rounds_track_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
                                  constant_evaluator: Evaluator) -> None:
     """
@@ -226,6 +229,7 @@ def test_cli_rounds_track_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "Rounds: 3" in output and selections_shown, "The summary must list all three rounds and their selections"
 
 
+@pytest.mark.sanity
 def test_cli_rejects_bad_image(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """
     A file with a JPEG signature but corrupt data exits with code 1 and a single-line error, without a traceback.

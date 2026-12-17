@@ -41,6 +41,7 @@ def fail_command(command: list[str], **options: object) -> subprocess.CompletedP
     return subprocess.CompletedProcess(command, 1, stdout="", stderr="unknown oid")
 
 
+@pytest.mark.sanity
 def test_cpu_name_readers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """
     The CPU name comes from sysctl on macOS and cpuinfo on Linux, and a failed or unsupported read gives a reason.
@@ -77,6 +78,7 @@ def refuse_memory() -> None:
     raise OSError("no memory information")
 
 
+@pytest.mark.sanity
 def test_memory_from_psutil(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Memory is read through psutil, and a failed reading gives a fixed reason instead of raising.
@@ -90,6 +92,7 @@ def test_memory_from_psutil(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (read, failed) == (34359738368, Unavailable("psutil could not read the memory size")), f"Got {read!r}, {failed!r}"
 
 
+@pytest.mark.sanity
 def test_session_record_has_no_machine_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The encoded session record never contains the machine's network name, and its hardware holds only the three facts.
@@ -113,6 +116,7 @@ def test_session_record_has_no_machine_name(monkeypatch: pytest.MonkeyPatch) -> 
     assert hardware_keys == {"cpu", "logical_cores", "memory_bytes"}, f"Unexpected hardware keys {hardware_keys}"
 
 
+@pytest.mark.sanity
 def test_real_hardware() -> None:
     """
     On this machine every fact is a real value or unavailable with a reason, and a supported system reports its memory.

@@ -43,6 +43,7 @@ def run_two_rounds(runs_dir: Path) -> SketchSession:
     return session
 
 
+@pytest.mark.sanity
 def test_records_round_trip(tmp_path: Path) -> None:
     """
     Two rounds and a failed third save their files and load back with equal iterations, steps, selections, sources, and checksums.
@@ -86,6 +87,7 @@ def test_records_round_trip(tmp_path: Path) -> None:
     assert all(isinstance(value, str | Unavailable) for value in versions), f"Unexpected versions {versions}"
 
 
+@pytest.mark.sanity
 def test_damaged_candidates_listed(tmp_path: Path) -> None:
     """
     A changed and a deleted candidate file are each listed as one problem instead of failing the load.
@@ -126,6 +128,7 @@ def test_invalid_records_rejected(tmp_path: Path, file_name: str, edit: Callable
     assert "\n" not in str(raised.value), f"The error must be one line, got {raised.value!r}"
 
 
+@pytest.mark.sanity
 def test_session_fields_round_trip_and_older_files_load(tmp_path: Path, constant_evaluator: Evaluator) -> None:
     """
     Timings, frame age, hardware, setup, the benchmark plan, and score details reload, and older files load as unavailable.
@@ -178,6 +181,7 @@ def save_legacy_drawing(runs_dir: Path, write_legacy_drawing: LegacyWriter) -> t
     return session, write_legacy_drawing(session.folder)
 
 
+@pytest.mark.sanity
 def test_drawing_loads_and_reports_changed_mask(tmp_path: Path, write_legacy_drawing: LegacyWriter) -> None:
     """
     A legacy drawing loads equal to its record, and a changed mask or a drawing folder without drawing.json is a problem.
@@ -201,6 +205,7 @@ def test_drawing_loads_and_reports_changed_mask(tmp_path: Path, write_legacy_dra
     assert damaged.problems == expected, f"Unexpected problems {damaged.problems}"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("edit", "message"), [
     (lambda data: data["captures"][0]["raw"].update(path="../x.png"), "outside its folder"),
     (lambda data: data["captures"][1].update(number=3), "Capture numbers must run from 1 without gaps"),
@@ -238,6 +243,7 @@ def run_prompted_rounds(runs_dir: Path, make_prompt_suggestion: PromptMaker) -> 
     return session
 
 
+@pytest.mark.sanity
 def test_round_prompt_fields_round_trip_and_older_rounds_load(tmp_path: Path, make_prompt_suggestion: PromptMaker) -> None:
     """
     Rounds reload their prompt suggestions and origins, an unknown origin ID is a problem, and older rounds load without.

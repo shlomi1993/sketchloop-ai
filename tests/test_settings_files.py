@@ -63,6 +63,7 @@ def open_folder(tmp_path: Path, text: str = FILE_TEXT) -> SettingsFolder:
     return SettingsFolder(tmp_path)
 
 
+@pytest.mark.sanity
 def test_repository_files_open_and_survive_unchanged() -> None:
     """
     Every settings file in configs/ can be edited, and writing its own choices back changes nothing.
@@ -75,6 +76,7 @@ def test_repository_files_open_and_survive_unchanged() -> None:
         assert folder.build_text(file.name, file.form) == file.text, f"{file.name} changed without a change"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("watcher")
 def test_saving_changes_only_what_the_choice_means(tmp_path: Path) -> None:
     """
@@ -118,6 +120,7 @@ generator = "sketch-to-image"
     assert settings.debug.guide is None and settings.candidates.generator == "sketch-to-image", f"Unexpected settings {settings}"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("watcher")
 def test_irrelevant_choices_are_not_written(tmp_path: Path) -> None:
     """
@@ -134,6 +137,7 @@ def test_irrelevant_choices_are_not_written(tmp_path: Path) -> None:
         assert "mode" not in folder.build_text("mine", form), f"{form.kind} with {form.engine} has no speed"
 
 
+@pytest.mark.sanity
 def test_text_the_line_editing_cannot_follow_is_rewritten(tmp_path: Path) -> None:
     """
     A value that spans lines is still changed correctly, by writing the values anew.
@@ -145,6 +149,7 @@ def test_text_the_line_editing_cannot_follow_is_rewritten(tmp_path: Path) -> Non
     assert text == '[run]\nseed = 3\n\n[ui]\nexperiment = "p1"\ncondition = "ai"\ninitial_prompt = "a \\"car\\""\n', f"Got {text}"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("watcher")
 def test_create_copies_settings_and_delete_removes_one_file(tmp_path: Path) -> None:
     """
@@ -166,6 +171,7 @@ def test_create_copies_settings_and_delete_removes_one_file(tmp_path: Path) -> N
     assert sorted(path.name for path in tmp_path.iterdir()) == ["fresh.toml", "mine.toml"], "Only the copy may go"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("watcher")
 def test_bad_or_outdated_saves_leave_the_file(tmp_path: Path) -> None:
     """
@@ -185,6 +191,7 @@ def test_bad_or_outdated_saves_leave_the_file(tmp_path: Path) -> None:
         folder.save("mine", replace(file.form, source="file"), file.version)
 
 
+@pytest.mark.sanity
 def test_files_are_listed_last_modified_first(tmp_path: Path) -> None:
     """
     The newest file leads the list, and files of the same time follow by name.
@@ -198,6 +205,7 @@ def test_files_are_listed_last_modified_first(tmp_path: Path) -> None:
     assert names == ["newest", "mine", "alpha", "beta"], f"Unexpected order {names}"
 
 
+@pytest.mark.sanity
 def test_unusable_file_is_listed_with_its_problem(tmp_path: Path) -> None:
     """
     A file the app would refuse is listed without choices, so the page can explain and delete it.
@@ -206,6 +214,7 @@ def test_unusable_file_is_listed_with_its_problem(tmp_path: Path) -> None:
     assert file.form is None and "unknown key ui.tilt" in file.problem, f"Unexpected problem {file.problem}"
 
 
+@pytest.mark.sanity
 @pytest.mark.usefixtures("watcher")
 def test_listed_settings_are_written_only_when_used_and_changed(tmp_path: Path) -> None:
     """
@@ -222,6 +231,7 @@ def test_listed_settings_are_written_only_when_used_and_changed(tmp_path: Path) 
     assert "guide_idle_seconds = 9" in text and "pool_size" not in text, f"A guide uses its own pace, got {text}"
 
 
+@pytest.mark.sanity
 @pytest.mark.parametrize(("method", "changes", "key", "message"), [
     ("image", {"candidates.pool_size": None}, "candidates.pool_size", "Enter a value."),
     ("image", {"drawing.canvas_width": 500}, "drawing.canvas_width", "ultiple of 8"),
@@ -241,6 +251,7 @@ def test_listed_problems_name_their_field(method: str, changes: dict[str, object
     assert key is None or message in errors[key], f"Unexpected message {errors}"
 
 
+@pytest.mark.sanity
 def test_common_papers_are_valid_and_start_with_the_default() -> None:
     """
     Every paper the page offers passes the app's own canvas checks, and the first is the default canvas.
@@ -253,6 +264,7 @@ def test_common_papers_are_valid_and_start_with_the_default() -> None:
     assert first == (defaults[CANVAS_WIDTH_KEY], defaults[CANVAS_HEIGHT_KEY]), f"The default canvas must come first, got {first}"
 
 
+@pytest.mark.sanity
 def test_page_data_is_checked() -> None:
     """
     Data from the page that lacks a field, has the wrong type, or leaves the picture is refused.

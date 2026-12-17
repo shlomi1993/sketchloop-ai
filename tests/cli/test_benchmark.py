@@ -71,6 +71,7 @@ def refuse_camera(*args: object) -> None:
     raise AssertionError("benchmark must never use the camera")
 
 
+@pytest.mark.sanity
 def test_cli_benchmark_ignores_camera_setting_and_takes_the_seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A settings file naming the camera does not apply to a benchmark, which reads its sketch file, while its run.seed does.
@@ -86,6 +87,7 @@ def test_cli_benchmark_ignores_camera_setting_and_takes_the_seed(tmp_path: Path,
     assert list_round_seeds(tmp_path / "runs") == [9], "The benchmark must use the settings file's seed"
 
 
+@pytest.mark.sanity
 def test_cli_benchmark_failing_round(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """
     A refused round ends the benchmark with one error line, leaves the failed round saved, and leaves nothing to summarize.
@@ -108,6 +110,7 @@ def test_cli_benchmark_failing_round(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert show_exit == 0 and "No measured round completed, so there are no statistics." in output, "show must say so too"
 
 
+@pytest.mark.sanity
 def test_cli_benchmark_passes_precision_and_pins_seed_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A --precision flag beats the settings file on its way to the diffusers backend, and without --seed the seed is 0.

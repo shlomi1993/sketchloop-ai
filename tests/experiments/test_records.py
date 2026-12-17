@@ -21,6 +21,7 @@ def make_session_record(session_id: str, name: str | None) -> SessionRecord:
                          generator_setup_seconds=Unavailable("test"), rerun_of=None, benchmark=None, name=name)
 
 
+@pytest.mark.sanity
 def test_check_experiment_name_accepts_codes_and_refuses_unsafe_names(read_refusal: Callable[..., str]) -> None:
     """
     A code of letters, digits, "_", and "-" passes with spaces stripped, even near a device name, while a parent reference,
@@ -37,6 +38,7 @@ def test_check_experiment_name_accepts_codes_and_refuses_unsafe_names(read_refus
         assert refusal == EXPERIMENT_NAME_RULE and "\n" not in refusal, f"Expected the rule for {name!r}, got {refusal!r}"
 
 
+@pytest.mark.sanity
 def test_session_record_name_must_follow_rules_and_equal_folder() -> None:
     """
     A session record keeps a valid name equal to its folder, and refuses a name that differs or breaks the rules.

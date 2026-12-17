@@ -4,6 +4,7 @@ Tests of new-line extraction on synthetic line drawings.
 
 import cv2
 import numpy as np
+import pytest
 
 from sketchloop.line_parts import LinePartParams, drop_specks, extract_new_lines
 
@@ -38,6 +39,7 @@ def split_into_parts(new_lines: np.ndarray) -> list[np.ndarray]:
     return sorted(parts, key=cv2.countNonZero, reverse=True)
 
 
+@pytest.mark.sanity
 def test_extract_new_lines_skips_lines_near_existing_strokes() -> None:
     """
     New lines are the drawing's dark lines away from the existing strokes, without light gray texture or a crossing horizon.
@@ -65,6 +67,7 @@ def test_extract_new_lines_skips_lines_near_existing_strokes() -> None:
     assert set(np.unique(new_lines)) <= {0, 255}, "The new-line mask must hold only 0 and 255"
 
 
+@pytest.mark.sanity
 def test_extract_new_lines_drops_ruling_and_keeps_parts() -> None:
     """
     Ruled lines across the whole drawing are removed, while new parts between them stay whole.
@@ -90,6 +93,7 @@ def test_extract_new_lines_drops_ruling_and_keeps_parts() -> None:
         assert not covered[rule_y - 2:rule_y + 3].any(), f"The ruled line at y={rule_y} must be dropped"
 
 
+@pytest.mark.sanity
 def test_extract_new_lines_keeps_legs_attached_to_the_drawing() -> None:
     """
     A leg continuing an existing post and a leg hanging from the seat survive, although the first is long and straight.
@@ -111,6 +115,7 @@ def test_extract_new_lines_keeps_legs_attached_to_the_drawing() -> None:
     assert abs(boxes[1][0] - 329) <= 2 and boxes[1][1] + boxes[1][3] >= 340, f"The seat's leg must survive, got {boxes[1]}"
 
 
+@pytest.mark.sanity
 def test_extract_new_lines_drops_loose_lines_from_the_border() -> None:
     """
     Loose straight lines from the canvas border are dropped as sheet edges, unlike legs and short lines.

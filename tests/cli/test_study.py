@@ -73,6 +73,7 @@ def run_git(folder: Path, *arguments: str) -> None:
     subprocess.run(["git", "-C", str(folder), *arguments], check=True, capture_output=True)
 
 
+@pytest.mark.sanity
 @pytest.mark.skipif(shutil.which("git") is None, reason="Git is not installed")
 def test_git_check_refuses_a_folder_git_does_not_ignore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """

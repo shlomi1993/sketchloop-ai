@@ -22,7 +22,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings
     monkeypatch.setattr("sketchloop.settings_page.list_approaches", lambda base: {})
     (tmp_path / "mine.toml").write_text('[ui]\nsource = "file"\n', encoding="utf-8")
     with SettingsServer(SettingsFolder(tmp_path), port=0) as running:
-        thread = threading.Thread(target=running.serve_forever)
+        thread = threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         yield running
         running.shutdown()
@@ -44,6 +44,7 @@ def send(server: SettingsServer, path: str, request: object = None, **headers: s
     return reply.status, json.loads(body) if is_json else {}, reply.headers["Content-Security-Policy"]
 
 
+@pytest.mark.sanity
 def test_page_lists_checks_and_saves(server: SettingsServer, tmp_path: Path) -> None:
     """
     The page and its files are served, and a choice is checked, then saved to disk.
@@ -68,6 +69,7 @@ def test_page_lists_checks_and_saves(server: SettingsServer, tmp_path: Path) -> 
     assert status == 409 and "changed outside" in refusal["problem"], f"Got {status} and {refusal}"
 
 
+@pytest.mark.sanity
 def test_new_file_starts_at_the_defaults(server: SettingsServer) -> None:
     """
     A file created without a source holds exactly the choices the page calls defaults.
@@ -77,6 +79,7 @@ def test_new_file_starts_at_the_defaults(server: SettingsServer) -> None:
     assert status == 200 and created["form"] == defaults, f"Expected {defaults}, got {status} and {created}"
 
 
+@pytest.mark.sanity
 def test_requests_from_elsewhere_are_refused(server: SettingsServer, tmp_path: Path) -> None:
     """
     Another site's origin, a rebound host name, a plain form, and an incomplete request cannot delete a file.
