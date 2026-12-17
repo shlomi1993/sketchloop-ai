@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run the privacy guard and Ruff before every commit and refuse the commit when one fails. install.py turns this hook on.
+
+python=sketchloop-ai-venv/bin/python
+[ -x "$python" ] || python=sketchloop-ai-venv/Scripts/python.exe
+
+# Keep Git's own variables, since they name the index that holds this commit.
+if ! "$python" scripts/privacy_check.py || ! "$python" -m ruff check .; then
+    echo "Commit refused: the privacy guard or Ruff did not pass. Fix the problem above, or run install.py if the environment is missing." >&2
+    exit 1
+fi

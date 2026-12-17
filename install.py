@@ -78,6 +78,10 @@ def main() -> int:
         run("Checking dependency compatibility...", python, "-m", "pip", "check")
         run("Running the readiness test...", python, "-m", "pytest", "-q", "tests/test_environment.py")
 
+        # A downloaded copy without Git history has nothing to commit or push.
+        if (ROOT / ".git").exists():
+            run("Turning on the checks before every commit and push...", "git", "config", "core.hooksPath", ".githooks")
+
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print("Installation did not complete: " + str(exc), file=sys.stderr)
         print("Resolve the error above and rerun. Python must include venv/pip; "
@@ -93,7 +97,7 @@ def main() -> int:
 
     print("From the repository root:")
     print("  " + activation)
-    print("  python scripts/check.py  # Full repository checks")
+    print("  python scripts/check.py  # Quick repository checks")
     return 0
 
 
