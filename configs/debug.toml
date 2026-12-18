@@ -23,7 +23,7 @@ autostart_record = true
 orientation = "portrait"
 experiment = "debug"
 condition = "ai"
-initial_prompt = "a wooden chair with comfortable armrests"
+initial_prompt = "a mid-century wooden lounge chair with two wide wooden armrests on both sides, a tall curved backrest with a padded cushion, a thick upholstered seat, and four slim tapered legs"
 
 # Development options. This is the only file that shows the hidden images and the sketching light.
 [debug]
