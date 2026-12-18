@@ -67,3 +67,4 @@ temporary_runs = true  # runs go to a temporary folder that is deleted when the 
 show_hidden_images = false  # true shows the hidden images below the experimenter controls
 show_sketching_light = false  # true shows a light under the help icon that turns green while sketching is detected
 show_outlines = false  # true shows suggestions as thin lines to draw over instead of pieces of the hidden images
+propose_areas = false  # true circles and reveals the likeliest next part each time drawing pauses, without a lasso

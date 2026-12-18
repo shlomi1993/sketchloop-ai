@@ -74,6 +74,7 @@ FLAG_SETTINGS: Final[dict[str, dict[str, str]]] = {
         "show_hidden_images": "debug.show_hidden_images",
         "show_sketching_light": "debug.show_sketching_light",
         "show_outlines": "debug.show_outlines",
+        "propose_areas": "debug.propose_areas",
         "temporary_runs": "debug.temporary_runs",
     },
     Command.RERUN: {"runs_dir": "storage.runs_dir"},
@@ -303,6 +304,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ui_parser.add_argument("--show-hidden-images", action=argparse.BooleanOptionalAction, default=unset, help="show the open drawing's hidden candidate images below the experimenter controls. Defaults to off")  # noqa: E501
     ui_parser.add_argument("--show-sketching-light", action=argparse.BooleanOptionalAction, default=unset, help="show a light under the help icon that turns green while sketching is detected. Defaults to off")  # noqa: E501
     ui_parser.add_argument("--show-outlines", action=argparse.BooleanOptionalAction, default=unset, help="show suggestions as thin lines to draw over instead of pieces of the hidden images. Defaults to off")  # noqa: E501
+    ui_parser.add_argument("--propose-areas", action=argparse.BooleanOptionalAction, default=unset, help="circle and reveal the likeliest next part each time drawing pauses, without a lasso. Defaults to off")  # noqa: E501
     ui_parser.add_argument("--temporary-runs", action=argparse.BooleanOptionalAction, default=unset, help="save runs in a temporary folder that is deleted when the server stops. Defaults to off")  # noqa: E501
 
     # Serve the page that edits the settings files.

@@ -231,13 +231,14 @@ def make_pool_policy(settings: CandidateSettings) -> PoolPolicy:
                       reset_change_share=settings.reset_change_share)
 
 
-def make_reveal_params(settings: CandidateSettings, show_outlines: bool = False) -> RevealParams:
+def make_reveal_params(settings: CandidateSettings, show_outlines: bool = False, propose_areas: bool = False) -> RevealParams:
     """
     Create the reveal settings, dropping the attachment rule when the settings do not require it.
 
     Args:
         settings (CandidateSettings): Candidate settings.
         show_outlines (bool, optional): Show images as their outlines. Defaults to False.
+        propose_areas (bool, optional): Circle and reveal the next part at each pause. Defaults to False.
 
     Returns:
         RevealParams: The reveal settings.
@@ -245,7 +246,7 @@ def make_reveal_params(settings: CandidateSettings, show_outlines: bool = False)
     # Without the attachment rule, any new lines inside the lasso count, scored by their pixels alone.
     attached_share = RevealParams().min_attached_share if settings.require_attachment else 0.0
     return RevealParams(min_reveal_pixels=settings.min_reveal_pixels, min_attached_share=attached_share,
-                        show_outlines=show_outlines)
+                        show_outlines=show_outlines, propose_areas=propose_areas)
 
 
 def check_component_names(settings: Settings, label: str) -> None:

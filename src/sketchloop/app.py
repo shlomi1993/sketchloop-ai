@@ -21,7 +21,7 @@ from sketchloop.candidate_runner import CandidateRunner, LiveFrame, RunnerState,
 from sketchloop.candidates import CandidateGenerator
 from sketchloop.capture import CapturedSketch, InvalidSketchError, encode_frame, encode_frame_jpeg, load_sketch_file
 from sketchloop.domain import ImageRef, Rotation, SketchLoopError, SketchSource, Unavailable
-from sketchloop.drawing import INTERVAL_JPEG_QUALITY, GuidedDrawing
+from sketchloop.drawing import INTERVAL_JPEG_QUALITY, GuidedDrawing, choose_traced_candidate
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REASON, CandidateEvent, CaptureRecord, DrawingEnd,
                                     DrawingStudy, ExperimentStore, LassoStatus, RevealRequest, StudyCondition, SuggestionRecord,
@@ -311,6 +311,7 @@ class AppController:
         self._newest_frame: ReceivedFrame | None = None  # Newest frame of the open drawing, a deferred piece's baseline
         self._latest_reveal: tuple[int, RevealOutcome] | None = None  # Latest lasso and what the page was told about it
         self._suggestion_resets = 0  # Resets of the open drawing's suggestions before its current runner
+        self._proposal_due = True  # Whether the current pause in drawing may still circle a part, renewed by drawing
         self._readiness_lock = threading.Lock()
         self._generator_starter: threading.Thread | None = None  # Thread that starts the candidate generator, once
         self._generator_readiness = GeneratorReadiness.STARTING
@@ -572,7 +573,7 @@ class AppController:
                                         study=study, initial_prompt=initial_prompt, pool_policy=self.pool_policy,
                                         reveal_params=self.reveal_params, sheet_stabilizer=self.sheet_stabilizer,
                                         focus_area=self.focus_area)
-        self._latest_reveal, self._newest_frame, self._suggestion_resets = None, None, 0
+        self._latest_reveal, self._newest_frame, self._suggestion_resets, self._proposal_due = None, None, 0, True
         # An AI guide serves an AI drawing in place of hidden candidates when one is set.
         if generator is not None and self.guide_factory is not None:
             folder = self.store.locate_drawing(session.session_id, drawing.record.number)
@@ -1152,6 +1153,52 @@ class AppController:
         except (SketchLoopError, OSError, ValueError):
             return None
 
+    def _propose_area(self, runner: CandidateRunner, canvas: PaperCanvas) -> bool:
+        """
+        Circle the hidden image's likeliest next part during a pause and reveal it there, recorded as proposed by the system.
+
+        Args:
+            runner (CandidateRunner): Runner that saw the pause.
+            canvas (PaperCanvas): Canvas of the frame at the pause.
+
+        Returns:
+            bool: Whether the pause had its chance, False to try again on the next frame, such as before any traced image.
+        """
+        # Wait while suggestions are paused, a person's lasso waits, or no frame or traced hidden image exists yet.
+        drawing, received = self._find_open_drawing(), self._newest_frame
+        if drawing is None or runner is not self._runner:
+            return True
+
+        candidate = choose_traced_candidate(runner.snapshot())
+        if received is None or candidate is None or self.generation_paused or runner.describe().waiting_lasso is not None:
+            return False
+
+        points = drawing.propose_lasso(canvas, candidate)
+        frame = self._take_newest_frame()
+        if points is None or frame is None:
+            return True
+
+        # Capture the newest frame and reveal in the loop as in a person's lasso, so the page and the record treat it alike.
+        try:
+            capture, reveal_canvas = drawing.take_reveal_capture(frame.captured, source=frame.source, rotation=frame.rotation,
+                                                                 frame_age_seconds=frame.frame_age_seconds,
+                                                                 canvas=self._reuse_live_canvas(drawing, received.sketch,
+                                                                                                received.rotation))
+            lasso = drawing.record_lasso(points, capture.number, proposed=True).number
+            reveal = drawing.reveal(lasso, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=reveal_canvas,
+                                    candidates=runner.snapshot())
+        except (SketchLoopError, OSError, ValueError) as error:
+            print(f"Proposing an area to reveal failed: {error}", flush=True)
+            return True
+
+        # A loop whose image changed meanwhile ends without a piece, since nothing waits for a proposal.
+        if reveal is None:
+            drawing.set_lasso_status(lasso, LassoStatus.NO_CANDIDATE)
+            return True
+
+        self._build_reveal_view(drawing, lasso, RevealOutcome.REVEALED, reveal.number)
+        return True
+
     def _watch_frame(self, runner: CandidateRunner, canvas: PaperCanvas, sketch: Path | np.ndarray, rotation: int,
                      focus_area: FocusArea | None) -> None:
         """
@@ -1164,7 +1211,13 @@ class AppController:
                 hand_on_sheet = find_hand_on_sheet(self.hand_detector, sketch, rotation, focus_area, canvas.geometry)
             except cv2.error:
                 hand_on_sheet = False
-        runner.observe(canvas, hand_on_sheet)
+
+        # Each pause in drawing circles and reveals the next part once when proposals are on, and drawing renews the chance.
+        paused = runner.observe(canvas, hand_on_sheet)
+        if not paused:
+            self._proposal_due = True
+        elif self._proposal_due and self.reveal_params.propose_areas:
+            self._proposal_due = not self._propose_area(runner, canvas)
 
     def _watch_in_background(self, runner: CandidateRunner, canvas: PaperCanvas, sketch: Path | np.ndarray, rotation: int,
                              focus_area: FocusArea | None) -> None:

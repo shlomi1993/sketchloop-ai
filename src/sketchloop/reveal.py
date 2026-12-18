@@ -15,13 +15,17 @@ from sketchloop.domain import ControlValue, SketchLoopError, require
 from sketchloop.follow import find_occluders, make_ellipse
 from sketchloop.line_parts import (LinePartParams, count_skeleton_pixels, drop_specks, extract_new_lines,
                                    list_extraction_settings)
-from sketchloop.outlines import OUTLINE_METHOD, trace_outlines
+from sketchloop.outlines import OUTLINE_METHOD, draw_new_outlines, trace_outlines
 from sketchloop.preprocessing import decode_grayscale, encode_grayscale_png, extract_canvas_strokes
 
 
 REVEAL_METHOD: Final = ("aligned-lasso-reveal", "4")  # Name and version, bumped whenever results change
 LASSO_MESSAGE: Final = "Circle a larger, closed area on the screen with the mouse."
 STROKE_LEVEL: Final = 128  # Pixels of the extracted strokes darker than this are strokes
+PROPOSAL_METHOD: Final = ("longest-new-outlines", "1")  # Name and version of how a pause's area is chosen, bumped when it changes
+PROPOSAL_REACH_PIXELS: Final = 60  # A proposed part lies this close to the sketch, since paper far from it stays white
+PROPOSAL_JOIN_PIXELS: Final = 12  # New lines this close together count as one part
+PROPOSAL_MARGIN_PIXELS: Final = 12  # Space a proposed loop leaves around its part
 
 
 class InvalidLassoError(SketchLoopError, ValueError):
@@ -51,6 +55,7 @@ class RevealParams:
     max_stroke_width_pixels: int = 11  # Thicker extracted marks, such as a clipboard clip or a filled area, are not strokes
     outline_width_pixels: int = 2  # A revealed area thicker than a line is shown as an outline this wide
     show_outlines: bool = False  # Show an image drawn over the sketch as its outlines instead of its own pixels
+    propose_areas: bool = False  # Circle and reveal the hidden image's likeliest next part each time drawing pauses
     lines: LinePartParams = LinePartParams()  # Extraction of new lines
 
 
@@ -414,6 +419,38 @@ def rank_reveals(reveals: Sequence[RevealedLines | None], prompt_versions: Seque
     return sorted(usable, key=lambda index: (prompt_versions[index], reveals[index].score, index), reverse=True)
 
 
+def propose_area(outlines: tuple[np.ndarray, ...], strokes: np.ndarray, blocked: np.ndarray,
+                 params: RevealParams) -> tuple[tuple[int, int], ...] | None:
+    """
+    Loop around the part of a hidden image beside the sketch with the most line the sketch lacks, as a person would circle it.
+
+    Args:
+        outlines (tuple[np.ndarray, ...]): Lines traced from the hidden image, in canvas pixels.
+        strokes (np.ndarray): Sketch strokes, 255 where drawn.
+        blocked (np.ndarray): Mask that is nonzero where no part may be proposed, such as areas circled before.
+        params (RevealParams): Lasso limits, the shortest usable reveal, and line extraction settings.
+
+    Returns:
+        tuple[tuple[int, int], ...] | None: The checked loop in canvas pixels, or None when no part is long enough.
+    """
+    # Look only near the sketch and away from blocked areas, since paper far from the drawing stays white.
+    height, width = strokes.shape
+    near = cv2.dilate(strokes, make_ellipse(PROPOSAL_REACH_PIXELS)) > 0
+    area = np.where(near & (blocked == 0), 255, 0).astype(np.uint8)
+    lines = draw_new_outlines(outlines, strokes, area, params.lines)
+
+    # Group lines that lie close together into parts, and keep the part with the most line when it is enough to show.
+    count, labels = cv2.connectedComponents(cv2.dilate(lines, make_ellipse(PROPOSAL_JOIN_PIXELS)))
+    sizes = [int(np.count_nonzero(lines[labels == label])) for label in range(1, count)]
+    if not sizes or max(sizes) < params.min_reveal_pixels:
+        return None
+
+    # Loop around the part with a margin, along its convex outline.
+    part = np.where(labels == 1 + int(np.argmax(sizes)), lines, 0).astype(np.uint8)
+    hull = cv2.convexHull(cv2.findNonZero(cv2.dilate(part, make_ellipse(PROPOSAL_MARGIN_PIXELS))))[:, 0, :]
+    return check_lasso([(int(x), int(y)) for x, y in hull], width, height, params)
+
+
 def find_dismissed(masks: Mapping[int, np.ndarray], x: int, y: int, params: RevealParams) -> int | None:
     """
     Find the newest revealed piece within reach of a click.
@@ -452,4 +489,7 @@ def describe_reveal_params(params: RevealParams) -> dict[str, ControlValue]:
     values = {field.name: getattr(params, field.name) for field in fields(params) if field.name != "lines"}
     outline_name, outline_version = OUTLINE_METHOD
     outlines = {"outline_method": outline_name, "outline_method_version": outline_version} if params.show_outlines else {}
-    return {"reveal_method": name, "reveal_method_version": version} | values | outlines | list_extraction_settings(params.lines)
+    proposal_name, proposal_version = PROPOSAL_METHOD
+    proposals = {"proposal_method": proposal_name, "proposal_method_version": proposal_version} if params.propose_areas else {}
+    return ({"reveal_method": name, "reveal_method_version": version} | values | outlines | proposals
+            | list_extraction_settings(params.lines))

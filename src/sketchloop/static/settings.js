@@ -267,7 +267,10 @@ function developerSettings(form) {
             toggle("show_sketching_light", form.show_sketching_light, "Sketching light"))}
         ${form.method === "image" && setting("show_outlines", "Suggestions as lines",
             "Circling an area shows thin lines to draw over, not a piece of the image.",
-            toggle("show_outlines", form.show_outlines, "Suggestions as lines"))}`;
+            toggle("show_outlines", form.show_outlines, "Suggestions as lines"))}
+        ${form.method === "image" && setting("propose_areas", "Circle the next part",
+            "Each pause in drawing circles and reveals the part the hidden image adds next, without a lasso.",
+            toggle("propose_areas", form.propose_areas, "Circle the next part"))}`;
 }
 
 // The listed settings the other choices use, which are the only ones shown.

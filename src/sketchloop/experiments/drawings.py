@@ -568,7 +568,7 @@ class CandidateRecord:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LassoRecord:
     """
-    A loop the person drew around the area to reveal, with its capture and status.
+    A loop around the area to reveal, drawn by the person or proposed by the system, with its capture and status.
     """
     number: int  # Lasso number in the drawing, starting at 1
     at: datetime  # Timezone-aware time the lasso was drawn
@@ -576,10 +576,11 @@ class LassoRecord:
     capture: int  # Number of the reveal capture taken with it
     points: tuple[tuple[int, int], ...]  # Checked loop in canvas pixels
     status: LassoStatus  # pending, revealed, no_candidate, cancelled, or failed
+    proposed: bool = False  # Whether the system drew the loop at a pause in drawing, not the person
 
     def __post_init__(self) -> None:
         """
-        Validate the lasso's number, time, capture, points, and status.
+        Validate the lasso's number, time, capture, points, status, and who drew it.
         """
         require(is_count(self.number, 1), f"Lasso number must be an int >= 1, got {self.number!r}.")
         require(is_aware(self.at), f"Lasso {self.number} time must be timezone-aware.")
@@ -594,6 +595,7 @@ class LassoRecord:
         object.__setattr__(self, "points", points)
         require(self.status in list(LassoStatus), f"Lasso {self.number} status must be one of {', '.join(LassoStatus)}.")
         object.__setattr__(self, "status", LassoStatus(self.status))
+        require(isinstance(self.proposed, bool), f"Lasso {self.number} proposed must be true or false.")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1561,6 +1563,7 @@ def lasso_to_dict(lasso: LassoRecord) -> dict[str, object]:
         "capture": lasso.capture,
         "points": [list(point) for point in lasso.points],
         "status": lasso.status,
+        "proposed": lasso.proposed,
     }
 
 
@@ -1569,7 +1572,8 @@ def lasso_from_dict(data: Mapping[str, object]) -> LassoRecord:
     Restore a lasso record from JSON data.
     """
     return LassoRecord(number=data["number"], at=parse_time(data["at"]), seconds_since_start=data["seconds_since_start"],
-                       capture=data["capture"], points=data["points"], status=data["status"])
+                       capture=data["capture"], points=data["points"], status=data["status"],
+                       proposed=data.get("proposed", False))
 
 
 def reveal_to_dict(reveal: RevealRecord) -> dict[str, object]:

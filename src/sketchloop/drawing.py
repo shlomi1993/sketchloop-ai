@@ -32,7 +32,7 @@ from sketchloop.preprocessing import (FocusArea, PaperCanvas, SheetStabilizer, d
                                       flatten_shading, make_paper_canvas)
 from sketchloop.reveal import (CandidateFit, RevealedLines, RevealParams, describe_reveal_params, fill_lasso, find_dismissed,
                                find_hidden_area, find_sketch_strokes, fit_to_sketch, keep_thin_strokes, place_candidate,
-                               rank_reveals, reveal_lines, score_revealed_mask)
+                               propose_area, rank_reveals, reveal_lines, score_revealed_mask)
 
 
 CAPTURE_TIMING: Final = "capture"  # Timing key of the time taken to receive and encode the frame
@@ -43,6 +43,7 @@ INTERVAL_JPEG_QUALITY: Final = 90  # JPEG quality of interval captures' raw fram
 JPEG_MEDIA_TYPE: Final = "image/jpeg"
 CANDIDATE_METHOD: Final = ("hidden-candidates", "2")  # Name and version of the hidden-candidate method, bumped when it changes
 LASSO_OUTLINE: Final = (128, 128, 128, 255)  # RGBA of the thin outline around a lasso still waiting for a candidate
+PROPOSED_LOOP_WIDTH_PIXELS: Final = 2  # Width of the loop drawn around a piece the system proposed, in the piece's color
 NumberedT = TypeVar("NumberedT", LassoRecord, RevealRecord)
 
 
@@ -59,6 +60,7 @@ class VisibleReveal:
     mask_payload: bytes  # PNG bytes of the mask, scored as the reveal's one part
     baseline: PaperCanvas  # Canvas of the reveal's baseline capture
     shown_seconds: float  # Seconds from the drawing's start to when it was shown
+    loop: tuple[tuple[int, int], ...] | None = None  # Loop drawn around a piece the system proposed, None for a person's lasso
 
 
 def name_capture_files(number: int, raw_path: str) -> tuple[str, str, str]:
@@ -219,6 +221,15 @@ def build_candidate_record(number: int, candidate: PooledCandidate) -> tuple[Can
                              output=replace(result.output, path=folder + result.output.path),
                              timings_seconds=result.timings_seconds, peak_memory_bytes=result.peak_memory_bytes)
     return record, {folder + path: payload for path, payload in result.payloads.items()}
+
+
+def choose_traced_candidate(candidates: Sequence[PooledCandidate]) -> PooledCandidate | None:
+    """
+    Return the image a lasso would show among those traced into lines, the newest of the newest Guidance version, or None.
+    """
+    traced = [(candidate.prompt_version, index) for index, candidate in enumerate(candidates)
+              if candidate.result.preserves_layout and candidate.outlines]
+    return candidates[max(traced)[1]] if traced else None
 
 
 class GuidedDrawing:
@@ -603,13 +614,14 @@ class GuidedDrawing:
 
             return capture, canvas
 
-    def record_lasso(self, points: Sequence[tuple[int, int]], capture: int) -> LassoRecord:
+    def record_lasso(self, points: Sequence[tuple[int, int]], capture: int, proposed: bool = False) -> LassoRecord:
         """
         Save a new waiting lasso, cancelling any lasso still waiting, since the newest one replaces it.
 
         Args:
             points (Sequence[tuple[int, int]]): Checked lasso points as x and y canvas pixels.
             capture (int): Number of the capture the lasso was drawn on.
+            proposed (bool, optional): Whether the system drew the loop at a pause, not the person. Defaults to False.
 
         Returns:
             LassoRecord: The saved lasso.
@@ -621,7 +633,7 @@ class GuidedDrawing:
             lassos = self._record.lassos
             lasso = LassoRecord(number=len(lassos) + 1, at=datetime.now(timezone.utc),
                                 seconds_since_start=self.seconds_since_start, capture=capture, points=tuple(points),
-                                status=LassoStatus.PENDING)
+                                status=LassoStatus.PENDING, proposed=proposed)
             cancelled = [replace(item, status=LassoStatus.CANCELLED) for item in lassos if item.status == LassoStatus.PENDING]
             self._save_change(replace(self._record, lassos=merge_numbered(lassos, *cancelled, lasso)), {})
             self._refresh_reveal_overlay()
@@ -681,6 +693,12 @@ class GuidedDrawing:
         for lasso in self._record.lassos or ():
             if lasso.status == LassoStatus.PENDING:
                 cv2.polylines(overlay, [np.array(lasso.points, dtype=np.int32)], True, LASSO_OUTLINE, 1)
+
+        # Circle each piece the system proposed in its color, so the person sees where it chose to reveal.
+        for number, visible in self._visible.items():
+            if visible.loop is not None and number not in self._hiding:
+                color = (*parse_hex_color(visible.color), 255)
+                cv2.polylines(overlay, [np.array(visible.loop, dtype=np.int32)], True, color, PROPOSED_LOOP_WIDTH_PIXELS)
         self._overlay = overlay if overlay[..., 3].any() else None
 
     def _rank_candidates(self, lasso: LassoRecord, canvas: PaperCanvas, candidates: Sequence[PooledCandidate],
@@ -810,9 +828,31 @@ class GuidedDrawing:
             patch = build_reveal_patch(candidates[winner], placed[winner], area, reveal.color, outline_mask)
             self._visible[number] = VisibleReveal(number=number, color=reveal.color, mask=lines.mask, patch=patch,
                                                   click_area=area if is_outlined else lines.mask, mask_payload=mask_payload,
-                                                  baseline=canvas, shown_seconds=shown_seconds)
+                                                  baseline=canvas, shown_seconds=shown_seconds,
+                                                  loop=lasso_record.points if lasso_record.proposed else None)
             self._refresh_reveal_overlay()
             return reveal
+
+    def propose_lasso(self, canvas: PaperCanvas, candidate: PooledCandidate) -> tuple[tuple[int, int], ...] | None:
+        """
+        Choose a loop around the next part to reveal from a traced hidden image, away from areas circled before.
+
+        Args:
+            canvas (PaperCanvas): Canvas of the frame at the pause.
+            candidate (PooledCandidate): Hidden image with its traced lines.
+
+        Returns:
+            tuple[tuple[int, int], ...] | None: The loop in canvas pixels, or None when no part is long enough.
+        """
+        # Leave out every area circled before, so a part offered once does not come back, and what the camera cannot see.
+        width, height, params = self._record.canvas_width, self._record.canvas_height, self.reveal_params
+        canvas_gray, filled = decode_grayscale(canvas.payload), decode_grayscale(canvas.filled_payload)
+        blocked = cv2.dilate(find_hidden_area(canvas_gray, filled).astype(np.uint8), make_ellipse(params.attach_distance_pixels))
+        with self._lock:
+            lassos = self._record.lassos or ()
+        for lasso in lassos:
+            blocked |= fill_lasso(lasso.points, width, height)
+        return propose_area(candidate.outlines, find_sketch_strokes(canvas_gray, filled), blocked, params)
 
     def dismiss(self, captured: CapturedSketch, *, source: SketchSource, rotation: int, x: int, y: int,
                 frame_age_seconds: float | None = None) -> RevealRecord | None:

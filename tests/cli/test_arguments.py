@@ -80,11 +80,11 @@ def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
     config = tmp_path / "page.toml"
     lines = ["[ui]", 'source = "file"', "autostart_record = false", 'orientation = "portrait"', "rotation = 90",
              'experiment = "p1_car"', 'condition = "no_ai"', 'initial_prompt = "a car"', "focus_area = [0.1, 0.2, 0.5, 0.6]",
-             "[debug]", "show_hidden_images = true", "show_outlines = true", ""]
+             "[debug]", "show_hidden_images = true", "show_outlines = true", "propose_areas = true", ""]
     config.write_text("\n".join(lines), encoding="utf-8")
     flags = ["--source", "webcam", "--autostart-record", "--orientation", "landscape", "--rotation", "0", "--experiment",
              "p2_chair", "--condition", "ai", "--initial-prompt", "a chair", "--focus-area", "0,0,0.5,0.5",
-             "--no-show-hidden-images", "--no-show-outlines"]
+             "--no-show-hidden-images", "--no-show-outlines", "--no-propose-areas"]
 
     def read_page_keys(argv: list[str]) -> tuple[object, ...]:
         """
@@ -93,16 +93,17 @@ def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
         settings = parse_args(argv).settings
         page = settings.ui
         return (page.source, page.autostart_record, page.orientation, page.rotation, page.experiment, page.condition,
-                page.initial_prompt, page.focus_area, settings.debug.show_hidden_images, settings.debug.show_outlines)
+                page.initial_prompt, page.focus_area, settings.debug.show_hidden_images, settings.debug.show_outlines,
+                settings.debug.propose_areas)
 
     # The file sets each key, each flag beats the file, and the defaults leave the start fields empty.
     file_keys = read_page_keys(["start", "--config", str(config)])
     flag_keys = read_page_keys(["start", "--config", str(config), *flags])
     default_keys = read_page_keys(["start"])
     file_area, flag_area = (0.1, 0.2, 0.5, 0.6), (0.0, 0.0, 0.5, 0.5)
-    file_expected = ("file", False, "portrait", 90, "p1_car", "no_ai", "a car", file_area, True, True)
-    flag_expected = ("webcam", True, "landscape", 0, "p2_chair", "ai", "a chair", flag_area, False, False)
-    default_expected = ("webcam", True, "landscape", None, None, None, None, None, False, False)
+    file_expected = ("file", False, "portrait", 90, "p1_car", "no_ai", "a car", file_area, True, True, True)
+    flag_expected = ("webcam", True, "landscape", 0, "p2_chair", "ai", "a chair", flag_area, False, False, False)
+    default_expected = ("webcam", True, "landscape", None, None, None, None, None, False, False, False)
     assert file_keys == file_expected, f"Bad file keys {file_keys}"
     assert flag_keys == flag_expected, f"Bad flags {flag_keys}"
     assert default_keys == default_expected, f"Bad defaults {default_keys}"

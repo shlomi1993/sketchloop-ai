@@ -129,10 +129,11 @@ def test_irrelevant_choices_are_not_written(tmp_path: Path) -> None:
     folder = open_folder(tmp_path, "")
     guide = folder.build_text("mine", SettingsForm(method="guide", guide="watcher", guide_model="small", runs_dir="kept"))
     assert "temporary_runs = true" in guide and "runs_dir" not in guide, f"A guide must not keep records, got {guide}"
-    outlined = SettingsForm(show_outlines=True)
-    assert "show_outlines = true" in folder.build_text("mine", outlined), "Images can show outlines"
+    outlined = SettingsForm(show_outlines=True, propose_areas=True)
+    image = folder.build_text("mine", outlined)
+    assert "show_outlines = true" in image and "propose_areas = true" in image, "Images can show outlines and propose areas"
     guide = folder.build_text("mine", replace(outlined, method="guide", guide="watcher", guide_model="small"))
-    assert "show_outlines" not in guide, f"A guide has no images to outline, got {guide}"
+    assert "show_outlines" not in guide and "propose_areas" not in guide, f"A guide has no images to outline, got {guide}"
     for form in (SettingsForm(kind="sketch-to-lines", mode="fast"), SettingsForm(engine="device", mode="fast")):
         assert "mode" not in folder.build_text("mine", form), f"{form.kind} with {form.engine} has no speed"
 

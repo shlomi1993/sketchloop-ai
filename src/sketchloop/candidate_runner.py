@@ -365,7 +365,7 @@ class CandidateRunner:
                     if not self._closed:
                         self._wake.wait(IDLE_WAIT_SECONDS)
 
-    def observe(self, canvas: PaperCanvas, hand_on_sheet: bool = False) -> None:
+    def observe(self, canvas: PaperCanvas, hand_on_sheet: bool = False) -> bool:
         """
         Observe a new canvas, skipping it while another canvas is still being observed.
 
@@ -374,18 +374,18 @@ class CandidateRunner:
             hand_on_sheet (bool, optional): Whether a hand was found on the sheet in the frame. Defaults to False.
 
         Returns:
-            None: No return value.
+            bool: Whether drawing is paused on a sketch with strokes, False for a skipped frame.
         """
         # Skip a frame while another is being observed, since the next one arrives within half a second.
         if not self._observing.acquire(blocking=False):
-            return
+            return False
 
         try:
-            self._observe(canvas, hand_on_sheet)
+            return self._observe(canvas, hand_on_sheet)
         finally:
             self._observing.release()
 
-    def _observe(self, canvas: PaperCanvas, hand_on_sheet: bool) -> None:
+    def _observe(self, canvas: PaperCanvas, hand_on_sheet: bool) -> bool:
         """
         Note whether the frame is active, and on a settle queue a batch when enough was drawn since the latest batch.
 
@@ -394,7 +394,7 @@ class CandidateRunner:
             hand_on_sheet (bool): Whether a hand was found on the sheet in the frame.
 
         Returns:
-            None: No return value.
+            bool: Whether drawing is paused on a sketch with strokes.
         """
         # A frame is active when its strokes changed from the previous frame's away from any hand or shadow in either frame,
         # since a resting hand or an arm's shadow is not drawing, and only when both were cut by the same sheet, since a sheet
@@ -413,10 +413,11 @@ class CandidateRunner:
         sketching = active or hand_on_sheet
         with self._lock:
             if self._closed:
-                return
+                return False
 
             self._latest, self._latest_occluders = observation, occluders
             settled = self._scheduler.observe(at, active=active, has_strokes=bool(observation.strokes.any()))
+            paused = self._scheduler.is_settled and bool(observation.strokes.any())
             if sketching:
                 self._last_active_at = at
             before, before_occluders = self._settled, self._settled_occluders
@@ -426,14 +427,14 @@ class CandidateRunner:
             has_candidates = bool(self._pool) or self._running is not None
 
         if not settled:
-            return
+            return paused
 
         # On a settle, replace every candidate when much of the sketch, and enough of it, changed since the previous pause.
         if has_candidates and before is not None and before_occluders is not None and before.strokes.any():
             change_share, changed = measure_sketch_change(before.strokes, before_occluders, observation.strokes, occluders)
             if change_share >= self._policy.reset_change_share and changed >= self._policy.change_threshold_pixels:
                 self._reset_for_changed_sketch(observation, change_share)
-                return
+                return paused
 
         # Otherwise measure what was drawn since the latest batch's source, and queue a batch when it is enough.
         new_stroke_pixels = self._measure_change(source, observation)
@@ -441,6 +442,7 @@ class CandidateRunner:
             if not self._closed and self._scheduler.record_change(new_stroke_pixels):
                 self._batch_source = observation
             self._wake.notify()
+        return paused
 
     def _reset_for_changed_sketch(self, observation: Observation, change_share: float) -> None:
         """
@@ -869,7 +871,8 @@ class CandidateRunner:
                 result = self._generator.generate(request, strokes_payload)
             check_candidate_fits_request(result, request)
             candidate_gray = decode_candidate(result)
-            outlines = trace_candidate(result) if self._params.show_outlines and result.preserves_layout else ()
+            traces = self._params.show_outlines or self._params.propose_areas
+            outlines = trace_candidate(result) if traces and result.preserves_layout else ()
         except Exception as error:
             # Any error, typed or not, fails only this job, so the runner keeps going and reports it.
             return self._finish_failed(job, error)
@@ -914,7 +917,7 @@ class CandidateRunner:
             guidance (str): Guidance prompt text used.
             result (GeneratedCandidate): Generator result with its bytes.
             candidate_gray (np.ndarray): Output in grayscale, cropped to the canvas.
-            outlines (tuple[np.ndarray, ...]): Lines traced from the output, empty when outlines are off.
+            outlines (tuple[np.ndarray, ...]): Lines traced from the output, empty when neither outlines nor proposals are on.
             epoch (int): Sketch resets counted when the job started.
 
         Returns:

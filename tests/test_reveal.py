@@ -14,8 +14,8 @@ from sketchloop.candidate_generators.fake import FakeCandidateGenerator, describ
 from sketchloop.candidates import CandidateRequest
 from sketchloop.domain import ColorMode, ImageRef
 from sketchloop.reveal import (LASSO_MESSAGE, InvalidLassoError, RevealedLines, RevealParams, check_lasso, decode_candidate,
-                               fill_lasso, find_dismissed, find_sketch_strokes, fit_candidate, keep_thin_strokes, rank_reveals,
-                               reveal_lines)
+                               fill_lasso, find_dismissed, find_sketch_strokes, fit_candidate, keep_thin_strokes, propose_area,
+                               rank_reveals, reveal_lines)
 
 
 WIDTH, HEIGHT = 512, 360
@@ -47,6 +47,14 @@ def encode_request(canvas: np.ndarray, seed: int) -> tuple[CandidateRequest, byt
     image = ImageRef(path="strokes.png", width=WIDTH, height=HEIGHT, mode=ColorMode.L, media_type="image/png",
                      sha256=hashlib.sha256(payload).hexdigest())
     return CandidateRequest(strokes=image, prompt="a car", seed=seed), payload
+
+
+def trace_circle(center: tuple[int, int], radius: int) -> np.ndarray:
+    """
+    Return a closed circle as an Nx2 array of x, y points, as a traced outline of a hidden image.
+    """
+    angles = np.linspace(0, 2 * np.pi, 120)
+    return np.stack([center[0] + radius * np.cos(angles), center[1] + radius * np.sin(angles)], axis=1)
 
 
 def make_reveal(score: float, usable: bool = True) -> RevealedLines:
@@ -209,3 +217,25 @@ def test_find_dismissed_hits_the_newest_piece_within_reach() -> None:
     # Near both, the newer wins, near only the older, the older, and beyond the reach, none.
     hits = [find_dismissed(masks, x, y, PARAMS) for x, y in ((160, 103), (110, 105), (110, 109), (-5, 100))]
     assert hits == [2, 1, None, None], f"Unexpected dismissals {hits}"
+
+
+@pytest.mark.sanity
+def test_propose_area_circles_the_longest_new_part_beside_the_sketch() -> None:
+    """
+    A wheel beside the car body is circled, its existing body line and a shape far from the sketch are not, and a blocked
+    wheel leaves nothing to propose.
+    """
+    canvas = make_canvas()
+    strokes = find_sketch_strokes(canvas, None)
+    body_line = np.array([(150.0, 220.0), (350.0, 220.0)])  # The body's bottom edge, which the sketch already has
+    outlines = (trace_circle((200, 250), 25), trace_circle((460, 40), 25), body_line)
+    loop = propose_area(outlines, strokes, np.zeros_like(strokes), PARAMS)
+    inside = fill_lasso(loop, WIDTH, HEIGHT) if loop is not None else np.zeros_like(strokes)
+
+    # The loop holds the whole wheel with a margin and stays away from the far shape.
+    assert loop is not None and inside[250, 200] and inside[250, 172] and inside[250, 228], f"The wheel is not circled: {loop}"
+    assert not inside[40, 460], "A shape far from the sketch must stay unproposed, since paper there stays white"
+
+    # With the wheel's area blocked, as after it was circled once, nothing near the sketch is left to propose.
+    blocked = fill_lasso(loop, WIDTH, HEIGHT) if loop is not None else strokes
+    assert propose_area(outlines, strokes, blocked, PARAMS) is None, "A blocked part must not be proposed again"

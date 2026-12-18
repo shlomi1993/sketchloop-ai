@@ -10,6 +10,7 @@ import re
 import time
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -19,14 +20,14 @@ from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.candidate_pool import DropReason, JobKind, PoolPolicy
 from sketchloop.candidate_runner import RunnerState
-from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate
+from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, encode_png
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import (CandidateEventKind, DrawingRecord, ExperimentNameTakenError, FolderStore, LassoStatus,
                                     PromptOrigin, PromptOriginKind, RevealRequest, StoreError, StudyCondition, WindowEnd,
                                     load_session)
 from sketchloop.preprocessing import decode_grayscale
-from sketchloop.reveal import LASSO_MESSAGE, InvalidLassoError
+from sketchloop.reveal import LASSO_MESSAGE, InvalidLassoError, RevealParams
 
 
 LOWER_LASSO = [[170, 225], [330, 225], [330, 340], [170, 340]]  # Below the sheet's rectangle, where the fake adds a ring
@@ -214,6 +215,22 @@ class StoppingCandidateGenerator(FakeCandidateGenerator):
 
         self.successes -= 1
         return super().generate(request, strokes_payload)
+
+
+class WheelCandidateGenerator(FakeCandidateGenerator):
+    """
+    Fake candidate generator whose images keep the sketch in place and add a wheel below it, as full SD images do.
+    """
+
+    def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
+        """
+        Return the strokes in place with a wheel below the sheet's rectangle, marked as keeping the sketch's layout.
+        """
+        result = super().generate(request, strokes_payload)
+        picture = decode_grayscale(result.payloads[result.model_input.path]).copy()
+        cv2.circle(picture, (250, 262), 25, 30, 3)
+        output, payload = encode_png(picture, result.output.path)
+        return replace(result, output=output, payloads=dict(result.payloads) | {output.path: payload}, preserves_layout=True)
 
 
 def wait_until(check: Callable[[], bool]) -> bool:
@@ -466,3 +483,48 @@ def test_app_no_ai_drawing_keeps_the_prompt_and_refuses_reveals(tmp_path: Path, 
     assert texts == ["", "red wheels"] and prompts == ("a car", "red wheels"), f"Unexpected versions {texts} or {prompts}"
     assert drawing.captures == (), f"Expected no captures, got {drawing.captures}"
     assert (drawing.candidate_method, drawing.lassos, drawing.candidate_events) == (None, (), ()), "No candidate records"
+
+
+def test_app_pause_circles_and_reveals_the_next_part_once(tmp_path: Path, sheet_frame: np.ndarray) -> None:
+    """
+    With proposals on, a pause circles the hidden image's wheel and reveals it, once per pause, recorded as proposed.
+    """
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=WheelCandidateGenerator(),
+                               pool_policy=PoolPolicy(settle_seconds=0.3), reveal_params=RevealParams(propose_areas=True))
+    controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
+    controller.record_drawing_capture(sheet_frame, "webcam", rotation=0)
+    drawing = controller.session.drawings[0]
+
+    def show_frame() -> bool:
+        """
+        Show the still sheet once more and say whether the system has circled an area and finished revealing in it.
+        """
+        controller.preview_guided_sketch(sheet_frame, rotation=0)
+        lassos = drawing.record.lassos
+        return bool(lassos) and lassos[0].status != LassoStatus.PENDING
+
+    # The still sheet counts as a pause, which circles the wheel below the rectangle and reveals the hidden image there.
+    proposed = wait_until(show_frame)
+    lasso = drawing.record.lassos[0] if proposed else None
+    assert lasso is not None and lasso.proposed and lasso.status == LassoStatus.REVEALED, f"Expected a proposal, got {lasso}"
+    width, height = controller.canvas_size
+    inside = cv2.pointPolygonTest(np.array(lasso.points, dtype=np.int32), (250, 262), False)
+    assert inside > 0, f"The loop must hold the wheel, got {lasso.points}"
+    assert controller.describe_candidates().visible_reveals == 1, "The proposed piece must show on the sketch view"
+
+    # The same pause proposes nothing more, also after its piece is hidden, since that area was circled already.
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        show_frame()
+        time.sleep(0.05)
+    hit = next((x, y) for y in range(0, height, 2) for x in range(0, width, 2) if drawing.find_piece_at(x, y) is not None)
+    controller.dismiss_at(sheet_frame, "webcam", rotation=0, x=hit[0], y=hit[1], experiment="p1_car", drawing_number=1)
+    show_frame()
+    time.sleep(0.3)
+    assert len(drawing.record.lassos) == 1, f"Expected one proposal per pause, got {len(drawing.record.lassos)}"
+
+    # The saved drawing keeps the loop as proposed by the system.
+    controller.finish_drawing(sheet_frame, "webcam", rotation=0, guidance_prompt="")
+    saved = load_session(controller.session.folder)
+    assert saved.problems == () and saved.drawings[0].lassos[0].proposed, f"Expected the proposal saved, got {saved.problems}"
+    controller.close()
