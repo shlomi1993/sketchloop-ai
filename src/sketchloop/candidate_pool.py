@@ -53,6 +53,7 @@ class PoolPolicy:
     prompt_settle_seconds: float = 1.5  # Time after the last Guidance edit before it is used
     lasso_wait_candidates: int = 2  # Candidates generated for a waiting lasso before it gives up
     reset_change_share: float = 0.5  # Share of the sketch's strokes changed between two pauses that replaces the whole pool
+    proposal_pause_seconds: float = 4.0  # Time without stroke changes before the system circles the next part
     retry_delay_seconds: float = 5.0  # Pause after a failed job, a constant rather than a setting
     max_consecutive_failures: int = 3  # Failed jobs in a row that make the runner unavailable, a constant
 
@@ -69,7 +70,7 @@ class PoolPolicy:
         share = self.reset_change_share
         valid_share = isinstance(share, int | float) and not isinstance(share, bool) and 0 < share <= 1
         require(valid_share, f"Pool policy reset_change_share must be a number above 0 and at most 1, got {share!r}.")
-        for name in ("settle_seconds", "prompt_settle_seconds", "retry_delay_seconds"):
+        for name in ("settle_seconds", "prompt_settle_seconds", "proposal_pause_seconds", "retry_delay_seconds"):
             seconds = getattr(self, name)
             valid_seconds = isinstance(seconds, int | float) and not isinstance(seconds, bool) and math.isfinite(seconds)
             require(valid_seconds and seconds >= 0, f"Pool policy {name} must be finite seconds >= 0, got {seconds!r}.")
@@ -125,6 +126,7 @@ class CandidateScheduler:
         self._batch_prompt_version = prompt_version  # Version of the latest batch, starting with the Start batch
         self._pending_prompt: tuple[int, float] | None = None  # Edited version and its last edit time, until adopted
         self._batch_left = policy.batch_size  # Unstarted batch jobs, starting with the Start batch on any canvas
+        self._stale_top_ups = 0  # Top-ups that replaced a stale candidate in a full pool since the latest batch was queued
         self._running: Job | None = None
         self._retry_at: float | None = None
         self._consecutive_failures = 0
@@ -162,6 +164,12 @@ class CandidateScheduler:
         Return whether enough jobs failed in a row to stop generating.
         """
         return self._consecutive_failures >= self._policy.max_consecutive_failures
+
+    def measure_quiet_seconds(self, at: float) -> float:
+        """
+        Return how long the sketch has gone without activity at the clock time, 0 before any observation.
+        """
+        return at - self._quiet_since if self._quiet_since is not None else 0.0
 
     def observe(self, at: float, *, active: bool, has_strokes: bool) -> bool:
         """
@@ -230,10 +238,11 @@ class CandidateScheduler:
 
     def _queue_batch(self) -> None:
         """
-        Queue a full batch with the current Prompt version.
+        Queue a full batch with the current Prompt version, which also lets top-up replace stale candidates again.
         """
         self._batch_left = self._policy.batch_size
         self._batch_prompt_version = self._prompt_version
+        self._stale_top_ups = 0
 
     def restart_batch(self) -> None:
         """
@@ -268,15 +277,19 @@ class CandidateScheduler:
             return None
 
         # A waiting lasso goes first, then batch jobs, then top-up once strokes exist, even while a hand or a shadow is on the
-        # paper, until the pool is full of current, aligned candidates.
+        # paper, until the pool is full of current, aligned candidates. A full pool replaces stale candidates only until it has
+        # turned over once since the latest batch, so a sketch that no candidate fits does not keep the model busy.
         self._adopt_prompt(at)
-        needs_candidate = pool_count < self._policy.pool_size or stale_count > 0
+        is_full = pool_count >= self._policy.pool_size
+        replaces_stale = is_full and stale_count > 0 and self._stale_top_ups < self._policy.pool_size
+        needs_candidate = not is_full or replaces_stale
         if self._waiting_lasso is not None:
             self._running = Job(kind=JobKind.LASSO, prompt_version=self._prompt_version, lasso=self._waiting_lasso)
         elif self._batch_left > 0:
             self._batch_left -= 1
             self._running = Job(kind=JobKind.BATCH, prompt_version=self._prompt_version, lasso=None)
         elif self._has_strokes and needs_candidate:
+            self._stale_top_ups += replaces_stale
             self._running = Job(kind=JobKind.TOP_UP, prompt_version=self._prompt_version, lasso=None)
         return self._running
 

@@ -301,14 +301,13 @@ def compose_preview_of(drawing: GuidedDrawing, frame: np.ndarray) -> np.ndarray:
 def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
                                                             draw_part_on_sheet: PartDrawer, make_pool: PoolMaker) -> None:
     """
-    Reveals save each candidate once, captures score only open reveals, and windows end by replacement, dismissal, or finish.
+    Reveals save each candidate once, captures score open reveals, hidden ones included, and windows end by replacement or
+    finish.
     """
     store = MemoryStore()
     drawing = start_candidate_drawing(store)
     pool = make_pool(sheet_capture, (0, 5))
     below = reveal_in(drawing, sheet_capture, pool, points=LOWER_LASSO)
-    reveal_in(drawing, sheet_capture, pool, points=RIGHT_LASSO)
-    reveal_in(drawing, sheet_capture, pool, lasso=2)
     mask = store.drawing_files[(SESSION_ID, 1, below.mask.path)]
     with_piece = encode_capture(draw_part_on_sheet(sheet_frame, mask))
     scored = drawing.record_capture(with_piece, source=SketchSource.UPLOAD, rotation=0)
@@ -316,6 +315,9 @@ def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndar
     missed = drawing.dismiss(with_piece, source=SketchSource.UPLOAD, rotation=0, x=500, y=5)
     hidden = (drawing.hide_piece_at(500, 5), drawing.hide_piece_at(int(columns[0]), int(rows[0])), drawing.visible_reveal_count)
     dismissed = drawing.dismiss(with_piece, source=SketchSource.UPLOAD, rotation=0, x=int(columns[0]), y=int(rows[0]))
+    after_hiding = (drawing.find_piece_at(int(columns[0]), int(rows[0])), dismissed.window, dismissed.hidden_at is not None)
+    reveal_in(drawing, with_piece, pool, points=RIGHT_LASSO)
+    reveal_in(drawing, sheet_capture, pool, lasso=2)
     nothing = reveal_in(drawing, sheet_capture, pool, points=EMPTY_LASSO)
     pending_preview = compose_preview_of(drawing, sheet_frame)
     record = drawing.finish(None)
@@ -329,18 +331,22 @@ def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndar
     expected_files = [f"candidates/candidate-{number}/{name}" for number in (1, 2) for name in ("input.png", "output.png")]
     assert saved == expected_files, f"Each revealed candidate must be saved once, got {saved}"
 
-    # A capture is scored against the reveals open when it was taken, which no longer include the replaced one.
-    assert [scores.suggestion for scores in scored.reveal_scores] == [1, 3], f"Unexpected scores {scored.reveal_scores}"
+    # A capture is scored against the reveals open when it was taken.
+    assert [scores.suggestion for scores in scored.reveal_scores] == [1], f"Unexpected scores {scored.reveal_scores}"
 
-    # A miss takes no capture, a hit takes one dismiss capture, and each window ends its own way.
+    # A miss takes no capture, and a hit takes one dismiss capture.
     triggers = [capture.trigger for capture in record.captures]
-    expected_triggers = [CaptureTrigger.REVEAL] * 3 + [CaptureTrigger.INTERVAL, CaptureTrigger.DISMISS, CaptureTrigger.REVEAL]
+    expected_triggers = [CaptureTrigger.REVEAL, CaptureTrigger.INTERVAL, CaptureTrigger.DISMISS] + [CaptureTrigger.REVEAL] * 3
     assert missed is None and dismissed.number == 1 and triggers == expected_triggers, f"Unexpected captures {triggers}"
 
-    # A right click takes its piece off the overlay before the dismissal is recorded, which then scores it as before.
-    assert hidden == (None, 1, 1), f"Expected the first piece hidden ahead and one piece left, got {hidden}"
+    # A right click takes its piece off the overlay and records when, while its window stays open for later captures.
+    assert hidden == (None, 1, 0), f"Expected the piece hidden ahead and none left on screen, got {hidden}"
+    assert after_hiding == (None, None, True), f"A hidden piece must take no clicks and keep its window, got {after_hiding}"
+
+    # The next lasso replaces the hidden lasso piece, Another suggestion replaces its own lasso's piece, and the finish ends
+    # the last, each deciding its window from the captures inside it.
     windows = [(reveal.window.end, reveal.window.last_capture) for reveal in record.reveals]
-    assert windows == [(WindowEnd.DISMISSED, 5), (WindowEnd.REPLACED, 3), (WindowEnd.FINISHED, 6)], f"Bad windows {windows}"
+    assert windows == [(WindowEnd.REPLACED, 4), (WindowEnd.REPLACED, 5), (WindowEnd.FINISHED, 6)], f"Bad windows {windows}"
     assert record.reveals[0].decision.result == FollowResult.FOLLOWED, f"The drawn piece was followed, got {record.reveals[0]}"
 
     # A lasso with nothing usable waits with a gray outline until the finish cancels it.
@@ -447,3 +453,42 @@ def test_guidance_edits_coalesce_and_failed_saves_leave_no_trace(sheet_capture: 
     retried = drawing.reveal(lasso.number, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
                              candidates=pool)
     assert (retried.number, retried.candidate, drawing.visible_reveal_count) == (1, 1, 1), f"Unexpected retry {retried}"
+
+
+def test_system_loops_and_lassos_replace_only_their_own_kind(sheet_capture: CapturedSketch, make_pool: PoolMaker) -> None:
+    """
+    A system loop replaces only the previous system loop and a lasso only the previous lasso piece, and a changed sketch
+    takes every piece off the screen while a waiting lasso keeps waiting.
+    """
+    drawing = start_candidate_drawing(MemoryStore())
+    pool = make_pool(sheet_capture, (0, 5))
+
+    def reveal_proposed(points: Sequence[tuple[int, int]]) -> RevealRecord | None:
+        """
+        Reveal in a loop the system proposed around the points.
+        """
+        capture, canvas = drawing.take_reveal_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
+        lasso = drawing.record_lasso(points, capture.number, proposed=True).number
+        return drawing.reveal(lasso, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
+                              candidates=pool)
+
+    # A system loop, then a lasso, then another system loop, then a lasso that finds nothing and waits.
+    reveal_proposed(LOWER_LASSO)
+    reveal_in(drawing, sheet_capture, pool, points=RIGHT_LASSO)
+    both_shown = drawing.visible_reveal_count
+    reveal_proposed(LOWER_LASSO)
+    reveal_in(drawing, sheet_capture, pool, points=EMPTY_LASSO)
+    drawing.clear_reveals(WindowEnd.SKETCH_CHANGED)
+    record = drawing.record
+
+    # The lasso left the system loop on screen, and the second system loop replaced only the first.
+    ends = [reveal.window.end if reveal.window else None for reveal in record.reveals]
+    assert both_shown == 2, f"A lasso piece and a system loop must show together, got {both_shown}"
+    expected = [WindowEnd.REPLACED, WindowEnd.SKETCH_CHANGED, WindowEnd.SKETCH_CHANGED]
+    assert ends == expected, f"Expected each kind replaced by its own, then a changed sketch, got {ends}"
+
+    # A changed sketch leaves the screen empty, records the loops' kinds, and keeps the waiting lasso.
+    kinds = [(lasso.proposed, lasso.status) for lasso in record.lassos]
+    expected_kinds = [(True, LassoStatus.REVEALED), (False, LassoStatus.REVEALED), (True, LassoStatus.REVEALED),
+                      (False, LassoStatus.PENDING)]
+    assert drawing.visible_reveal_count == 0 and kinds == expected_kinds, f"Unexpected lassos {kinds}"

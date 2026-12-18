@@ -250,7 +250,8 @@ def test_show_prints_prompt_versions_lassos_reveals_and_candidate_events(
     drawing.finish(with_piece, source=SketchSource.UPLOAD)
     output = show_text(session.folder, capsys)
 
-    # The dismissal ends the window, and its decision is recorded rather than computed.
+    # The right click hides the piece while its window runs on to the finish, whose decision is recorded rather than computed.
     assert re.search(r"followed: capture \d coverage_16", output), f"Missing recorded decision in {output}"
-    assert re.search(r"Window \d+ s, 2 captures, ended by dismissed\.", output), f"Missing dismissed window in {output}"
-    assert "computed by show" not in output, f"A dismissed reveal's decision is recorded, got {output}"
+    window = r"Window \d+ s, 3 captures, ended by finished\. Hidden by a right click at \+\d\d:\d\d\."
+    assert re.search(window, output), f"Missing hidden piece's window in {output}"
+    assert "computed by show" not in output, f"An ended reveal's decision is recorded, got {output}"

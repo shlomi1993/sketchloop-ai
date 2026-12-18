@@ -415,7 +415,10 @@ def print_reveal(record: DrawingRecord, reveal: RevealRecord, rule: FollowRule |
     outcome = "not scored"
     if decision is not None:
         outcome = f"{decision.result.replace('_', ' ')}{note}: {describe_reveal_decision(record, reveal, decision)}"
-    console.print(f"  {outcome}. {describe_window(record, reveal)}.", markup=False, soft_wrap=True)
+    hidden = ""
+    if reveal.hidden_at is not None:
+        hidden = f" Hidden by a right click at {format_offset((reveal.hidden_at - record.started_at).total_seconds())}."
+    console.print(f"  {outcome}. {describe_window(record, reveal)}.{hidden}", markup=False, soft_wrap=True)
 
 
 def print_hidden_candidates(record: DrawingRecord, rule: FollowRule | None, console: Console) -> None:
@@ -439,6 +442,7 @@ def print_hidden_candidates(record: DrawingRecord, rule: FollowRule | None, cons
     print_candidate_counts(record, console)
     for lasso in record.lassos:
         details = f"capture {lasso.capture}, {len(lasso.points)} points, {lasso.status.replace('_', ' ')}"
+        details += ", proposed by the system" if lasso.proposed else ""
         console.print(f"Lasso {lasso.number} at {format_offset(lasso.seconds_since_start)}: {details}", markup=False)
     for reveal in record.reveals:
         print_reveal(record, reveal, rule, console)

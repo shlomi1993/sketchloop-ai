@@ -22,7 +22,7 @@ from sketchloop.candidates import (MAX_SEED, CandidateGenerator, CandidateReques
 from sketchloop.capture import CapturedSketch
 from sketchloop.domain import ImageRef, SketchLoopError, SketchSource, first_line
 from sketchloop.drawing import GuidedDrawing
-from sketchloop.experiments import CandidateEvent, CandidateEventKind, LassoStatus, RevealRequest, redact_paths
+from sketchloop.experiments import CandidateEvent, CandidateEventKind, LassoStatus, RevealRequest, WindowEnd, redact_paths
 from sketchloop.follow import FollowDetector, find_occluders, make_ellipse
 from sketchloop.pausing import GenerationCancelled, gate_steps
 from sketchloop.preprocessing import CANVAS_STROKES_FILE, PaperCanvas, decode_grayscale, encode_grayscale_png, is_same_sheet
@@ -365,7 +365,7 @@ class CandidateRunner:
                     if not self._closed:
                         self._wake.wait(IDLE_WAIT_SECONDS)
 
-    def observe(self, canvas: PaperCanvas, hand_on_sheet: bool = False) -> bool:
+    def observe(self, canvas: PaperCanvas, hand_on_sheet: bool = False) -> float:
         """
         Observe a new canvas, skipping it while another canvas is still being observed.
 
@@ -374,18 +374,18 @@ class CandidateRunner:
             hand_on_sheet (bool, optional): Whether a hand was found on the sheet in the frame. Defaults to False.
 
         Returns:
-            bool: Whether drawing is paused on a sketch with strokes, False for a skipped frame.
+            float: Seconds the sketch's strokes have stayed still, 0 without strokes or for a skipped frame.
         """
         # Skip a frame while another is being observed, since the next one arrives within half a second.
         if not self._observing.acquire(blocking=False):
-            return False
+            return 0.0
 
         try:
             return self._observe(canvas, hand_on_sheet)
         finally:
             self._observing.release()
 
-    def _observe(self, canvas: PaperCanvas, hand_on_sheet: bool) -> bool:
+    def _observe(self, canvas: PaperCanvas, hand_on_sheet: bool) -> float:
         """
         Note whether the frame is active, and on a settle queue a batch when enough was drawn since the latest batch.
 
@@ -394,7 +394,7 @@ class CandidateRunner:
             hand_on_sheet (bool): Whether a hand was found on the sheet in the frame.
 
         Returns:
-            bool: Whether drawing is paused on a sketch with strokes.
+            float: Seconds the sketch's strokes have stayed still, 0 without strokes.
         """
         # A frame is active when its strokes changed from the previous frame's away from any hand or shadow in either frame,
         # since a resting hand or an arm's shadow is not drawing, and only when both were cut by the same sheet, since a sheet
@@ -413,11 +413,11 @@ class CandidateRunner:
         sketching = active or hand_on_sheet
         with self._lock:
             if self._closed:
-                return False
+                return 0.0
 
             self._latest, self._latest_occluders = observation, occluders
             settled = self._scheduler.observe(at, active=active, has_strokes=bool(observation.strokes.any()))
-            paused = self._scheduler.is_settled and bool(observation.strokes.any())
+            still_seconds = self._scheduler.measure_quiet_seconds(at) if observation.strokes.any() else 0.0
             if sketching:
                 self._last_active_at = at
             before, before_occluders = self._settled, self._settled_occluders
@@ -427,14 +427,14 @@ class CandidateRunner:
             has_candidates = bool(self._pool) or self._running is not None
 
         if not settled:
-            return paused
+            return still_seconds
 
         # On a settle, replace every candidate when much of the sketch, and enough of it, changed since the previous pause.
         if has_candidates and before is not None and before_occluders is not None and before.strokes.any():
             change_share, changed = measure_sketch_change(before.strokes, before_occluders, observation.strokes, occluders)
             if change_share >= self._policy.reset_change_share and changed >= self._policy.change_threshold_pixels:
                 self._reset_for_changed_sketch(observation, change_share)
-                return paused
+                return still_seconds
 
         # Otherwise measure what was drawn since the latest batch's source, and queue a batch when it is enough.
         new_stroke_pixels = self._measure_change(source, observation)
@@ -442,7 +442,7 @@ class CandidateRunner:
             if not self._closed and self._scheduler.record_change(new_stroke_pixels):
                 self._batch_source = observation
             self._wake.notify()
-        return paused
+        return still_seconds
 
     def _reset_for_changed_sketch(self, observation: Observation, change_share: float) -> None:
         """
@@ -471,6 +471,10 @@ class CandidateRunner:
             self._scheduler.restart_batch()
             self._wake.notify()
         self._log(events)
+
+        # Take every piece of the old sketch off the screen too, ending their windows, unless the drawing just ended.
+        if self._drawing.is_open:
+            self._drawing.clear_reveals(WindowEnd.SKETCH_CHANGED)
 
     def _measure_change(self, source: Observation | None, observation: Observation) -> int:
         """

@@ -62,3 +62,15 @@ The rolling pool kept candidates made from a sketch the person had since erased,
 - **Measure:** stroke pixels farther than 8 px from the other sketch's strokes, both ways, as a share of the larger visible drawing. A phase-correlation shift of up to 60 px is tried too, and the smaller change is kept, so a nudged sheet is not a new sketch. Aligning the whole canvas with ECC was rejected, since it failed on 5 of 12 recorded pauses and each failure looked like a full change.
 - **Pairs of pauses:** the comparison is between consecutive pauses, not against the sketch the pool came from, so ordinary drawing never accumulates into a reset.
 - **Evidence:** replayed through the runner on three recorded webcam drawings, it reset only where the sheet was taken away and where a new sheet replaced it. The largest change between ordinary pauses was 0.49, on a tiny squiggle, and noisy frames from a moving camera stayed under the 400-pixel floor. The threshold rests on one webcam and one person, so the pilot should check it.
+
+## Amendment: piece lifetimes and proposed loops
+
+Status: accepted on 2026-12-18 with the owner, as part of [the study readiness plan](../design/study-readiness.md).
+
+Pieces used to stay until a right click, so lassos piled up, and a right click ended the window, so a part drawn from memory after hiding counted for nothing. With `[debug] propose_areas`, the system also circles and reveals a part on its own once the strokes have been still for `[candidates] proposal_pause_seconds`, 4 s by default, and records the loop with `proposed` set.
+
+- **Replacement:** the next system loop replaces the previous system loop, and the person's next lasso replaces the previous lasso piece, each ending the earlier window as `replaced`. At most one system loop and one lasso piece show at a time. Another suggestion still replaces the piece in its own lasso.
+- **Right click:** it hides the piece at once and records `hidden_at`, while the window goes on until the piece would have been replaced.
+- **Changed sketch:** the reset for a changed sketch also ends every piece's window as `sketch_changed`, and a waiting lasso keeps waiting for candidates of the new sketch.
+- **Top-up:** a full pool replaces stale candidates only until it has turned over once since the latest batch.
+- **Consequences:** follow decisions in drawings saved before this amendment were made under the older windows, so the study's analysis keeps them apart by date or by the presence of `hidden_at` and `proposed`.

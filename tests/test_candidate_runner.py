@@ -17,7 +17,7 @@ from sketchloop.candidates import CandidateGenerator, CandidateRequest, Generate
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import SketchSource
 from sketchloop.drawing import GuidedDrawing
-from sketchloop.experiments import CandidateEventKind, LassoStatus, MemoryStore, RevealRequest
+from sketchloop.experiments import CandidateEventKind, LassoStatus, MemoryStore, RevealRequest, WindowEnd
 from sketchloop.follow import AlignedStrokeFollowDetector
 from sketchloop.pausing import pass_step
 from sketchloop.preprocessing import make_paper_canvas
@@ -378,8 +378,8 @@ def redraw_sheet(sheet_frame: np.ndarray, draw: Callable[[np.ndarray], None]) ->
 def test_a_much_changed_sketch_replaces_every_candidate_but_a_moved_drawing_does_not(sheet_frame: np.ndarray,
                                                                                      sheet_capture: CapturedSketch) -> None:
     """
-    The rectangle moved a little between pauses keeps the pool, while a circle drawn in its place drops every candidate,
-    records the change, and starts a fresh batch.
+    The rectangle moved a little between pauses keeps the pool, while a circle drawn in its place drops every candidate and
+    every piece on screen, records the change, and starts a fresh batch.
     """
     drawing, runner, clock = start_runner(FakeCandidateGenerator(), policy=PoolPolicy(pool_size=2))
     observe_for_two_seconds(runner, clock, sheet_capture)
@@ -388,6 +388,9 @@ def test_a_much_changed_sketch_replaces_every_candidate_but_a_moved_drawing_does
     observe_for_two_seconds(runner, clock, moved)
     after_move = [event.kind for event in drawing.record.candidate_events]
     pool = runner.snapshot()
+    capture, canvas = drawing.take_reveal_capture(moved, source=SketchSource.UPLOAD, rotation=0)
+    lasso = drawing.record_lasso(((170, 225), (330, 225), (330, 340), (170, 340)), capture.number).number
+    shown = drawing.reveal(lasso, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas, candidates=pool)
     circle = redraw_sheet(sheet_frame, lambda frame: cv2.circle(frame, (320, 240), 150, (30, 30, 30), 4))
     observe_for_two_seconds(runner, clock, circle)
     reset_events = drawing.record.candidate_events[len(after_move):]
@@ -403,6 +406,11 @@ def test_a_much_changed_sketch_replaces_every_candidate_but_a_moved_drawing_does
     dropped = sorted((event.candidate, event.reason) for event in drops)
     expected = sorted((candidate.id, DropReason.SKETCH_CHANGED) for candidate in pool)
     assert dropped == expected and emptied == () and status.sketch_change[0] == 1, f"Expected the pool dropped, got {dropped}"
+
+    # The piece shown before the change left the screen, its window ended by the changed sketch.
+    ended = drawing.record.reveals[0].window
+    assert shown is not None and drawing.visible_reveal_count == 0, "The changed sketch must clear the pieces on screen"
+    assert ended is not None and ended.end == WindowEnd.SKETCH_CHANGED, f"Expected a sketch_changed end, got {ended}"
 
     # The fresh batch comes from the circle.
     batch = [(event.kind, event.job) for event in drawing.record.candidate_events[len(after_move) + len(reset_events):]]

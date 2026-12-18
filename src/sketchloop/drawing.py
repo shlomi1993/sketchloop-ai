@@ -279,6 +279,7 @@ class GuidedDrawing:
         self._overlay: np.ndarray | None = None
         self._visible: dict[int, VisibleReveal] = {}
         self._hiding: set[int] = set()  # Pieces already off the overlay whose dismissal is still being recorded
+        self._dismissed: set[int] = set()  # Pieces a right click hid, whose windows go on until they are replaced
 
         # The drawing starts with its Initial prompt, an empty Guidance prompt as version 1, and empty candidate lists.
         generator = candidate_generator
@@ -334,7 +335,7 @@ class GuidedDrawing:
         """
         # Wait for a reveal in progress, which saves the lasso's status before it adds the piece.
         with self._lock:
-            return len(self._visible) - len(self._hiding)
+            return len(self._list_shown())
 
     @property
     def seconds_since_last_capture(self) -> float | None:
@@ -680,6 +681,12 @@ class GuidedDrawing:
         window = SuggestionWindow(ended_at=ended_at, end=end, last_capture=last_capture)
         return replace(reveal, window=window, decision=decide_reveal(self._record, reveal, self._record.rule))
 
+    def _list_shown(self) -> list[int]:
+        """
+        Return the numbers of the pieces on the overlay, leaving out those hidden by a right click.
+        """
+        return [number for number in self._visible if number not in self._hiding and number not in self._dismissed]
+
     def _refresh_reveal_overlay(self) -> None:
         """
         Redraw the overlay from the visible pieces, newer on top, with a thin gray outline around a waiting lasso.
@@ -688,15 +695,17 @@ class GuidedDrawing:
             None: No return value.
         """
         # Show every visible piece of the hidden image in its color, newer on top, and a thin gray outline around a waiting lasso.
-        patches = [visible.patch for number, visible in self._visible.items() if number not in self._hiding]
+        shown = self._list_shown()
+        patches = [self._visible[number].patch for number in shown]
         overlay = paint_patches(patches, self._record.canvas_width, self._record.canvas_height)
         for lasso in self._record.lassos or ():
             if lasso.status == LassoStatus.PENDING:
                 cv2.polylines(overlay, [np.array(lasso.points, dtype=np.int32)], True, LASSO_OUTLINE, 1)
 
         # Circle each piece the system proposed in its color, so the person sees where it chose to reveal.
-        for number, visible in self._visible.items():
-            if visible.loop is not None and number not in self._hiding:
+        for number in shown:
+            visible = self._visible[number]
+            if visible.loop is not None:
                 color = (*parse_hex_color(visible.color), 255)
                 cv2.polylines(overlay, [np.array(visible.loop, dtype=np.int32)], True, color, PROPOSED_LOOP_WIDTH_PIXELS)
         self._overlay = overlay if overlay[..., 3].any() else None
@@ -810,9 +819,20 @@ class GuidedDrawing:
                                   pool_candidates=len(candidates), color=PART_COLORS[(number - 1) % len(PART_COLORS)],
                                   timings_seconds=timings)
 
-            # Another suggestion replaces the lasso's visible piece, ending its window when the new one is shown.
+            # Another suggestion replaces the lasso's piece, and a new loop replaces the previous loop of its kind, a system
+            # loop the previous system loop and a person's lasso the previous lasso piece, hidden or not, ending its window.
+            def is_replaced(item: int) -> bool:
+                """
+                Return whether the new piece replaces an earlier piece still in its window.
+                """
+                earlier = record.lassos[record.reveals[item - 1].lasso - 1]
+                if request == RevealRequest.ANOTHER:
+                    return earlier.number == lasso
+
+                return earlier.number != lasso and earlier.proposed == lasso_record.proposed
+
             replaced = [self._end_reveal(record.reveals[item - 1], WindowEnd.REPLACED, shown_at) for item in self._visible
-                        if request == RevealRequest.ANOTHER and record.reveals[item - 1].lasso == lasso]
+                        if is_replaced(item)]
             started = time.perf_counter()
             self._save_change(replace(record, candidates=(*record.candidates, *added),
                                       lassos=merge_numbered(record.lassos, replace(lasso_record, status=LassoStatus.REVEALED)),
@@ -823,6 +843,7 @@ class GuidedDrawing:
             self._record = replace(self._record, reveals=merge_numbered(self._record.reveals, reveal))
             for item in replaced:
                 del self._visible[item.number]
+                self._dismissed.discard(item.number)
             is_outlined = self.reveal_params.show_outlines and candidates[winner].result.preserves_layout
             outline_mask = lines.mask if is_outlined else None
             patch = build_reveal_patch(candidates[winner], placed[winner], area, reveal.color, outline_mask)
@@ -857,7 +878,7 @@ class GuidedDrawing:
     def dismiss(self, captured: CapturedSketch, *, source: SketchSource, rotation: int, x: int, y: int,
                 frame_age_seconds: float | None = None) -> RevealRecord | None:
         """
-        Dismiss the newest visible piece near a click, ending its window with a dismiss capture.
+        Hide the newest visible piece near a click after a dismiss capture, keeping its window open until it is replaced.
 
         Args:
             captured (CapturedSketch): Frame at the click.
@@ -868,25 +889,26 @@ class GuidedDrawing:
             frame_age_seconds (float | None, optional): Age of a streamed webcam frame, or None. Defaults to None.
 
         Returns:
-            RevealRecord | None: The ended reveal, or None when the click hit no piece.
+            RevealRecord | None: The hidden reveal, or None when the click hit no piece.
         """
         with self._lock:
             self._require_candidates()
 
-            # A click away from every visible piece changes nothing and takes no capture.
-            masks = {number: visible.click_area for number, visible in self._visible.items()}
+            # A click away from every piece on the overlay changes nothing and takes no capture.
+            masks = {number: self._visible[number].click_area for number in self._visible if number not in self._dismissed}
             hit = find_dismissed(masks, x, y, self.reveal_params)
             if hit is None:
                 return None
 
-            # Take a dismiss capture, scored against every open reveal, then end the hit piece's window with it.
+            # Take a dismiss capture, scored against every open reveal, then record when the piece was hidden. Its window goes
+            # on until the piece would have been replaced, so a part drawn from memory still counts as followed.
             self._take_capture(captured, source, rotation, frame_age_seconds, CaptureTrigger.DISMISS)
-            ended = self._end_reveal(self._record.reveals[hit - 1], WindowEnd.DISMISSED, datetime.now(timezone.utc))
-            self._save_change(replace(self._record, reveals=merge_numbered(self._record.reveals, ended)), {})
-            del self._visible[hit]
+            hidden = replace(self._record.reveals[hit - 1], hidden_at=datetime.now(timezone.utc))
+            self._save_change(replace(self._record, reveals=merge_numbered(self._record.reveals, hidden)), {})
+            self._dismissed.add(hit)
             self._hiding.discard(hit)
             self._refresh_reveal_overlay()
-            return ended
+            return hidden
 
     def hide_piece_at(self, x: int, y: int) -> int | None:
         """
@@ -901,7 +923,7 @@ class GuidedDrawing:
         """
         # Leave the piece in the record and in the follow scores, so the dismiss capture still scores it.
         with self._lock:
-            masks = {number: visible.click_area for number, visible in self._visible.items() if number not in self._hiding}
+            masks = {number: self._visible[number].click_area for number in self._list_shown()}
             hit = find_dismissed(masks, x, y, self.reveal_params)
             if hit is not None:
                 self._hiding.add(hit)
@@ -920,33 +942,45 @@ class GuidedDrawing:
                 self._hiding.clear()
                 self._refresh_reveal_overlay()
 
+    def has_piece_in(self, lasso: int) -> bool:
+        """
+        Return whether a piece of the lasso is still in its window, shown or hidden by a right click.
+        """
+        with self._lock:
+            return any(self._record.reveals[number - 1].lasso == lasso for number in self._visible)
+
     def find_piece_at(self, x: int, y: int) -> int | None:
         """
         Return the number of the newest visible piece under a point, or None when the point misses every piece.
         """
         with self._lock:
-            masks = {number: visible.click_area for number, visible in self._visible.items()}
+            masks = {number: self._visible[number].click_area for number in self._list_shown()}
             return find_dismissed(masks, x, y, self.reveal_params)
 
-    def clear_reveals(self) -> None:
+    def clear_reveals(self, end: WindowEnd = WindowEnd.RESET) -> None:
         """
-        End every visible piece and cancel a waiting lasso, so suggestions start over on a clean sketch view.
+        End every visible piece, and after a reset cancel a waiting lasso, so suggestions start over on a clean sketch view.
+
+        Args:
+            end (WindowEnd, optional): Why the pieces end, a reset or a changed sketch, which keeps a waiting lasso waiting.
+                Defaults to WindowEnd.RESET.
 
         Returns:
             None: No return value.
         """
-        # End every visible piece and cancel a waiting lasso, so suggestions start over on a clean sketch view.
         with self._lock:
             self._require_candidates()
+
+            # End every piece still in its window, hidden ones included, and cancel a waiting lasso only after a reset.
             ended_at = datetime.now(timezone.utc)
-            ended = [self._end_reveal(self._record.reveals[number - 1], WindowEnd.RESET, ended_at) for number in self._visible]
+            ended = [self._end_reveal(self._record.reveals[number - 1], end, ended_at) for number in self._visible]
             record = replace(self._record, reveals=merge_numbered(self._record.reveals, *ended))
             waiting = [replace(lasso, status=LassoStatus.CANCELLED) for lasso in record.lassos or ()
-                       if lasso.status == LassoStatus.PENDING]
+                       if lasso.status == LassoStatus.PENDING and end == WindowEnd.RESET]
             if waiting:
                 record = replace(record, lassos=merge_numbered(record.lassos, *waiting))
             self._save_change(record, {})
-            self._visible, self._hiding = {}, set()
+            self._visible, self._hiding, self._dismissed = {}, set(), set()
             self._refresh_reveal_overlay()
 
     def save(self) -> None:
@@ -1025,7 +1059,7 @@ class GuidedDrawing:
 
             # Save the end in one change, which a failed save undoes, so the person can press finish again.
             self._save_change(changed, {})
-            self._overlay, self._visible, self._hiding = None, {}, set()
+            self._overlay, self._visible, self._hiding, self._dismissed = None, {}, set(), set()
             return self._record
 
     def compose_preview(self, canvas: PaperCanvas, overlay: np.ndarray | None = None) -> bytes:

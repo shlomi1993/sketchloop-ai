@@ -68,6 +68,7 @@ class WindowEnd(StrEnum):
     FINISHED = "finished"
     NEW_SESSION = "new_session"
     RESET = "reset"
+    SKETCH_CHANGED = "sketch_changed"  # The sketch changed too much between two pauses, so its pieces left the screen
 
 
 class SuggestionStatus(StrEnum):
@@ -625,10 +626,11 @@ class RevealRecord:
     timings_seconds: Mapping[str, float]  # Duration by stage, such as alignment and saving
     window: SuggestionWindow | None = None  # How its window ended, None while open
     decision: FollowDecision | None = None  # Whether it was followed, decided when its window ended
+    hidden_at: datetime | None = None  # Timezone-aware time a right click hid it while its window went on, None if never
 
     def __post_init__(self) -> None:
         """
-        Validate the reveal's identity, times, fit, mask, measures, nested counts, color, window, and decision.
+        Validate the reveal's identity, times, fit, mask, measures, nested counts, color, window, decision, and hiding.
         """
         # Number, ID, lasso, request, and times identify the reveal.
         require(is_count(self.number, 1), f"Reveal number must be an int >= 1, got {self.number!r}.")
@@ -663,6 +665,11 @@ class RevealRecord:
             require(self.window.end != WindowEnd.NEXT_SUGGESTION, f"Reveal {number} window cannot end by next_suggestion.")
             require(self.window.ended_at >= self.shown_at, f"Reveal {number} window cannot end before it was shown.")
             require(len(self.decision.parts) == 1, f"Reveal {number} decision must cover its one piece.")
+
+        # A right click hides a piece after it was shown, and its window may end later.
+        if self.hidden_at is not None:
+            require(is_aware(self.hidden_at), f"Reveal {number} hidden_at must be timezone-aware.")
+            require(self.hidden_at >= self.shown_at, f"Reveal {number} cannot be hidden before it was shown.")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1603,6 +1610,7 @@ def reveal_to_dict(reveal: RevealRecord) -> dict[str, object]:
         "timings_seconds": dict(reveal.timings_seconds),
         "window": window_to_dict(reveal.window) if reveal.window else None,
         "decision": decision_to_dict(reveal.decision) if reveal.decision else None,
+        "hidden_at": reveal.hidden_at.isoformat() if reveal.hidden_at else None,
     }
 
 
@@ -1618,7 +1626,8 @@ def reveal_from_dict(data: Mapping[str, object]) -> RevealRecord:
                         rank=data["rank"], usable_candidates=data["usable_candidates"],
                         aligned_candidates=data["aligned_candidates"], pool_candidates=data["pool_candidates"],
                         color=data["color"], timings_seconds=data["timings_seconds"], window=window_from_dict(data["window"]),
-                        decision=decision_from_dict(data["decision"]))
+                        decision=decision_from_dict(data["decision"]),
+                        hidden_at=parse_time(data["hidden_at"]) if data.get("hidden_at") else None)
 
 
 def backend_or_none(data: Mapping[str, object] | None) -> BackendIdentity | None:

@@ -298,9 +298,11 @@ Touch input, continuous generation from every frame, sharing candidates across d
 - **Controller (R07, S03):** a no-AI drawing refuses every reveal call and starts no runner, a stale tab is refused, a blank Initial prompt is refused, a deferred reveal reports `PREPARING` then `REVEALED`, and an orientation change ends the drawing as `restarted` and reopens it with the same condition and Initial prompt.
 - **Records and export (S02, S04, R06):** round trips, older drawings loading unchanged, every load check, `decide_reveal` matching `decide_follow`, and the study export skipping restarted drawings.
 
-## Open questions for the owner
+## Answered questions
 
-1. **Dismissal and following:** should hiding a piece end its follow window, as now, or should the window continue for a fixed time so a part drawn from memory still counts?
-2. **Waiting at a lasso:** is waiting for up to two new candidates acceptable before the page says there is no suggestion for this area?
-3. **Bounding top-up:** a sketch that no searched candidate fits keeps top-up running while the person is idle. Should it stop after one turnover of `pool_size` jobs on the same settled sketch?
-4. **Reader rule:** should drawings record an explicit `prompt_versions_kind`, as [ADR 0032](../decisions/0032-initial-and-guidance-prompts-with-a-rolling-candidate-pool.md) proposes, so readers need not compare version 1 with `initial_prompt`?
+The owner answered these on 2026-12-18, recorded in the amendment to [ADR 0032](../decisions/0032-initial-and-guidance-prompts-with-a-rolling-candidate-pool.md#amendment-piece-lifetimes-and-proposed-loops):
+
+1. **Dismissal and following:** hiding a piece keeps its window open until the piece would have been replaced, so a part drawn from memory still counts.
+2. **Waiting at a lasso:** waiting for up to two new candidates stays.
+3. **Bounding top-up:** a full pool replaces stale candidates only until it has turned over once since the latest batch.
+4. **Reader rule:** drawings record no `prompt_versions_kind`, since nothing reads it.

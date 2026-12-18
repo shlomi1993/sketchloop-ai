@@ -228,7 +228,7 @@ def make_pool_policy(settings: CandidateSettings) -> PoolPolicy:
     return PoolPolicy(pool_size=settings.pool_size, batch_size=settings.batch_size,
                       change_threshold_pixels=settings.change_threshold_pixels, settle_seconds=settings.settle_seconds,
                       prompt_settle_seconds=settings.prompt_settle_seconds, lasso_wait_candidates=settings.lasso_wait_candidates,
-                      reset_change_share=settings.reset_change_share)
+                      reset_change_share=settings.reset_change_share, proposal_pause_seconds=settings.proposal_pause_seconds)
 
 
 def make_reveal_params(settings: CandidateSettings, show_outlines: bool = False, propose_areas: bool = False) -> RevealParams:

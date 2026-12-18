@@ -990,6 +990,10 @@ class AppController:
         lasso, outcome = self._latest_reveal or (None, None)
         if lasso is not None and outcome == RevealOutcome.PREPARING:
             outcome = LASSO_OUTCOMES[drawing.record.lassos[lasso - 1].status]
+
+        # A lasso whose piece a changed sketch or a newer loop took away leaves Suggest nothing to replace.
+        if lasso is not None and outcome == RevealOutcome.REVEALED and not drawing.has_piece_in(lasso):
+            lasso, outcome = None, None
         problem = None
 
         # Only a stopped runner needs a restart, while a fault it recovers from clears with the next candidate.
@@ -1212,9 +1216,10 @@ class AppController:
             except cv2.error:
                 hand_on_sheet = False
 
-        # Each pause in drawing circles and reveals the next part once when proposals are on, and drawing renews the chance.
-        paused = runner.observe(canvas, hand_on_sheet)
-        if not paused:
+        # Each long enough pause in drawing circles and reveals the next part once when proposals are on, and drawing renews
+        # the chance.
+        still_seconds = runner.observe(canvas, hand_on_sheet)
+        if still_seconds < self.pool_policy.proposal_pause_seconds:
             self._proposal_due = True
         elif self._proposal_due and self.reveal_params.propose_areas:
             self._proposal_due = not self._propose_area(runner, canvas)

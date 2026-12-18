@@ -132,6 +132,16 @@ def test_top_up_runs_one_at_a_time_until_full_even_while_drawing() -> None:
     stale = run_job(scheduler, settled_at, pool_count=POLICY.pool_size, stale_count=1)
     assert stale.kind == JobKind.TOP_UP, f"A stale candidate in a full pool must start top-up, got {stale}"
 
+    # Replacing stale candidates stops once the pool has turned over once, until a new batch is queued.
+    turned_over = [run_job(scheduler, settled_at, pool_count=POLICY.pool_size, stale_count=1) for _ in range(POLICY.pool_size)]
+    kinds = [job.kind if job else None for job in turned_over]
+    assert kinds == [JobKind.TOP_UP] * (POLICY.pool_size - 1) + [None], f"Expected one turnover of top-ups, got {kinds}"
+    scheduler.record_change(POLICY.change_threshold_pixels)
+    run_job(scheduler, settled_at)
+    run_job(scheduler, settled_at)
+    again = run_job(scheduler, settled_at, pool_count=POLICY.pool_size, stale_count=1)
+    assert again is not None and again.kind == JobKind.TOP_UP, f"A new batch must allow replacing stale ones again, got {again}"
+
 
 @pytest.mark.sanity
 def test_new_batch_replaces_unstarted_batch_jobs() -> None:

@@ -43,6 +43,7 @@ MIN_SAVE_INTERVAL_SECONDS: Final = 0.5
 POSITIVE_KEYS: Final = (
     "ui.capture_interval_seconds",
     "candidates.settle_seconds",
+    "candidates.proposal_pause_seconds",
     "debug.guide_idle_seconds",
     "debug.guide_min_turn_seconds",
 )
@@ -198,6 +199,7 @@ class CandidateSettings:
     prompt_settle_seconds: float = 1.5  # Time after the last Guidance edit before it is used, at least 0
     lasso_wait_candidates: int = 2  # Candidates made for a waiting lasso before it gives up
     reset_change_share: float = 0.5  # Share of the strokes changed between two pauses that replaces every candidate, up to 1
+    proposal_pause_seconds: float = 4.0  # Time without stroke changes before debug.propose_areas circles the next part
     min_reveal_pixels: int = 25  # Fewest new-line pixels inside a lasso that are shown, at least 1
     require_attachment: bool = False  # Show only new lines that connect to the sketch, or any lines inside the lasso
 

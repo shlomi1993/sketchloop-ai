@@ -446,7 +446,8 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     record = controller.session.drawings[0].record
     reset_drops = [event for event in record.candidate_events if event.reason == DropReason.RESET]
     ends = [reveal.window.end for reveal in record.reveals]
-    assert resumed and ends == [WindowEnd.DISMISSED, WindowEnd.RESET] and reset_drops, f"Expected the reset recorded, got {ends}"
+    assert resumed and ends == [WindowEnd.REPLACED, WindowEnd.RESET] and reset_drops, f"Expected the reset recorded, got {ends}"
+    assert record.reveals[0].hidden_at is not None, "The right click must record when it hid the first piece"
 
 
 @pytest.mark.sanity
@@ -490,7 +491,8 @@ def test_app_pause_circles_and_reveals_the_next_part_once(tmp_path: Path, sheet_
     With proposals on, a pause circles the hidden image's wheel and reveals it, once per pause, recorded as proposed.
     """
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=WheelCandidateGenerator(),
-                               pool_policy=PoolPolicy(settle_seconds=0.3), reveal_params=RevealParams(propose_areas=True))
+                               pool_policy=PoolPolicy(settle_seconds=0.3, proposal_pause_seconds=0.6),
+                               reveal_params=RevealParams(propose_areas=True))
     controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
     controller.record_drawing_capture(sheet_frame, "webcam", rotation=0)
     drawing = controller.session.drawings[0]

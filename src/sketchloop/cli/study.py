@@ -227,8 +227,10 @@ def describe_reveals(record: DrawingRecord) -> tuple[str, str]:
     if record.reveals is None:
         return "not recorded", "not recorded"
 
-    # Count lassos, reveals, and dismissals, and decide an open window from its scores as show does.
-    dismissed = sum(reveal.window is not None and reveal.window.end == WindowEnd.DISMISSED for reveal in record.reveals)
+    # Count lassos, reveals, and dismissals, which newer drawings record as a hidden time and older ones as a dismissed window,
+    # and decide an open window from its scores as show does.
+    dismissed = sum(reveal.hidden_at is not None or (reveal.window is not None and reveal.window.end == WindowEnd.DISMISSED)
+                    for reveal in record.reveals)
     rule, results, computed = find_rule(record), Counter(), False
     for reveal in record.reveals:
         decision = reveal.decision
