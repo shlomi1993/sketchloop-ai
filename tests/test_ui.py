@@ -17,6 +17,7 @@ from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_INITIAL_PROMPT_MESSAGE, 
                            DrawingView, RevealOutcome)
 from sketchloop.candidate_pool import JobKind
 from sketchloop.candidate_runner import RunnerState
+from sketchloop.domain import CanvasOrientation
 from sketchloop.experiments import StoreError, StudyCondition, load_session
 from sketchloop.reveal import LASSO_MESSAGE
 
@@ -368,7 +369,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
 
     # Orientation swaps the configured sides before drawing and stays separate from camera rotation.
     original_sides = sorted(controller.canvas_size)
-    page.change_canvas_orientation("Portrait")
+    page.change_canvas_orientation(CanvasOrientation.PORTRAIT)
     assert controller.canvas_size == tuple(original_sides), "Portrait must put the shorter side first"
 
     # A start without a condition or an Initial prompt is refused, and nothing is started.
@@ -411,7 +412,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     assert saved.final_capture is not None and saved.canvas_height > saved.canvas_width, "Finish must keep a portrait frame"
 
     # With AI, the lasso layer and an empty Guidance prompt show, and Another suggestion waits for a lasso.
-    page.change_canvas_orientation("Landscape")
+    page.change_canvas_orientation(CanvasOrientation.LANDSCAPE)
     started = page.start_study_drawing("p2_car", "ai", "a car")
     shown = started[8]
     assert ui.LASSO_CLASS in started[2].elem_classes, "With AI the sketch view must carry the lasso layer"

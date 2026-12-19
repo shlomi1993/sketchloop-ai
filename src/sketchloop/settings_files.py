@@ -22,14 +22,13 @@ from sketchloop.experiments.approaches import list_approaches
 from sketchloop.experiments.stores import write_bytes_atomic
 from sketchloop.guide import Guide
 from sketchloop.listed_settings import (CANVAS_HEIGHT_KEY, CANVAS_WIDTH_KEY, DIFFUSERS_BACKENDS, LISTED_SETTINGS,
-                                        find_default, list_engines)
+                                        SuggestionMethod, find_default, list_engines)
 from sketchloop.preprocessing import find_focus_area_problem
 from sketchloop.settings import (Settings, SettingsError, UiSettings, check_candidate_settings, convert_value, find_value_type,
                                  override_settings, parse_settings)
 
 
 SUFFIX: Final = ".toml"
-METHODS: Final = ("image", "guide", "fake")  # Hidden images, an AI guide, or test shapes
 IMAGE_KIND: Final = "sketch-to-image"  # The hidden-candidate generator that uses the [generator] backend
 FAKE_KIND: Final = "fake"  # The hidden-candidate generator that draws test shapes
 NEW_FILE_HEADER: Final = "# SketchLoop settings made on the settings page. Pass this file to sketchloop start with --config.\n"
@@ -60,7 +59,7 @@ class SettingsForm:
     """
     The choices the settings page shows for one file, in which settings that rule each other out cannot both be chosen.
     """
-    method: str = "image"  # How suggestions are made: image, guide, or fake
+    method: str = SuggestionMethod.IMAGE  # How suggestions are made: image, guide, or fake
     kind: str = IMAGE_KIND  # Hidden-candidate generator when the method is image
     engine: str = DiffusersSketchGenerator.BACKEND_NAME  # Image backend when the kind uses one
     mode: str = ""  # fast, quality, or empty for the device default
@@ -136,7 +135,7 @@ def read_form(values: Mapping[str, object]) -> SettingsForm:
     # A file with any part of an open drawing shows it, so a partly filled start form is never dropped unseen.
     drawing_keys = ("ui.experiment", "ui.condition", "ui.initial_prompt")
     return SettingsForm(
-        method="guide" if guide else "image" if is_image else "fake",
+        method=SuggestionMethod.GUIDE if guide else SuggestionMethod.IMAGE if is_image else SuggestionMethod.FAKE,
         kind=kind if is_image else defaults.kind,
         engine=engine,
         mode=values.get("generator.diffusers.mode", defaults.mode),
@@ -163,7 +162,7 @@ def list_relevant_settings(form: SettingsForm) -> list[str]:
     """
     Return the keys of the listed settings the other choices use, which are the ones the page shows and writes.
     """
-    engine = form.engine if form.method == "image" and form.kind == IMAGE_KIND else None
+    engine = form.engine if form.method == SuggestionMethod.IMAGE and form.kind == IMAGE_KIND else None
     relevant = []
     for setting in LISTED_SETTINGS:
         engines = list_engines(setting.key)
@@ -183,7 +182,7 @@ def list_form_values(form: SettingsForm) -> dict[str, object]:
     Returns:
         dict[str, object]: The values, where a setting the other choices make irrelevant is None.
     """
-    is_image, is_guide = form.method == "image", form.method == "guide"
+    is_image, is_guide = form.method == SuggestionMethod.IMAGE, form.method == SuggestionMethod.GUIDE
     uses_engine = is_image and form.kind == IMAGE_KIND
     temporary = form.temporary_runs or is_guide
 
@@ -426,7 +425,7 @@ def check_listed(form: SettingsForm) -> dict[str, str]:
         return errors
 
     # An engine with a fixed input size refuses a larger paper once drawing starts, so say it here.
-    uses_engine = form.method == "image" and form.kind == IMAGE_KIND
+    uses_engine = form.method == SuggestionMethod.IMAGE and form.kind == IMAGE_KIND
     engine = list_approaches(ExperimentalGenerator).get(form.engine)
     if uses_engine and engine is not None and engine.max_side_pixels is not None:
         for key in (CANVAS_WIDTH_KEY, CANVAS_HEIGHT_KEY):
@@ -447,9 +446,9 @@ def check_form(form: SettingsForm) -> dict[str, str]:
         dict[str, str]: One message per field that must be fixed, empty when the form can be saved.
     """
     errors: dict[str, str] = {}
-    if form.method not in METHODS:
+    if form.method not in list(SuggestionMethod):
         errors["method"] = "Choose how suggestions are made."
-    if form.method == "guide" and not form.guide_model.strip():
+    if form.method == SuggestionMethod.GUIDE and not form.guide_model.strip():
         errors["guide_model"] = "Choose a model."
 
     # A drawing can only open with a valid name and a prompt.
@@ -459,7 +458,7 @@ def check_form(form: SettingsForm) -> dict[str, str]:
         errors["initial_prompt"] = "Say what will be drawn."
 
     # A full path cannot be mistaken for one relative to some other folder.
-    is_kept = not form.temporary_runs and form.method != "guide"
+    is_kept = not form.temporary_runs and form.method != SuggestionMethod.GUIDE
     if is_kept and form.runs_dir.strip() and not Path(form.runs_dir.strip()).is_absolute():
         errors["runs_dir"] = "Write the full path of the folder, or leave it empty for the default."
 

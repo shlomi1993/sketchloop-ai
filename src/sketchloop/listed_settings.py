@@ -3,6 +3,7 @@ The settings most files never change, as a table the settings page shows them fr
 """
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Final
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, TorchPrecision
@@ -13,8 +14,19 @@ from sketchloop.experiments.approaches import list_approaches
 from sketchloop.settings import Settings
 
 
-ALL_METHODS: Final = ("image", "guide", "fake")  # Every way the page offers to make suggestions
-POOL_METHODS: Final = ("image", "fake")  # The ways that keep a pool of hidden candidates
+class SuggestionMethod(StrEnum):
+    """
+    How the page makes suggestions: hidden images, an AI guide, or test shapes.
+    """
+    IMAGE = "image"
+    GUIDE = "guide"
+    FAKE = "fake"
+
+
+ALL_METHODS: Final = tuple(SuggestionMethod)  # Every way the page offers to make suggestions
+POOL_METHODS: Final = (SuggestionMethod.IMAGE, SuggestionMethod.FAKE)  # The ways that keep a pool of hidden candidates
+IMAGE_METHODS: Final = (SuggestionMethod.IMAGE,)  # Hidden images from a real model only
+GUIDE_METHODS: Final = (SuggestionMethod.GUIDE,)  # An online AI guide only
 DIFFUSERS_BACKENDS: Final = (DiffusersSketchGenerator.BACKEND_NAME, T2IAdapterSketchGenerator.BACKEND_NAME)
 
 CANVAS_WIDTH_KEY: Final = "drawing.canvas_width"
@@ -91,23 +103,23 @@ LISTED_SETTINGS: Final = (
     ListedSetting(key="candidates.require_attachment", group="Suggestions", title="Only lines joined to the sketch",
                     note="Off shows any new lines inside the lasso.", methods=POOL_METHODS),
     ListedSetting(key="debug.guide_max_suggestions", group="Guide pace", title="Suggestions on screen",
-                    note="The most at once.", methods=("guide",)),
+                    note="The most at once.", methods=GUIDE_METHODS),
     ListedSetting(key="debug.guide_idle_seconds", group="Guide pace", title="Look again after",
-                    note="When nothing on the paper changed.", unit="seconds", methods=("guide",)),
+                    note="When nothing on the paper changed.", unit="seconds", methods=GUIDE_METHODS),
     ListedSetting(key="debug.guide_min_turn_seconds", group="Guide pace", title="Time between looks",
-                    note="The least, except right after a press on the page.", unit="seconds", step=0.5, methods=("guide",)),
+                    note="The least, except right after a press on the page.", unit="seconds", step=0.5, methods=GUIDE_METHODS),
     ListedSetting(key="debug.guide_grid", group="Guide pace", title="Pixel grid for the guide",
-                    note="Helps it place strokes. The person never sees it.", methods=("guide",)),
+                    note="Helps it place strokes. The person never sees it.", methods=GUIDE_METHODS),
     ListedSetting(key="generator.diffusers.precision", group="Hidden images", title="Number precision", note="",
-                    methods=("image",),
+                    methods=IMAGE_METHODS,
                     choices=((None, "Automatic", "float16 on a GPU, float32 on a CPU."),
                              *((str(precision), str(precision), words) for precision, words in PRECISION_WORDS.items()))),
     ListedSetting(key="generator.hailo.steps", group="Hidden images", title="Steps", note="More steps take longer.",
-                    methods=("image",)),
+                    methods=IMAGE_METHODS),
     ListedSetting(key="generator.hailo.strength", group="Hidden images", title="Change from the sketch", step=0.05,
-                    note="In our trial 0.5 repeated the sketch and 0.8 moved the object. Up to 1.", methods=("image",)),
+                    note="In our trial 0.5 repeated the sketch and 0.8 moved the object. Up to 1.", methods=IMAGE_METHODS),
     ListedSetting(key="generator.hailo.worker_python", group="Hidden images", title="Python of the Hailo software",
-                    note="A relative path starts from the settings folder.", methods=("image",)),
+                    note="A relative path starts from the settings folder.", methods=IMAGE_METHODS),
 )
 
 

@@ -65,6 +65,14 @@ class IssueCode(StrEnum):
     TOO_MANY_CANDIDATES = "too_many_candidates"
 
 
+class CanvasOrientation(StrEnum):
+    """
+    Which way the canvas is turned: wider than tall, or taller than wide.
+    """
+    LANDSCAPE = "landscape"
+    PORTRAIT = "portrait"
+
+
 class Rotation(IntEnum):
     """
     Clockwise turn in degrees applied to a sketch before preprocessing.

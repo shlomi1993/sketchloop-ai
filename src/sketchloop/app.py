@@ -20,7 +20,7 @@ from sketchloop.candidate_pool import DropReason, JobKind, PoolPolicy
 from sketchloop.candidate_runner import CandidateRunner, LiveFrame, RunnerState, describe_error
 from sketchloop.candidates import CandidateGenerator
 from sketchloop.capture import CapturedSketch, InvalidSketchError, encode_frame, encode_frame_jpeg, load_sketch_file
-from sketchloop.domain import ImageRef, Rotation, SketchLoopError, SketchSource, Unavailable
+from sketchloop.domain import CanvasOrientation, ImageRef, Rotation, SketchLoopError, SketchSource, Unavailable
 from sketchloop.drawing import INTERVAL_JPEG_QUALITY, GuidedDrawing, choose_traced_candidate
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REASON, CandidateEvent, CaptureRecord, DrawingEnd,
@@ -424,17 +424,17 @@ class AppController:
         Reorder the canvas sides, and restart an open drawing in the new orientation, since a drawing keeps one canvas size.
 
         Args:
-            orientation (str): Landscape for a wide canvas or Portrait for a tall canvas.
+            orientation (str): Landscape for a wide canvas or portrait for a tall one, as a CanvasOrientation value.
 
         Returns:
             DrawingView | None: The new drawing when an open drawing was restarted, else None.
         """
-        if orientation not in ("Landscape", "Portrait"):
-            raise SketchLoopError("Choose Landscape or Portrait.")
+        if orientation not in list(CanvasOrientation):
+            raise SketchLoopError("Choose landscape or portrait.")
 
         # Preserve the configured side lengths, including square canvases, and change only their order.
         short_side, long_side = sorted(self.canvas_size)
-        wanted = (short_side, long_side) if orientation == "Portrait" else (long_side, short_side)
+        wanted = (short_side, long_side) if orientation == CanvasOrientation.PORTRAIT else (long_side, short_side)
         drawing = self._find_open_drawing()
         if drawing is None or wanted == self.canvas_size:
             self.canvas_size = wanted

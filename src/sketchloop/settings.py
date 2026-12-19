@@ -10,7 +10,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Final, TypeVar, get_args, get_origin
 
-from sketchloop.domain import Rotation, SketchLoopError
+from sketchloop.domain import CanvasOrientation, Rotation, SketchLoopError
 from sketchloop.experiments import EXPERIMENT_NAME_RULE, StudyCondition, is_experiment_name
 from sketchloop.experiments.drawings import CANVAS_GRID_PIXELS
 from sketchloop.preprocessing import find_focus_area_problem
@@ -51,7 +51,7 @@ MAX_POOL_SIZE: Final = 20
 
 # Page source, orientation, and sidebar side choices, as the settings file and the start flags write them.
 PAGE_SOURCES: Final = ("webcam", "file")
-ORIENTATIONS: Final = ("landscape", "portrait")
+ORIENTATIONS: Final = tuple(CanvasOrientation)
 SIDEBAR_SIDES: Final = ("left", "right")
 
 # Accepted values of each key that takes one of a fixed set.
@@ -161,7 +161,7 @@ class UiSettings:
     capture_interval_seconds: float = 0.5  # Seconds between kept webcam frames
     source: str = "webcam"  # Sketch source the page starts with, webcam or file
     autostart_record: bool = True  # Start the webcam stream by itself when the webcam source is shown
-    orientation: str = "landscape"  # Sketch orientation the page starts with, landscape or portrait
+    orientation: str = CanvasOrientation.LANDSCAPE  # Sketch orientation the page starts with, landscape or portrait
     rotation: int | None = None  # Clockwise degrees the page starts with, None for 180 on the webcam and 0 for a file
     experiment: str | None = None  # Experiment name the page starts with, None for an empty field
     condition: str | None = None  # Study condition the page starts with, ai or no_ai, None for no choice

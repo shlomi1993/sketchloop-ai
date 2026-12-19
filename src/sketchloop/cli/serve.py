@@ -201,7 +201,7 @@ def serve_drawing_page(settings: Settings, console: Console, settings_switch: Se
     announce_study_mode(controller, console)
 
     # Start in the orientation and focus area asked for, before any drawing opens.
-    controller.set_canvas_orientation(settings.ui.orientation.capitalize())
+    controller.set_canvas_orientation(settings.ui.orientation)
     controller.set_focus_area(settings.ui.focus_area)
 
     # Stop on a terminate signal as on Ctrl+C, so the cleanup below runs and temporary runs are deleted. Only the main

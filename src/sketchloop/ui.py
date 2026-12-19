@@ -23,7 +23,7 @@ from sketchloop.app import (NO_FRAME_MESSAGE, STALE_DRAWING_MESSAGE, AppControll
                            GeneratorReadiness, RevealOutcome, RevealView)
 from sketchloop.candidate_runner import RunnerState
 from sketchloop.capture import InvalidSketchError
-from sketchloop.domain import Rotation, SketchLoopError, SketchSource
+from sketchloop.domain import CanvasOrientation, Rotation, SketchLoopError, SketchSource
 from sketchloop.experiments import StudyCondition
 from sketchloop.reveal import InvalidLassoError
 from sketchloop.settings import UiSettings
@@ -31,6 +31,7 @@ from sketchloop.settings_switch import SettingsSwitch
 
 
 SOURCE_CHOICES: Final = [("Webcam", SketchSource.WEBCAM), ("File", SketchSource.UPLOAD)]
+ORIENTATION_CHOICES: Final = [("Landscape", CanvasOrientation.LANDSCAPE), ("Portrait", CanvasOrientation.PORTRAIT)]
 
 # The page source each ui.source setting starts with.
 SOURCE_BY_SETTING: Final = {"webcam": SketchSource.WEBCAM, "file": SketchSource.UPLOAD}
@@ -697,7 +698,7 @@ class SketchPage:
         """
         # Keep every tab in step with the shared canvas.
         width, height = self.controller.canvas_size
-        orientation = "Portrait" if height > width else "Landscape"
+        orientation = CanvasOrientation.PORTRAIT if height > width else CanvasOrientation.LANDSCAPE
         return gr.Radio(value=orientation, interactive=True, render=False)
 
     def change_canvas_orientation(self, orientation: str) -> gr.Radio:
@@ -705,13 +706,13 @@ class SketchPage:
         Apply a canvas orientation change or warn when a drawing has already started.
 
         Args:
-            orientation (str): Landscape or Portrait selected by the experimenter.
+            orientation (str): The CanvasOrientation value the experimenter selected, or Cancel.
 
         Returns:
             gr.Radio: The actual shared orientation and its current lock state.
         """
         # The browser sends Cancel when the person declined restarting the drawing, which leaves everything as it was.
-        if orientation not in ("Landscape", "Portrait"):
+        if orientation not in list(CanvasOrientation):
             return self.show_canvas_orientation()
 
         # During a drawing, the change finishes it and opens the next drawing of the experiment in the new orientation.
@@ -1610,7 +1611,7 @@ class SketchPage:
                 # The orientation and the rotation share one row under one title, since both frame the sketch. The rotation's
                 # label stays for screen readers only.
                 with gr.Row(elem_id="framing-row"):
-                    orientation = gr.Radio(choices=["Landscape", "Portrait"], value=canvas.value,
+                    orientation = gr.Radio(choices=ORIENTATION_CHOICES, value=canvas.value,
                                            interactive=canvas.interactive, label="Sketch orientation and rotation",
                                            elem_id="orientation")
                     rotation = gr.Dropdown(choices=list(Rotation), value=start_rotation, label="Rotation", show_label=False,
