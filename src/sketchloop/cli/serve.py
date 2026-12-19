@@ -185,7 +185,7 @@ def serve_drawing_page(settings: Settings, console: Console, settings_switch: Se
         settings_switch (SettingsSwitch | None): Loads other settings from the page, or None to offer none.
     """
     # Import Gradio only for this command, so the other commands start without loading it.
-    from sketchloop.ui import launch_app
+    from sketchloop.page_server import launch_app
 
     # With temporary runs, keep every record in a folder deleted at exit, so trying the page never adds to the runs folder.
     temporary_dir = Path(tempfile.mkdtemp(prefix="sketchloop-runs-")) if settings.debug.temporary_runs else None

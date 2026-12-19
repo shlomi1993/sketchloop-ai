@@ -23,7 +23,7 @@ def run_from_empty_folder(isolated_cwd: Path) -> None:
 @pytest.fixture
 def launches(monkeypatch: pytest.MonkeyPatch) -> list[tuple[AppController, dict[str, object]]]:
     """
-    Replace sketchloop.ui with a stub whose launch_app records its arguments and the telemetry settings, without gradio.
+    Replace sketchloop.page_server with a stub whose launch_app records its arguments and the telemetry settings, without gradio.
     """
     monkeypatch.delenv("GRADIO_ANALYTICS_ENABLED", raising=False)
     monkeypatch.delenv("HF_HUB_DISABLE_TELEMETRY", raising=False)
@@ -36,8 +36,8 @@ def launches(monkeypatch: pytest.MonkeyPatch) -> list[tuple[AppController, dict[
         telemetry = {name: os.environ.get(name) for name in ("GRADIO_ANALYTICS_ENABLED", "HF_HUB_DISABLE_TELEMETRY")}
         calls.append((controller, options | telemetry))
 
-    stub = types.ModuleType("sketchloop.ui")
+    stub = types.ModuleType("sketchloop.page_server")
     stub.launch_app = record_launch
-    monkeypatch.setitem(sys.modules, "sketchloop.ui", stub)
-    monkeypatch.setattr(sketchloop, "ui", stub, raising=False)
+    monkeypatch.setitem(sys.modules, "sketchloop.page_server", stub)
+    monkeypatch.setattr(sketchloop, "page_server", stub, raising=False)
     return calls

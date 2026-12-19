@@ -18,6 +18,14 @@ from sketchloop.candidate_pool import JobKind
 from sketchloop.candidate_runner import RunnerState
 from sketchloop.domain import CanvasOrientation
 from sketchloop.experiments import StoreError, StudyCondition, load_session
+from sketchloop.page_status import (ANOTHER_LABEL, CAMERA_STOPPED_NOTICE, CHOOSE_CONDITION_MESSAGE,
+                                    CIRCLE_AGAIN_STATUS, CIRCLE_FIRST_MESSAGE, DRAWING_STATUS, FAKE_CANDIDATES_PREFIX,
+                                    FINISHED_STATUS, FINISH_LABEL, GUIDANCE_PROMPT_PLACEHOLDER, HIDE_HINT_STATUS,
+                                    INITIAL_PROMPT_PLACEHOLDER, LASSO_CLASS, LASSO_HINT_STATUS, LASSO_PENDING_CLASS,
+                                    LOCKED_FIELD_CLASS, NO_OTHER_STATUS, NO_SUGGESTION_STATUS, PREPARING_STATUS,
+                                    PREPARING_WAIT, PROPOSAL_HINT_STATUS, START_LABEL, UNAVAILABLE_STATUS,
+                                    WAITING_STATUS, describe_candidate_progress, describe_experimenter_status,
+                                    describe_participant_status, label_generation_button, label_start_button)
 from sketchloop.reveal import LASSO_MESSAGE
 from sketchloop.views import CandidateStatusView, DrawingView, RevealOutcome
 
@@ -29,7 +37,7 @@ def test_last_tab_disconnect_stops_server_after_reload_grace(controller: AppCont
     """
     import gradio
 
-    from sketchloop import tabs, ui
+    from sketchloop import page_server, tabs, ui
 
     now = [0.0]
     monkeypatch.setattr(tabs.time, "monotonic", lambda: now[0])
@@ -60,16 +68,16 @@ def test_last_tab_disconnect_stops_server_after_reload_grace(controller: AppCont
     now[0] += 1
     page.tabs.forget(first)
     opened: list[str] = []
-    monkeypatch.setattr(ui.webbrowser, "open", opened.append)
-    ui.open_tab_unless_reconnected(SimpleNamespace(local_url="http://127.0.0.1:7860"), page)
+    monkeypatch.setattr(page_server.webbrowser, "open", opened.append)
+    page_server.open_tab_unless_reconnected(SimpleNamespace(local_url="http://127.0.0.1:7860"), page)
     assert opened == [], "Startup must not reopen a tab the person just closed"
     now[0] = closed_at + tabs.RECONNECT_WAIT_SECONDS
     assert page.should_close_server(), "The server must stop after the last tab's grace period"
 
     # The serving loop closes Gradio and cancels its pending browser opener before returning to CLI cleanup.
     app, opener = Mock(is_running=True), Mock()
-    monkeypatch.setattr(ui.threading, "Timer", lambda *args, **kwargs: opener)
-    ui.serve_app(app, controller, page)
+    monkeypatch.setattr(page_server.threading, "Timer", lambda *args, **kwargs: opener)
+    page_server.serve_app(app, controller, page)
     assert app.close.call_count == 1, "Serving must release Gradio's server after the last tab closes"
     assert opener.cancel.call_count == 1, "Shutdown must cancel the delayed browser opener"
 
@@ -138,10 +146,10 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     without_ai = make_drawing_view(is_open=True, condition=StudyCondition.NO_AI)
 
     # Without suggestion news the participant sees the same words in both conditions, never the name or condition.
-    open_lines = {ui.describe_participant_status(with_ai), ui.describe_participant_status(without_ai)}
-    assert open_lines == {ui.DRAWING_STATUS}, f"An open drawing must read the same in both conditions, got {open_lines}"
-    finished = ui.describe_participant_status(make_drawing_view(is_open=False, condition=StudyCondition.NO_AI))
-    assert [ui.describe_participant_status(None), finished] == [ui.WAITING_STATUS, ui.FINISHED_STATUS], f"Bad {finished!r}"
+    open_lines = {describe_participant_status(with_ai), describe_participant_status(without_ai)}
+    assert open_lines == {DRAWING_STATUS}, f"An open drawing must read the same in both conditions, got {open_lines}"
+    finished = describe_participant_status(make_drawing_view(is_open=False, condition=StudyCondition.NO_AI))
+    assert [describe_participant_status(None), finished] == [WAITING_STATUS, FINISHED_STATUS], f"Bad {finished!r}"
     leaks = [line for line in (*open_lines, finished) if re.search(r"p1|\bAI\b", line)]
     assert not leaks, f"The participant status must not name the experiment or condition, got {leaks}"
 
@@ -152,32 +160,32 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
                 make_candidate_status(lasso=1, outcome=RevealOutcome.NONE),
                 make_candidate_status(lasso=1, outcome=RevealOutcome.REVEALED, visible=1),
                 make_candidate_status(state=RunnerState.UNAVAILABLE)]
-    lines = [ui.describe_participant_status(with_ai, status, is_fake=True, waited_seconds=12.4) for status in statuses]
-    expected = [ui.LASSO_HINT_STATUS, f"{ui.PREPARING_STATUS}, 12 s so far. {ui.PREPARING_WAIT}",
-                ui.NO_SUGGESTION_STATUS, f"{ui.FAKE_CANDIDATES_PREFIX} {ui.HIDE_HINT_STATUS}", ui.UNAVAILABLE_STATUS]
+    lines = [describe_participant_status(with_ai, status, is_fake=True, waited_seconds=12.4) for status in statuses]
+    expected = [LASSO_HINT_STATUS, f"{PREPARING_STATUS}, 12 s so far. {PREPARING_WAIT}",
+                NO_SUGGESTION_STATUS, f"{FAKE_CANDIDATES_PREFIX} {HIDE_HINT_STATUS}", UNAVAILABLE_STATUS]
     assert lines == expected, f"Unexpected suggestion lines {lines}"
 
     # When the system circles parts at pauses, the hint before any piece says so.
-    proposing = ui.describe_participant_status(with_ai, statuses[0], proposes=True)
-    assert proposing == ui.PROPOSAL_HINT_STATUS, f"The hint must mention circled parts, got {proposing!r}"
+    proposing = describe_participant_status(with_ai, statuses[0], proposes=True)
+    assert proposing == PROPOSAL_HINT_STATUS, f"The hint must mention circled parts, got {proposing!r}"
 
     # Every text about circling names the screen and the mouse, so no participant circles on the paper experts rate, and the
     # text about clicking pieces names the screen and the right click that hides one.
-    circling = [ui.LASSO_HINT_STATUS, ui.PROPOSAL_HINT_STATUS, ui.NO_SUGGESTION_STATUS, ui.NO_OTHER_STATUS,
-                ui.CIRCLE_FIRST_MESSAGE, ui.CIRCLE_AGAIN_STATUS, LASSO_MESSAGE]
+    circling = [LASSO_HINT_STATUS, PROPOSAL_HINT_STATUS, NO_SUGGESTION_STATUS, NO_OTHER_STATUS,
+                CIRCLE_FIRST_MESSAGE, CIRCLE_AGAIN_STATUS, LASSO_MESSAGE]
     vague = [line for line in circling if "screen" not in line or ("mouse" not in line and "Keep drawing" not in line)]
     assert not vague, f"Circling texts must name the screen and the mouse, got {vague}"
-    assert "screen" in ui.HIDE_HINT_STATUS and "right click" in ui.HIDE_HINT_STATUS, f"Bad hide hint {ui.HIDE_HINT_STATUS!r}"
-    no_ai = ui.describe_participant_status(without_ai, make_candidate_status(lasso=1, outcome=RevealOutcome.REVEALED))
-    assert no_ai == ui.DRAWING_STATUS, f"Without AI no suggestion line may show, got {no_ai!r}"
+    assert "screen" in HIDE_HINT_STATUS and "right click" in HIDE_HINT_STATUS, f"Bad hide hint {HIDE_HINT_STATUS!r}"
+    no_ai = describe_participant_status(without_ai, make_candidate_status(lasso=1, outcome=RevealOutcome.REVEALED))
+    assert no_ai == DRAWING_STATUS, f"Without AI no suggestion line may show, got {no_ai!r}"
 
     # The experimenter sees the name, condition, start time, and state.
-    experimenter = ui.describe_experimenter_status(without_ai)
+    experimenter = describe_experimenter_status(without_ai)
     assert experimenter == "p1, without AI, started 10:02, drawing open", f"Unexpected experimenter status {experimenter!r}"
-    assert ui.describe_experimenter_status(None) == "", "No drawing must leave the status empty"
+    assert describe_experimenter_status(None) == "", "No drawing must leave the status empty"
 
     # Paused suggestions are named only in an open drawing with AI.
-    paused = [ui.describe_experimenter_status(view, paused=True) for view in (with_ai, without_ai)]
+    paused = [describe_experimenter_status(view, paused=True) for view in (with_ai, without_ai)]
     assert paused[0].endswith("drawing open, suggestions paused") and "paused" not in paused[1], f"Bad paused status {paused}"
 
     # Start is enabled only with a name, a condition, an Initial prompt, and no open drawing, and it repeats the condition.
@@ -185,14 +193,14 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
                  ui.can_start_study_drawing(" ", "no_ai", "a car", False), ui.can_start_study_drawing("p1", "ai", " ", False),
                  ui.can_start_study_drawing("p1", "ai", "a car", True)]
     assert readiness == [True, False, False, False, False], f"Unexpected study Start readiness {readiness}"
-    labels = [ui.label_start_button("ai"), ui.label_start_button("no_ai"), ui.label_start_button(None)]
-    assert labels == ["Start with AI", "Start without AI", ui.START_LABEL], f"Unexpected Start labels {labels}"
+    labels = [label_start_button("ai"), label_start_button("no_ai"), label_start_button(None)]
+    assert labels == ["Start with AI", "Start without AI", START_LABEL], f"Unexpected Start labels {labels}"
 
     # The status line shows in both conditions, while Another suggestion and the lasso layer exist only in an open drawing
     # with AI.
     views = [with_ai, without_ai, make_drawing_view(is_open=False, condition=StudyCondition.AI), None]
     outputs = [ui.build_study_drawing_outputs(view, make_candidate_status(lasso=1)) for view in views]
-    controls = [(output[0].visible, output[1].visible, ui.LASSO_CLASS in output[2].elem_classes) for output in outputs]
+    controls = [(output[0].visible, output[1].visible, LASSO_CLASS in output[2].elem_classes) for output in outputs]
     expected = [(True, True, True)] + [(True, False, False)] * 3
     assert controls == expected, f"Unexpected status line, Another suggestion, and lasso layer {controls}"
 
@@ -201,21 +209,21 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     enabled = [output[1].interactive for output in built]
     assert enabled == [False, True], f"Another suggestion must wait for a lasso, got {enabled}"
     marks = [output[0].elem_classes for output in built]
-    assert marks == [[], [ui.LASSO_PENDING_CLASS]], f"Only a waiting lasso may mark the status, got {marks}"
+    assert marks == [[], [LASSO_PENDING_CLASS]], f"Only a waiting lasso may mark the status, got {marks}"
 
     # After a start the name is emptied, the condition shows the drawing's, both are locked gray, and Finish is enabled.
     _, _, sketch_view, name_box, condition, finish, _ = ui.build_study_drawing_outputs(without_ai, clear_sketch=True)
     assert name_box.value == "" and condition.value == StudyCondition.NO_AI and sketch_view.value is None, "Bad start inputs"
     assert name_box.interactive is False and condition.interactive is False, "An open drawing must lock the start inputs"
-    assert ui.LOCKED_FIELD_CLASS in condition.elem_classes, f"A locked condition must be gray, got {condition.elem_classes}"
-    assert finish.interactive is True and finish.value == ui.FINISH_LABEL, f"An open drawing must enable Finish, got {finish}"
+    assert LOCKED_FIELD_CLASS in condition.elem_classes, f"A locked condition must be gray, got {condition.elem_classes}"
+    assert finish.interactive is True and finish.value == FINISH_LABEL, f"An open drawing must enable Finish, got {finish}"
 
     # The Initial prompt shows locked gray while open and empty otherwise, and the Guidance prompt shows only with AI.
     boxes = [ui.build_prompt_boxes(view) for view in views]
     shown = [(initial.value, initial.interactive, guidance.value, guidance.visible) for initial, guidance in boxes]
     expected = [("a car", False, "two wheels", True), ("a car", False, "", False), ("", True, "", False), ("", True, "", False)]
     assert shown == expected, f"Unexpected Initial and Guidance prompts {shown}"
-    assert ui.LOCKED_FIELD_CLASS in boxes[0][0].elem_classes, "A locked Initial prompt must be gray"
+    assert LOCKED_FIELD_CLASS in boxes[0][0].elem_classes, "A locked Initial prompt must be gray"
 
     # The script's lasso and click are read in canvas pixels, and anything else is ignored.
     # A lasso point without numbers, as from a frame loading mid-drag, is skipped rather than losing the whole lasso.
@@ -230,7 +238,7 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     # The Suggest button reads the ready count and the running candidate's share done, only in an open drawing with AI.
     running = replace(make_candidate_status(), pool_size=10, job_seconds=3.0, typical_job_seconds=12.0)
     cases = [(with_ai, running), (with_ai, replace(running, job_seconds=None)), (without_ai, running), (views[2], running)]
-    progress = [ui.describe_candidate_progress(view, status) for view, status in cases]
+    progress = [describe_candidate_progress(view, status) for view, status in cases]
     ready = '<div data-ready="2/10" data-progress="{}" data-resets="0"></div>'
     expected = [ready.format(25), ready.format(""), "", ""]
     assert progress == expected, f"Unexpected Suggest button progress {progress}"
@@ -258,12 +266,12 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
 
     # Only Another suggestion, the hidden gesture and focus area buttons, Reset, Pause, Start, and Finish exist, and the AI
     # controls start removed.
-    expected = {ui.ANOTHER_LABEL, "Send gesture", "\u21ba\ufe0e Reset Suggestions", ui.label_generation_button(False),
-                ui.START_LABEL, ui.FINISH_LABEL, "Send focus area"}
+    expected = {ANOTHER_LABEL, "Send gesture", "\u21ba\ufe0e Reset Suggestions", label_generation_button(False),
+                START_LABEL, FINISH_LABEL, "Send focus area"}
     assert set(buttons) == expected, f"Unexpected study buttons {set(buttons)}"
-    hidden = [buttons[ui.ANOTHER_LABEL].visible, buttons["Send gesture"].visible]
+    hidden = [buttons[ANOTHER_LABEL].visible, buttons["Send gesture"].visible]
     assert hidden == [False, "hidden"], f"The AI controls must start removed and the gesture button hidden, got {hidden}"
-    assert buttons[ui.FINISH_LABEL].variant == "stop", f"Finish must look like a stop, got {buttons[ui.FINISH_LABEL].variant}"
+    assert buttons[FINISH_LABEL].variant == "stop", f"Finish must look like a stop, got {buttons[FINISH_LABEL].variant}"
 
     # No gallery, choice, sliders, seed, history, or raw option is built.
     generation_types = (gradio.Gallery, gradio.CheckboxGroup, gradio.Slider, gradio.Dataframe, gradio.Checkbox)
@@ -287,7 +295,7 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
 
     # Finish follows the experiment status in the layout rather than sitting beside Start.
     experiment_status = next(block for block in blocks if getattr(block, "elem_id", None) == "experimenter-status")
-    assert blocks.index(buttons[ui.FINISH_LABEL]) > blocks.index(experiment_status), "Finish must follow the experiment status"
+    assert blocks.index(buttons[FINISH_LABEL]) > blocks.index(experiment_status), "Finish must follow the experiment status"
 
     # The sidebar's top row holds the logo in both themes, the title, and the button that folds it to a rail, and the
     # theme choices sit in the sidebar too.
@@ -302,8 +310,8 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     prompts = {block.label: block for block in blocks if isinstance(block, gradio.Textbox) and "prompt" in str(block.label)}
     assert set(prompts) == {"Initial prompt", "Guidance prompt"}, f"Unexpected prompt boxes {set(prompts)}"
     initial, guidance = prompts["Initial prompt"], prompts["Guidance prompt"]
-    assert initial.placeholder == ui.INITIAL_PROMPT_PLACEHOLDER and initial.interactive is not False, "Bad Initial prompt"
-    assert guidance.placeholder == ui.GUIDANCE_PROMPT_PLACEHOLDER and guidance.visible is False, "Bad Guidance prompt"
+    assert initial.placeholder == INITIAL_PROMPT_PLACEHOLDER and initial.interactive is not False, "Bad Initial prompt"
+    assert guidance.placeholder == GUIDANCE_PROMPT_PLACEHOLDER and guidance.visible is False, "Bad Guidance prompt"
     radio_labels = [block.label for block in blocks if isinstance(block, gradio.Radio)]
     assert radio_labels == ["Condition", "Source", "Sketch orientation and rotation"], f"Unexpected choices {radio_labels}"
     conditions = [block for block in blocks if isinstance(block, gradio.Radio) and block.label == "Condition"]
@@ -341,13 +349,13 @@ def test_pause_names_itself(controller: AppController, sheet_frame: np.ndarray) 
     # A new drawing offers Pause.
     page.store_frame(np.ascontiguousarray(sheet_frame[:, :, ::-1]))
     page.start_study_drawing("p1_car", "ai", "a car")
-    assert page.show_generation_button().value == ui.label_generation_button(False), "A new drawing must offer Pause"
+    assert page.show_generation_button().value == label_generation_button(False), "A new drawing must offer Pause"
 
     # Pausing relabels the button and names the pause in the experimenter status, and resuming takes both back.
     button, status = page.toggle_generation()
-    assert button.value == ui.label_generation_button(True) and status.endswith("suggestions paused"), f"Bad pause {status!r}"
+    assert button.value == label_generation_button(True) and status.endswith("suggestions paused"), f"Bad pause {status!r}"
     button, status = page.toggle_generation()
-    assert button.value == ui.label_generation_button(False) and "paused" not in status, f"Bad resume {status!r}"
+    assert button.value == label_generation_button(False) and "paused" not in status, f"Bad resume {status!r}"
     controller.close()
 
 
@@ -373,7 +381,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     assert controller.canvas_size == tuple(original_sides), "Portrait must put the shorter side first"
 
     # A start without a condition or an Initial prompt is refused, and nothing is started.
-    with pytest.raises(gradio.Error, match=re.escape(ui.CHOOSE_CONDITION_MESSAGE)):
+    with pytest.raises(gradio.Error, match=re.escape(CHOOSE_CONDITION_MESSAGE)):
         page.start_study_drawing("p1_car", None, "a lamp")
     with pytest.raises(gradio.Error, match=re.escape(NO_INITIAL_PROMPT_MESSAGE)):
         page.start_study_drawing("p1_car", "no_ai", " ")
@@ -383,10 +391,10 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     page.save_guidance_prompt("a draft", None)
     started = page.start_study_drawing("p1_car", "no_ai", "a lamp")
     status, another, sketch_view, name_box, condition, _, _, start, shown, initial, guidance, _ = started
-    assert another.visible is False and ui.LASSO_CLASS not in sketch_view.elem_classes, "Without AI no lasso controls"
+    assert another.visible is False and LASSO_CLASS not in sketch_view.elem_classes, "Without AI no lasso controls"
     assert name_box.value == "" and condition.value == "no_ai" and start.interactive is False, "Bad start inputs"
     assert initial.value == "a lamp" and initial.interactive is False and guidance.visible is False, "Bad prompts without AI"
-    assert sketch_view.value is None and status.value == ui.DRAWING_STATUS, "Bad start"
+    assert sketch_view.value is None and status.value == DRAWING_STATUS, "Bad start"
     assert shown == ("p1_car", 1, True), f"A start must record what the tab shows, got {shown}"
 
     # A reload restores the locked Initial prompt, and orientation stays changeable, since a change restarts the drawing.
@@ -403,7 +411,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     finished = page.press_finish("webcam", None, 0, "", shown)
     saved = load_session(controller.session.folder).drawings[0]
     texts = [version.text for version in saved.prompt_versions]
-    assert finished[0].value == ui.FINISHED_STATUS and finished[2].value is None, "One Finish click must thank and empty the view"
+    assert finished[0].value == FINISHED_STATUS and finished[2].value is None, "One Finish click must thank and empty the view"
 
     # Finish and a reload after it empty both prompts, so nothing carries over to the next participant.
     prompts = [box.value for box in (*finished[-2:], *page.restore_study_view()[-2:])]
@@ -415,7 +423,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     page.change_canvas_orientation(CanvasOrientation.LANDSCAPE)
     started = page.start_study_drawing("p2_car", "ai", "a car")
     shown = started[8]
-    assert ui.LASSO_CLASS in started[2].elem_classes, "With AI the sketch view must carry the lasso layer"
+    assert LASSO_CLASS in started[2].elem_classes, "With AI the sketch view must carry the lasso layer"
     assert started[1].visible and not started[1].interactive, "Another suggestion must show, disabled until a lasso"
     assert started[10].visible and started[10].value == "", f"With AI the Guidance prompt must show empty, got {started[10]}"
 
@@ -430,7 +438,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     with pytest.raises(gradio.Error, match="no longer open"):
         page.handle_gesture(lasso, "webcam", None, 0, ("p1_car", 1, True))
     retries = [page.handle_gesture(payload, "webcam", None, 0, tab)[0].value for payload, tab in ((lasso, None), ("{", shown))]
-    assert all(line.startswith(ui.CIRCLE_AGAIN_STATUS) for line in retries), f"A lost gesture must not be silent, got {retries}"
+    assert all(line.startswith(CIRCLE_AGAIN_STATUS) for line in retries), f"A lost gesture must not be silent, got {retries}"
 
     # A loop too small to use is a calm status line rather than an error.
     tiny = json.dumps({"kind": "lasso", "points": [[10, 10], [12, 10], [11, 12]]})
@@ -457,7 +465,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     assert (calls[0][1]["experiment"], calls[0][1]["drawing_number"]) == ("p2_car", 1), f"Bad drawing {calls[0]}"
     assert another.interactive and help_shown[2] and box == "", f"A lasso must enable Another suggestion, got {another}"
     first_line = status.value.split("\n\n")[0]
-    is_known = first_line.startswith(ui.PREPARING_STATUS) or first_line == f"{ui.FAKE_CANDIDATES_PREFIX} {ui.HIDE_HINT_STATUS}"
+    is_known = first_line.startswith(PREPARING_STATUS) or first_line == f"{FAKE_CANDIDATES_PREFIX} {HIDE_HINT_STATUS}"
     assert is_known, f"Unexpected lasso status {status.value!r}"
 
     # A left click reaches show_next_at and a right click dismiss_at at their positions, and Another suggestion applies to
@@ -496,8 +504,8 @@ def test_study_save_timer_follows_tabs_and_flags_problems(controller: AppControl
 
     # A tab that has not shown the drawing started elsewhere shows it at the next tick, with its controls, and only once.
     notice, _, status, another, sketch_view, *_, shown, initial, guidance = page.save_study_capture("webcam", None, 0, "", None)
-    assert status.value.startswith(ui.LASSO_HINT_STATUS) and another.visible, f"Bad follow {status!r}"
-    assert ui.LASSO_CLASS in sketch_view.elem_classes, "A followed drawing must show its lasso"
+    assert status.value.startswith(LASSO_HINT_STATUS) and another.visible, f"Bad follow {status!r}"
+    assert LASSO_CLASS in sketch_view.elem_classes, "A followed drawing must show its lasso"
     assert initial.value == "a car" and guidance.visible, "A followed drawing must show its Initial and Guidance prompts"
     assert notice == gradio.skip(), f"Without a problem the alert must stay empty, got {notice!r}"
     working = page.save_study_capture("webcam", None, 0, "", shown)
@@ -510,7 +518,7 @@ def test_study_save_timer_follows_tabs_and_flags_problems(controller: AppControl
     # A webcam that stopped sending frames flags the panel and prints one line.
     page.latest_frame_time -= ui.STALE_FRAME_INTERVALS * page.capture_interval_seconds + 1
     notice, panel, *rest = page.save_study_capture("webcam", None, 0, "", shown)
-    assert notice.value == ui.CAMERA_STOPPED_NOTICE and "needs-check" in panel.elem_classes, f"Bad flag {notice}, {panel}"
+    assert notice.value == CAMERA_STOPPED_NOTICE and "needs-check" in panel.elem_classes, f"Bad flag {notice}, {panel}"
     assert rest == [gradio.skip()] * 11, "A camera problem must not touch the participant's status"
     assert page.save_study_capture("webcam", None, 0, notice.value, shown)[:2] == (gradio.skip(),) * 2, "No repeat"
     assert capsys.readouterr().out.count("check needed") == 1, "The terminal must name the problem once"

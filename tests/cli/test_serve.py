@@ -121,7 +121,7 @@ def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path,
     A full set of page settings opens the drawing at launch in a temporary folder deleted at stop, and a partial set opens none.
     """
     seen: list[tuple[Path, bool, object]] = []
-    stub_launch = sys.modules["sketchloop.ui"].launch_app
+    stub_launch = sys.modules["sketchloop.page_server"].launch_app
 
     def record_open_drawing(controller: AppController, **options: object) -> None:
         """
@@ -131,7 +131,7 @@ def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path,
         seen.append((controller.store.root, controller.store.root.exists(), controller.latest_drawing()))
 
     # The file names the experiment and condition, and the flags add the Initial prompt, orientation, and debug views.
-    sys.modules["sketchloop.ui"].launch_app = record_open_drawing
+    sys.modules["sketchloop.page_server"].launch_app = record_open_drawing
     config = tmp_path / "page.toml"
     config.write_text('[ui]\nexperiment = "debug"\ncondition = "ai"\n', encoding="utf-8")
     page_flags = ["--orientation", "portrait", "--show-hidden-images", "--show-sketching-light", "--temporary-runs"]
@@ -184,7 +184,7 @@ def test_loading_settings_serves_the_page_again(tmp_path: Path, monkeypatch: pyt
     (tmp_path / "second.toml").write_text('[ui]\nexperiment = "second"\norientation = "portrait"\n', encoding="utf-8")
     (tmp_path / "remote.toml").write_text('[ui]\nexperiment = "remote"\n', encoding="utf-8")
     (tmp_path / "broken.toml").write_text("[ui\n", encoding="utf-8")
-    stub_launch = sys.modules["sketchloop.ui"].launch_app
+    stub_launch = sys.modules["sketchloop.page_server"].launch_app
 
     def refuse_remote(settings: Settings) -> None:
         """
@@ -210,7 +210,7 @@ def test_loading_settings_serves_the_page_again(tmp_path: Path, monkeypatch: pyt
 
     # The page is served twice, once per file, and the flag still wins over the second file.
     monkeypatch.setattr("sketchloop.cli.serve.make_guide_factory", refuse_remote)
-    sys.modules["sketchloop.ui"].launch_app = load_second_file
+    sys.modules["sketchloop.page_server"].launch_app = load_second_file
     exit_code = main(["start", "--config", str(tmp_path / "first.toml"), "--orientation", "landscape"])
     shown = [(options["page_settings"].experiment, options["page_settings"].orientation) for _, options in launches]
     assert exit_code == 0 and shown == [("first", "landscape"), ("second", "landscape")], f"Unexpected pages {shown}"

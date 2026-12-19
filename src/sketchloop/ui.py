@@ -9,7 +9,6 @@ import math
 import numpy as np
 import threading
 import time
-import webbrowser
 
 from base64 import b64encode
 from collections.abc import Callable, Iterator
@@ -19,17 +18,26 @@ from pathlib import Path
 from typing import Final, TypeAlias
 
 from sketchloop.app import STALE_DRAWING_MESSAGE, AppController
-from sketchloop.candidate_runner import RunnerState
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import CanvasOrientation, Rotation, SketchLoopError, SketchSource
 from sketchloop.experiments import StudyCondition
 from sketchloop.frames import NO_FRAME_MESSAGE, FrameInput
 from sketchloop.page_errors import report_on_page
+from sketchloop.page_status import (ANOTHER_LABEL, CAMERA_STOPPED_NOTICE, CHOOSE_CONDITION_MESSAGE,
+                                    CIRCLE_AGAIN_STATUS, CIRCLE_FIRST_MESSAGE, CONDITION_CHOICES, EXPERIMENTER_LABEL,
+                                    EXPERIMENT_NAME_HINT, EXTRA_TABS_NOTICE, FINISH_FIRST_MESSAGE, FINISH_LABEL,
+                                    GENERATOR_FAILED_LINE, GUIDANCE_PROMPT_PLACEHOLDER, INITIAL_PROMPT_PLACEHOLDER,
+                                    LASSO_CLASS, LASSO_PENDING_CLASS, LOCKED_FIELD_CLASS, NO_OTHER_STATUS,
+                                    OPEN_DRAWING_LABEL, SKETCHING_LIGHT_INTERVAL_SECONDS, START_LABEL,
+                                    UNAVAILABLE_STATUS, WAITING_STATUS, describe_candidate_progress,
+                                    describe_capture_failure, describe_experimenter_status,
+                                    describe_participant_status, describe_sketching_light, is_drawing_open,
+                                    label_generation_button, label_start_button, offers_ai_help)
 from sketchloop.reveal import InvalidLassoError
 from sketchloop.settings import UiSettings
 from sketchloop.settings_menu import SettingsMenu
 from sketchloop.settings_switch import SettingsSwitch
-from sketchloop.tabs import RECONNECT_WAIT_SECONDS, TabTracker
+from sketchloop.tabs import TabTracker
 from sketchloop.views import CandidateStatusView, DrawingView, GeneratorReadiness, RevealOutcome, RevealView
 
 
@@ -45,68 +53,10 @@ DEFAULT_ROTATION_BY_SOURCE: Final = {SketchSource.WEBCAM: Rotation.DEG_180, Sket
 
 # Page styles, scripts, and icons shipped as package data.
 STATIC_DIR: Final = Path(__file__).parent / "static"
-STYLESHEET_PATH: Final = STATIC_DIR / "ui.css"
-SCRIPT_PATH: Final = STATIC_DIR / "ui.js"
-FAVICON_PATH: Final = STATIC_DIR / "sketchloop-icon-light.svg"
 ICON_VIEWBOX: Final = 'viewBox="71 16 655 655"'
 LOGO_VIEWBOX: Final = 'viewBox="91 164 614 358"'
 
 STALE_FRAME_MESSAGE: Final = "The webcam stopped sending frames. Restart it and try again."
-
-# Guided drawing texts. Nothing on the page names a task or goal, since the system is never told one.
-EXPERIMENT_NAME_HINT: Final = "Use a code such as participant1_car. Never use a real name."
-FINISH_FIRST_MESSAGE: Final = "Finish the current drawing first."
-OPEN_DRAWING_LABEL: Final = "Sketch"
-
-# Study page texts. The participant's words are the same in both conditions and never name the experiment or condition.
-INITIAL_PROMPT_PLACEHOLDER: Final = "What the participant will draw, such as a car, side view"
-GUIDANCE_PROMPT_PLACEHOLDER: Final = "A part to add, such as two round wheels"
-WAITING_STATUS: Final = "Waiting for the experimenter to start."
-DRAWING_STATUS: Final = "Drawing."
-FINISHED_STATUS: Final = "Finished. Thank you."
-CONDITION_CHOICES: Final = [("With AI", StudyCondition.AI), ("Without AI", StudyCondition.NO_AI)]
-CONDITION_WORDS: Final = {StudyCondition.AI: "with AI", StudyCondition.NO_AI: "without AI"}
-CHOOSE_CONDITION_MESSAGE: Final = "Choose a condition, then start the drawing."
-EXPERIMENTER_LABEL: Final = "Experimenter"
-CAMERA_STOPPED_NOTICE: Final = ("**The webcam stopped sending frames, so nothing is being saved.** "
-                                 "Open the sidebar and press Record under the camera.")
-START_LABEL: Final = "Start drawing"
-FINISH_LABEL: Final = "\u25a0\ufe0e Finish Drawing"  # A square, like a music player's stop
-SKETCHING_LIGHT_INTERVAL_SECONDS: Final = 0.5  # How often the page checks the sketching light
-
-# Hidden candidate texts for an open drawing with AI. Each lasso text names the screen and the mouse, so no one circles on paper.
-ANOTHER_LABEL: Final = "\u2726\ufe0e Suggest"  # A four-pointed sparkle for AI, showing another suggestion in the latest lasso
-LASSO_HINT_STATUS: Final = "Circle an area on the screen with the mouse to see a suggestion there."
-PROPOSAL_HINT_STATUS: Final = ("When you pause, a part may be circled for you. "
-                                "You can also circle an area on the screen with the mouse.")
-CIRCLE_FIRST_MESSAGE: Final = "Circle an area on the screen with the mouse first."
-PREPARING_STATUS: Final = "No suggestion image is ready yet. The circled area shows one as soon as the next image is done"
-PREPARING_WAIT: Final = "This can take about half a minute."
-NO_SUGGESTION_STATUS: Final = "No suggestion for this area yet. Keep drawing or circle another area on the screen."
-NO_OTHER_STATUS: Final = "No other suggestion for this area yet. Keep drawing or circle another area on the screen."
-HIDE_HINT_STATUS: Final = "Click a suggestion on the screen to see another, or right click it to hide it."
-GUIDE_STATUS: Final = "The guide suggests when you pause. Right click a suggestion to hide it, or press Suggest to ask now."
-UNAVAILABLE_STATUS: Final = "Suggestions are unavailable right now. Keep drawing."
-CIRCLE_AGAIN_STATUS: Final = "That circle did not arrive. Circle the area again on the screen with the mouse."
-FAKE_CANDIDATES_PREFIX: Final = "**Test shapes:** these come from the fake generator, not from AI."
-
-# The ready count and the bar for the candidate being made, which assumes this many seconds before the first candidate
-# and stops short of full until the candidate lands.
-FIRST_CANDIDATE_GUESS_SECONDS: Final = 15.0
-PROGRESS_CAP: Final = 0.95
-
-# The class that tells ui.js to put the lasso layer over the sketch view, set only in an open drawing with AI.
-LASSO_CLASS: Final = "lasso"
-
-# The class that tells ui.js to keep a sent lasso's outline while its suggestion is being prepared.
-LASSO_PENDING_CLASS: Final = "lasso-pending"
-
-# The class that grays a start field locked while a drawing is open.
-LOCKED_FIELD_CLASS: Final = "locked-field"
-
-# Experimenter alert texts. A problem stays as a calm line once it clears, until the next Start.
-GENERATOR_FAILED_LINE: Final = "The suggestion model failed to start. Finish this drawing and restart SketchLoop."
-EXTRA_TABS_NOTICE: Final = "**SketchLoop is open in {count} tabs.** Close the others, since they slow the sketch and the lasso."
 
 NEEDS_CHECK_CLASS: Final = "needs-check"
 
@@ -122,15 +72,6 @@ CAMERA_HEIGHT: Final = 240
 
 # A webcam frame older than this many capture intervals means the stream stopped.
 STALE_FRAME_INTERVALS: Final = 10
-
-# Serve only on this machine.
-SERVER_HOST: Final = "127.0.0.1"
-
-# The study page's only footer link, leaving out the API, runs, and settings pages.
-STUDY_FOOTER_LINKS: Final = ["gradio"]
-
-# A neutral look, so the images stand out.
-THEME: Final = gr.themes.Default(primary_hue="indigo", neutral_hue="slate", radius_size="lg")
 
 
 # A drawing's experiment, its number, and an uploaded file's path, so an unchanged upload is saved once per drawing.
@@ -161,13 +102,6 @@ CONFIRM_ORIENTATION_SCRIPT: Final = """(orientation) => {
 
 # Soften the sketch view while a new rotation turns it, passing the rotation on unchanged.
 MARK_REORIENTING_SCRIPT: Final = "(degrees) => { window.sketchloop?.markReorienting(); return degrees; }"
-
-
-def label_generation_button(paused: bool) -> str:
-    """
-    Name what the pause button does next.
-    """
-    return "\u25b6\ufe0e Resume Suggestions" if paused else "\u23f8\ufe0e Pause Suggestions"
 
 
 def build_header_logo() -> str:
@@ -224,151 +158,11 @@ def make_frame(sketch: Path | np.ndarray | None, frame_age_seconds: float | None
                       frame_age_seconds=frame_age_seconds)
 
 
-def is_drawing_open(view: DrawingView | None) -> bool:
-    """
-    Tell whether a drawing is open and so takes suggestions.
-    """
-    return view is not None and view.is_open
-
-
 def can_start_study_drawing(name: str | None, condition: str | None, initial_prompt: str | None, is_open: bool) -> bool:
     """
     Tell whether a name, a condition, and an Initial prompt were given and no drawing is open, so a study drawing can start.
     """
     return can_start_drawing(name, is_open) and bool(condition) and bool((initial_prompt or "").strip())
-
-
-def label_start_button(condition: str | None) -> str:
-    """
-    Repeat the chosen condition on Start, such as "Start with AI", so a wrong choice shows before the click.
-    """
-    return f"Start {CONDITION_WORDS[StudyCondition(condition)]}" if condition else START_LABEL
-
-
-def offers_ai_help(view: DrawingView | None) -> bool:
-    """
-    Tell whether a drawing is open with AI help, so the participant can draw a lasso and ask for another suggestion.
-    """
-    return is_drawing_open(view) and view.suggestions_enabled
-
-
-def describe_preparing(waited_seconds: float) -> str:
-    """
-    Say that the circled area's suggestion is being prepared, how long it has waited, and how long it can take.
-    """
-    # Say that the circled area's suggestion is being prepared, how long it has waited, and roughly how long it can take.
-    return f"{PREPARING_STATUS}, {waited_seconds:.0f} s so far. {PREPARING_WAIT}"
-
-
-def describe_suggestion_line(candidates: CandidateStatusView, is_fake: bool, waited_seconds: float = 0.0,
-                             proposes: bool = False) -> str:
-    """
-    Say what the latest lasso gave, or how to draw one, labelling pieces from the fake generator.
-
-    Args:
-        candidates (CandidateStatusView): Hidden candidates' status with the latest lasso outcome.
-        is_fake (bool): Whether the fake generator made the candidates.
-        waited_seconds (float, optional): Seconds a waiting lasso has waited so far. Defaults to 0.0.
-        proposes (bool, optional): Whether the system circles a part at each pause. Defaults to False.
-
-    Returns:
-        str: One status line for the participant.
-    """
-    # Say what a lasso gave, or how to draw one, labelling pieces from the fake generator.
-    outcome, visible = candidates.latest_outcome, candidates.visible_reveals
-    if candidates.state == RunnerState.UNAVAILABLE or outcome == RevealOutcome.UNAVAILABLE:
-        return UNAVAILABLE_STATUS
-
-    if candidates.guided:
-        return GUIDE_STATUS
-
-    if outcome == RevealOutcome.PREPARING:
-        return describe_preparing(waited_seconds)
-
-    # A lasso that found nothing says so, even when pieces show elsewhere. Another suggestion says its own line.
-    if outcome == RevealOutcome.NONE:
-        return NO_SUGGESTION_STATUS
-
-    if visible:
-        return f"{FAKE_CANDIDATES_PREFIX} {HIDE_HINT_STATUS}" if is_fake else HIDE_HINT_STATUS
-
-    return PROPOSAL_HINT_STATUS if proposes else LASSO_HINT_STATUS
-
-
-def describe_participant_status(view: DrawingView | None, candidates: CandidateStatusView | None = None,
-                                is_fake: bool = False, waited_seconds: float = 0.0, proposes: bool = False) -> str:
-    """
-    Say the drawing's state to the participant in the same words in both conditions, never naming the experiment or condition.
-
-    Args:
-        view (DrawingView | None): The latest drawing, or None before the first.
-        candidates (CandidateStatusView | None, optional): Hidden candidate status of an open drawing with AI, or None.
-            Defaults to None.
-        is_fake (bool, optional): Whether the fake generator makes the candidates. Defaults to False.
-        waited_seconds (float, optional): Seconds a waiting lasso has waited. Defaults to 0.0.
-        proposes (bool, optional): Whether the system circles a part at each pause. Defaults to False.
-
-    Returns:
-        str: The participant's status, with the reminder to say when done under any suggestion line.
-    """
-    if view is None:
-        return WAITING_STATUS
-
-    if not view.is_open:
-        return FINISHED_STATUS
-
-    # Without AI there is no suggestion line, so the status is the plain drawing line.
-    if not offers_ai_help(view) or candidates is None:
-        return DRAWING_STATUS
-
-    return describe_suggestion_line(candidates, is_fake, waited_seconds, proposes)
-
-
-def estimate_job_progress(job_seconds: float | None, typical_job_seconds: float | None) -> float | None:
-    """
-    Estimate the running candidate's share done, kept below full until it lands.
-
-    Args:
-        job_seconds (float | None): Seconds the running job has taken, or None when nothing is generated.
-        typical_job_seconds (float | None): Median seconds of recent candidates, or None before the first.
-
-    Returns:
-        float | None: Share done from 0 to the cap, or None when nothing is being generated.
-    """
-    # The running candidate's share done, kept below full until it lands, or None when nothing is being generated.
-    if job_seconds is None:
-        return None
-
-    return min(job_seconds / (typical_job_seconds or FIRST_CANDIDATE_GUESS_SECONDS), PROGRESS_CAP)
-
-
-def describe_candidate_progress(view: DrawingView | None, candidates: CandidateStatusView) -> str:
-    """
-    Give the ready count and the share done of the suggestion being made, which ui.js shows on the Suggest button, only in
-    an open drawing with AI.
-
-    Args:
-        view (DrawingView | None): The latest drawing, or None before the first.
-        candidates (CandidateStatusView): Hidden candidate status of the open drawing.
-
-    Returns:
-        str: HTML carrying the count, such as 7/10, the percent done, empty while nothing is generated, and the number of
-            resets, which ui.js animates, or "".
-    """
-    if not offers_ai_help(view) or candidates.state is None:
-        return ""
-
-    progress = estimate_job_progress(candidates.job_seconds, candidates.typical_job_seconds)
-    percent = "" if progress is None else str(round(100 * progress))
-    ready = f"{candidates.pool_count}/{candidates.pool_size}"
-    return f'<div data-ready="{ready}" data-progress="{percent}" data-resets="{candidates.suggestion_resets}"></div>'
-
-
-def describe_sketching_light(sketching: bool) -> str:
-    """
-    Give the sketching light's state, on while the camera sees the person drawing, which ui.js shows on the sketch view.
-    """
-    return f'<div data-sketching="{"on" if sketching else "off"}"></div>'
 
 
 def read_page_json(payload: str, unreadable: object = None) -> object:
@@ -422,38 +216,6 @@ def parse_pointer_payload(payload: str | None) -> PointerGesture | None:
         return kind, (int(position[0]), int(position[1]))
 
     return None
-
-
-def describe_experimenter_status(view: DrawingView | None, problem: str | None = None, paused: bool = False) -> str:
-    """
-    Name the experiment, its condition, start time, and state, with a failed suggestion's full line or another problem.
-
-    Args:
-        view (DrawingView | None): The latest drawing, or None before the first.
-        problem (str | None, optional): A problem to name, such as a suggestion error, or None for the latest failed
-            suggestion's line, if any. Defaults to None.
-        paused (bool, optional): Whether suggestions are paused, named while a drawing with AI is open. Defaults to False.
-
-    Returns:
-        str: One status line for the experimenter, such as "p1_car, without AI, started 10:02, drawing open".
-    """
-    # Before the first drawing there is nothing to name, so the status stays empty.
-    if view is None:
-        return ""
-
-    # Name each known part, leaving out a condition or start time the drawing does not have.
-    parts = [view.experiment or f"Drawing {view.number}"]
-    if view.condition is not None:
-        parts.append(CONDITION_WORDS[view.condition])
-    if view.started_at is not None:
-        parts.append(f"started {view.started_at:%H:%M}")
-    parts.append("drawing open" if view.is_open else "drawing finished")
-    if paused and offers_ai_help(view):
-        parts.append("suggestions paused")
-    status = ", ".join(parts)
-
-    # Add the problem, which the participant sees only in calm words.
-    return f"{status}. {problem}" if problem else status
 
 
 def style_experimenter_panel(needs_check: bool) -> gr.Column:
@@ -543,13 +305,6 @@ def name_upload_capture(view: DrawingView | None, choice: str, upload_path: str 
         return None
 
     return view.experiment, view.number, upload_path
-
-
-def describe_capture_failure(error: Exception, interval_seconds: float) -> str:
-    """
-    Say in one line that saving the drawing failed and that the page keeps trying.
-    """
-    return f"**Saving the drawing failed.** {error} The page tries again every {interval_seconds:g} s."
 
 
 def decode_preview(payload: bytes) -> np.ndarray:
@@ -1670,73 +1425,3 @@ class SketchPage:
             self._build_study_page(app)
 
         return app
-
-
-def open_tab_unless_reconnected(app: gr.Blocks, page: "SketchPage") -> None:
-    """
-    Open the page in a browser tab only when no tab from before a restart reloaded, so restarts never pile up tabs.
-    """
-    # Do not reopen a tab the person already closed during the startup wait.
-    if page.tabs.has_never_connected():
-        webbrowser.open(app.local_url)
-
-
-def serve_app(app: gr.Blocks, controller: AppController, page: "SketchPage") -> None:
-    """
-    Serve a built page on this machine only, with no share link, the theme, CSS, and script, and access to the runs folder only.
-
-    Args:
-        app (gr.Blocks): Page built by SketchPage.
-        controller (AppController): Service whose store holds the runs folder.
-        page (SketchPage): The page, which counts the open tabs.
-
-    Returns:
-        None: No return value.
-    """
-    # Show only the "Built with Gradio" footer link and keep no call history, so participants find no API or settings pages.
-    # The script reads whether to start the webcam stream by itself from a value set before it.
-    autostart = json.dumps(page.page_settings.autostart_record)
-    script = SCRIPT_PATH.read_text(encoding="utf-8")
-    head = f"<script>window.sketchloopAutostartRecord = {autostart};</script><script>{script}</script>"
-    app.launch(server_name=SERVER_HOST, share=False, ssr_mode=False, inbrowser=False, theme=THEME,
-               css_paths=[STYLESHEET_PATH], head=head, favicon_path=FAVICON_PATH,
-               allowed_paths=[str(controller.store.root.resolve())], max_file_size="20mb", show_error=False,
-               footer_links=STUDY_FOOTER_LINKS, run_history=False, prevent_thread_lock=True)
-
-    # A tab left open by the previous server reloads by itself, so open a new one only when none came back.
-    opener = threading.Timer(RECONNECT_WAIT_SECONDS, open_tab_unless_reconnected, args=(app, page))
-    opener.start()
-
-    # Let a refresh reconnect, but release the server and return to controller cleanup after the last tab closes.
-    try:
-        while app.is_running and not page.should_close_server():
-            time.sleep(0.25)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        opener.cancel()
-        app.close()
-
-
-def launch_app(controller: AppController, *, page_settings: UiSettings = UiSettings(), show_hidden_images: bool = False,
-               show_sketching_light: bool = False, settings_switch: SettingsSwitch | None = None) -> None:
-    """
-    Build the page for the controller and serve it on this machine.
-
-    Args:
-        controller (AppController): Service holding the generator and the session.
-        page_settings (UiSettings, optional): Frame interval and the values the page's fields start with. Defaults to
-            the built-in page settings.
-        show_hidden_images (bool, optional): Show the open drawing's hidden candidate images below the experimenter
-            controls. Defaults to False.
-        show_sketching_light (bool, optional): Show a light under the help icon that turns green while sketching is
-            detected. Defaults to False.
-        settings_switch (SettingsSwitch | None, optional): Loads another settings file, which ends serving, or None to
-            offer none. Defaults to None.
-
-    Returns:
-        None: No return value.
-    """
-    page = SketchPage(controller, page_settings=page_settings, show_hidden_images=show_hidden_images,
-                      show_sketching_light=show_sketching_light, settings_switch=settings_switch)
-    serve_app(page.build(), controller, page)
