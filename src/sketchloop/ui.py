@@ -54,10 +54,6 @@ EXPERIMENT_NAME_HINT: Final = "Use a code such as participant1_car. Never use a 
 FINISH_FIRST_MESSAGE: Final = "Finish the current drawing first."
 OPEN_DRAWING_LABEL: Final = "Sketch"
 
-# Sketch view heights in pixels, taller while a drawing is open so the suggested strokes read at a glance.
-PLAIN_PREVIEW_HEIGHT: Final = 320
-GUIDED_PREVIEW_HEIGHT: Final = 440
-
 # Study page texts. The participant's words are the same in both conditions and never name the experiment or condition.
 INITIAL_PROMPT_PLACEHOLDER: Final = "What the participant will draw, such as a car, side view"
 GUIDANCE_PROMPT_PLACEHOLDER: Final = "A part to add, such as two round wheels"
@@ -67,9 +63,9 @@ FINISHED_STATUS: Final = "Finished. Thank you."
 CONDITION_CHOICES: Final = [("With AI", StudyCondition.AI), ("Without AI", StudyCondition.NO_AI)]
 CONDITION_WORDS: Final = {StudyCondition.AI: "with AI", StudyCondition.NO_AI: "without AI"}
 CHOOSE_CONDITION_MESSAGE: Final = "Choose a condition, then start the drawing."
-NO_EXPERIMENT_STATUS: Final = "No experiment started yet. Enter a name, choose a condition, and press **Start drawing**."
 EXPERIMENTER_LABEL: Final = "Experimenter"
-CAMERA_STOPPED_NOTICE: Final = "**The webcam stopped sending frames, so nothing is being saved.** Press Record under the camera."
+CAMERA_STOPPED_NOTICE: Final = ("**The webcam stopped sending frames, so nothing is being saved.** "
+                                 "Open the sidebar and press Record under the camera.")
 START_LABEL: Final = "Start drawing"
 FINISH_LABEL: Final = "\u25a0\ufe0e Finish Drawing"  # A square, like a music player's stop
 SKETCHING_LIGHT_INTERVAL_SECONDS: Final = 0.5  # How often the page checks the sketching light
@@ -77,12 +73,14 @@ SKETCHING_LIGHT_INTERVAL_SECONDS: Final = 0.5  # How often the page checks the s
 # Hidden candidate texts for an open drawing with AI. Each lasso text names the screen and the mouse, so no one circles on paper.
 ANOTHER_LABEL: Final = "\u2726\ufe0e Suggest"  # A four-pointed sparkle for AI, showing another suggestion in the latest lasso
 LASSO_HINT_STATUS: Final = "Circle an area on the screen with the mouse to see a suggestion there."
+PROPOSAL_HINT_STATUS: Final = ("When you pause, a part may be circled for you. "
+                                "You can also circle an area on the screen with the mouse.")
 CIRCLE_FIRST_MESSAGE: Final = "Circle an area on the screen with the mouse first."
 PREPARING_STATUS: Final = "No suggestion image is ready yet. The circled area shows one as soon as the next image is done"
 PREPARING_WAIT: Final = "This can take about half a minute."
 NO_SUGGESTION_STATUS: Final = "No suggestion for this area yet. Keep drawing or circle another area on the screen."
 NO_OTHER_STATUS: Final = "No other suggestion for this area yet. Keep drawing or circle another area on the screen."
-HIDE_HINT_STATUS: Final = "Click a suggestion on the screen to hide it, or circle another area with the mouse."
+HIDE_HINT_STATUS: Final = "Click a suggestion on the screen to see another, or right click it to hide it."
 GUIDE_STATUS: Final = "The guide suggests when you pause. Right click a suggestion to hide it, or press Suggest to ask now."
 UNAVAILABLE_STATUS: Final = "Suggestions are unavailable right now. Keep drawing."
 CIRCLE_AGAIN_STATUS: Final = "That circle did not arrive. Circle the area again on the screen with the mouse."
@@ -111,9 +109,13 @@ RECONNECT_WAIT_SECONDS: Final = 8.0  # A tab still open from before a restart re
 OPEN_TAB_SECONDS: Final = 90.0
 NEEDS_CHECK_CLASS: Final = "needs-check"
 
-# The study page's sketch view height and its right column's width in pixels, fixed so nothing moves between conditions.
-STUDY_SKETCH_HEIGHT: Final = 560
-STUDY_CONTROLS_WIDTH: Final = 360
+# The sidebar's width in pixels, which holds every control beside the sketch. ui.css repeats it, and folds the sidebar to
+# a narrow rail.
+SIDEBAR_WIDTH: Final = 340
+
+# A panel icon, like a chat app's, on the button that folds the sidebar to its rail and opens it again.
+FOLD_ICON: Final = ('<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" '
+                    'aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>')
 CAMERA_HEIGHT: Final = 240
 
 
@@ -149,7 +151,7 @@ DrawingSignature: TypeAlias = tuple[str | None, int, bool, int] | None
 
 # Ask before an orientation change restarts an open drawing, which the locked experiment name marks, and send Cancel if declined.
 CONFIRM_ORIENTATION_SCRIPT: Final = """(orientation) => {
-    const open = document.querySelector("#experimenter .locked-field");
+    const open = document.querySelector("#experiment-name.locked-field");
     const message = "Changing the orientation finishes this drawing and starts a new one in the same experiment. Continue?";
     if (open && !window.confirm(message)) return "Cancel";
     window.sketchloop?.markReorienting();
@@ -158,7 +160,7 @@ CONFIRM_ORIENTATION_SCRIPT: Final = """(orientation) => {
 
 # Ask before loading settings while a drawing is open, and send no file if declined.
 CONFIRM_LOAD_SCRIPT: Final = """(name) => {
-    const open = document.querySelector("#experimenter .locked-field");
+    const open = document.querySelector("#experiment-name.locked-field");
     const message = "A drawing is open. Loading settings stops it without finishing it. Continue?";
     return open && !window.confirm(message) ? null : name;
 }"""
@@ -176,7 +178,7 @@ def label_generation_button(paused: bool) -> str:
 
 def build_header_logo() -> str:
     """
-    Embed the packaged light and dark icons for the page header.
+    Embed the packaged light and dark icons for the sidebar's top row.
 
     Returns:
         str: Accessible logo markup with theme-specific image variants.
@@ -189,6 +191,15 @@ def build_header_logo() -> str:
         images.append(f'<img class="logo-{mode}" src="data:image/svg+xml;base64,{encoded}" alt="">')
 
     return '<span id="logo" role="img" aria-label="SketchLoop logo">' + "".join(images) + '</span>'
+
+
+def build_sidebar_brand() -> str:
+    """
+    Build the sidebar's top row: the logo and title, which open a folded sidebar, and the button that folds it to a rail.
+    """
+    return (f'<div class="sidebar-brand"><div class="brand-home" data-sketchloop-sidebar="open">{build_header_logo()}'
+            '<span class="brand-title">SketchLoop</span></div><button type="button" class="fold-button" '
+            f'data-sketchloop-sidebar="toggle" aria-label="Close sidebar" title="Close sidebar">{FOLD_ICON}</button></div>')
 
 
 def pick_rotation(choice: str, use_raw: bool) -> int:
@@ -241,7 +252,8 @@ def describe_preparing(waited_seconds: float) -> str:
     return f"{PREPARING_STATUS}, {waited_seconds:.0f} s so far. {PREPARING_WAIT}"
 
 
-def describe_suggestion_line(candidates: CandidateStatusView, is_fake: bool, waited_seconds: float = 0.0) -> str:
+def describe_suggestion_line(candidates: CandidateStatusView, is_fake: bool, waited_seconds: float = 0.0,
+                             proposes: bool = False) -> str:
     """
     Say what the latest lasso gave, or how to draw one, labelling pieces from the fake generator.
 
@@ -249,6 +261,7 @@ def describe_suggestion_line(candidates: CandidateStatusView, is_fake: bool, wai
         candidates (CandidateStatusView): Hidden candidates' status with the latest lasso outcome.
         is_fake (bool): Whether the fake generator made the candidates.
         waited_seconds (float, optional): Seconds a waiting lasso has waited so far. Defaults to 0.0.
+        proposes (bool, optional): Whether the system circles a part at each pause. Defaults to False.
 
     Returns:
         str: One status line for the participant.
@@ -271,11 +284,11 @@ def describe_suggestion_line(candidates: CandidateStatusView, is_fake: bool, wai
     if visible:
         return f"{FAKE_CANDIDATES_PREFIX} {HIDE_HINT_STATUS}" if is_fake else HIDE_HINT_STATUS
 
-    return LASSO_HINT_STATUS
+    return PROPOSAL_HINT_STATUS if proposes else LASSO_HINT_STATUS
 
 
 def describe_participant_status(view: DrawingView | None, candidates: CandidateStatusView | None = None,
-                                is_fake: bool = False, waited_seconds: float = 0.0) -> str:
+                                is_fake: bool = False, waited_seconds: float = 0.0, proposes: bool = False) -> str:
     """
     Say the drawing's state to the participant in the same words in both conditions, never naming the experiment or condition.
 
@@ -285,6 +298,7 @@ def describe_participant_status(view: DrawingView | None, candidates: CandidateS
             Defaults to None.
         is_fake (bool, optional): Whether the fake generator makes the candidates. Defaults to False.
         waited_seconds (float, optional): Seconds a waiting lasso has waited. Defaults to 0.0.
+        proposes (bool, optional): Whether the system circles a part at each pause. Defaults to False.
 
     Returns:
         str: The participant's status, with the reminder to say when done under any suggestion line.
@@ -299,7 +313,7 @@ def describe_participant_status(view: DrawingView | None, candidates: CandidateS
     if not offers_ai_help(view) or candidates is None:
         return DRAWING_STATUS
 
-    return describe_suggestion_line(candidates, is_fake, waited_seconds)
+    return describe_suggestion_line(candidates, is_fake, waited_seconds, proposes)
 
 
 def estimate_job_progress(job_seconds: float | None, typical_job_seconds: float | None) -> float | None:
@@ -422,7 +436,7 @@ def parse_pointer_payload(payload: str | None) -> PointerGesture | None:
     return None
 
 
-def describe_experimenter_status(view: DrawingView | None, problem: str | None = None) -> str:
+def describe_experimenter_status(view: DrawingView | None, problem: str | None = None, paused: bool = False) -> str:
     """
     Name the experiment, its condition, start time, and state, with a failed suggestion's full line or another problem.
 
@@ -430,12 +444,14 @@ def describe_experimenter_status(view: DrawingView | None, problem: str | None =
         view (DrawingView | None): The latest drawing, or None before the first.
         problem (str | None, optional): A problem to name, such as a suggestion error, or None for the latest failed
             suggestion's line, if any. Defaults to None.
+        paused (bool, optional): Whether suggestions are paused, named while a drawing with AI is open. Defaults to False.
 
     Returns:
         str: One status line for the experimenter, such as "p1_car, without AI, started 10:02, drawing open".
     """
+    # Before the first drawing there is nothing to name, so the status stays empty.
     if view is None:
-        return NO_EXPERIMENT_STATUS
+        return ""
 
     # Name each known part, leaving out a condition or start time the drawing does not have.
     parts = [view.experiment or f"Drawing {view.number}"]
@@ -444,6 +460,8 @@ def describe_experimenter_status(view: DrawingView | None, problem: str | None =
     if view.started_at is not None:
         parts.append(f"started {view.started_at:%H:%M}")
     parts.append("drawing open" if view.is_open else "drawing finished")
+    if paused and offers_ai_help(view):
+        parts.append("suggestions paused")
     status = ", ".join(parts)
 
     # Add the problem, or the latest failed suggestion's line, which the participant sees only in calm words.
@@ -487,8 +505,8 @@ def build_prompt_boxes(view: DrawingView | None) -> tuple[gr.Textbox, gr.Textbox
 
 
 def build_study_drawing_outputs(view: DrawingView | None, candidates: CandidateStatusView | None = None, *,
-                                is_fake: bool = False, clear_sketch: bool = False,
-                                waited_seconds: float = 0.0) -> StudyDrawingOutputs:
+                                is_fake: bool = False, clear_sketch: bool = False, waited_seconds: float = 0.0,
+                                proposes: bool = False, paused: bool = False) -> StudyDrawingOutputs:
     """
     Turn the latest drawing into the study page's statuses, the AI controls, the start inputs, and Finish.
 
@@ -498,6 +516,8 @@ def build_study_drawing_outputs(view: DrawingView | None, candidates: CandidateS
         is_fake (bool, optional): Whether the fake generator makes the candidates. Defaults to False.
         clear_sketch (bool, optional): Empty the sketch view, as after a start or finish. Defaults to False.
         waited_seconds (float, optional): Seconds a waiting lasso has waited. Defaults to 0.0.
+        proposes (bool, optional): Whether the system circles a part at each pause. Defaults to False.
+        paused (bool, optional): Whether suggestions are paused. Defaults to False.
 
     Returns:
         StudyDrawingOutputs: Values for the study drawing components.
@@ -523,9 +543,9 @@ def build_study_drawing_outputs(view: DrawingView | None, candidates: CandidateS
 
     # The status line shows in both conditions, marked while a lasso waits so ui.js keeps its outline.
     pending = shows_ai and candidates is not None and candidates.latest_outcome == RevealOutcome.PREPARING
-    status = gr.Markdown(value=describe_participant_status(view, candidates, is_fake, waited_seconds),
+    status = gr.Markdown(value=describe_participant_status(view, candidates, is_fake, waited_seconds, proposes),
                          elem_classes=[LASSO_PENDING_CLASS] if pending else [])
-    return status, another, sketch_view, name_box, condition, finish, describe_experimenter_status(view)
+    return status, another, sketch_view, name_box, condition, finish, describe_experimenter_status(view, paused=paused)
 
 
 def name_upload_capture(view: DrawingView | None, choice: str, upload_path: str | None) -> UploadCaptureKey | None:
@@ -575,13 +595,14 @@ class ExperimenterPanel:
     """
     The study page's experimenter controls in the sidebar, beside the participant's sketch.
     """
-    panel: gr.Column  # The sidebar, marked while a problem needs a check
+    panel: gr.Column  # The panel in the sidebar, marked while a problem needs a check
     name: gr.Textbox  # Experiment name, which also names the session folder
     condition: gr.Radio  # With AI or without AI, with no default
     initial_prompt: gr.Textbox  # What will be drawn, required at Start and locked gray while the drawing is open
     start: gr.Button  # Starts a study drawing with the name and condition
     finish: gr.Button  # Finishes the open drawing with the current sketch and the prompt box text
     reset: gr.Button  # Reset Suggestions, which clears the open AI drawing's pieces and hidden candidates
+    pause: gr.Button  # Pause or Resume Suggestions, named by what it does next
     status: gr.Markdown  # Experiment, condition, start time, and state
     capture_notice: gr.Markdown  # Hidden current problem, which ui.js shows as a red popup, empty when nothing is wrong
     source: gr.Radio  # Webcam or upload choice
@@ -924,6 +945,7 @@ class SketchPage:
         """
         settings = self.page_settings
         condition = gr.Radio(value=settings.condition, interactive=True, elem_classes=[])
+
         ready = can_start_study_drawing(settings.experiment, settings.condition, settings.initial_prompt, False)
         start = gr.Button(value=label_start_button(settings.condition), interactive=ready, visible=True)
         initial = gr.Textbox(value=settings.initial_prompt or "", interactive=True, elem_classes=[])
@@ -945,7 +967,9 @@ class SketchPage:
         is_fake = self.controller.candidate_generator.identity.is_fake
         waited_seconds = self.measure_lasso_wait(view, candidates)
         start = gr.Button(value=START_LABEL, interactive=False, visible=not is_drawing_open(view))
-        outputs = build_study_drawing_outputs(view, candidates, is_fake=is_fake, waited_seconds=waited_seconds, **options)
+        outputs = build_study_drawing_outputs(view, candidates, is_fake=is_fake, waited_seconds=waited_seconds,
+                                              proposes=self.controller.reveal_params.propose_areas,
+                                              paused=self.controller.generation_paused, **options)
         initial, guidance = build_prompt_boxes(view)
 
         # Before the first drawing, keep the start fields the page settings fill, so a reload does not clear them.
@@ -1045,7 +1069,7 @@ class SketchPage:
         self.report_sketch_change(candidates.sketch_change)
         waited_seconds = self.measure_lasso_wait(view, candidates)
         status = describe_participant_status(view, candidates, self.controller.candidate_generator.identity.is_fake,
-                                             waited_seconds)
+                                             waited_seconds, self.controller.reveal_params.propose_areas)
 
         # Mark a waiting lasso, so ui.js keeps its outline until the suggestion or its absence shows.
         shows_ai = offers_ai_help(view)
@@ -1477,13 +1501,21 @@ class SketchPage:
 
         return (*self.controller.show_hidden_image(0), newest)
 
-    def toggle_generation(self) -> gr.Button:
+    def show_generation_button(self) -> gr.Button:
         """
-        Pause generating suggestion images when running, or resume it when paused, and relabel the button.
+        Name what the pause button does next, which a new drawing resets to Pause, since each starts with suggestions on.
+        """
+        return gr.Button(value=label_generation_button(self.controller.generation_paused))
+
+    def toggle_generation(self) -> tuple[gr.Button, str]:
+        """
+        Pause generating suggestion images when running, or resume it when paused, relabel the button, and name the pause
+        in the experimenter status.
         """
         paused = not self.controller.generation_paused
         self.controller.set_generation_paused(paused)
-        return gr.Button(value=label_generation_button(paused))
+        return gr.Button(value=label_generation_button(paused)), describe_experimenter_status(self.controller.latest_drawing(),
+                                                                                             paused=paused)
 
     def reset_suggestions(self, shown_drawing: DrawingSignature) -> None:
         """
@@ -1523,7 +1555,7 @@ class SketchPage:
 
     def _build_settings_menu(self) -> None:
         """
-        Build the menu ui.js opens from the header's Settings button, with the files to load and the settings page's link.
+        Build the menu ui.js opens from the sidebar's Settings button, with the files to load and the settings page's link.
         """
         switch = self.settings_switch
         names = switch.list_names()
@@ -1541,21 +1573,23 @@ class SketchPage:
         load.click(self.load_settings, file, cover, js=CONFIRM_LOAD_SCRIPT, concurrency_id="session", concurrency_limit=1,
                    show_progress="hidden")
 
+    def _build_header_options(self) -> None:
+        """
+        Build the Settings button, when other settings can be loaded, and the Light and Dark choices.
+        """
+        if self.settings_switch is not None:
+            gr.HTML('<div class="theme-options"><button type="button" popovertarget="settings-menu">Settings</button></div>',
+                    elem_id="settings-button")
+        gr.HTML('<div class="theme-options" role="group" aria-label="Color theme">'
+                '<button type="button" data-sketchloop-theme="light" aria-pressed="false">Light</button>'
+                '<button type="button" data-sketchloop-theme="dark" aria-pressed="false">Dark</button></div>',
+                elem_id="theme-switch")
+
     def _build_layout(self) -> tuple[ParticipantArea, ExperimenterPanel]:
         """
-        Lay out the logo and title, the sketch with the camera and its settings below it, and the experiment sidebar.
+        Lay out the large sketch, and the sidebar beside it with the logo and title, Suggest, the Guidance prompt, and
+        every other control.
         """
-        # Theme-matched branding beside the title.
-        with gr.Row(elem_id="header"):
-            gr.HTML(build_header_logo(), elem_id="logo-box")
-            gr.Markdown("# SketchLoop", elem_id="page-title")
-            if self.settings_switch is not None:
-                gr.HTML('<div class="theme-options"><button type="button" popovertarget="settings-menu">Settings</button></div>',
-                        elem_id="settings-button")
-            gr.HTML('<div class="theme-options" role="group" aria-label="Color theme">'
-                    '<button type="button" data-sketchloop-theme="light" aria-pressed="false">Light</button>'
-                    '<button type="button" data-sketchloop-theme="dark" aria-pressed="false">Dark</button></div>',
-                    elem_id="theme-switch")
         if self.settings_switch is not None:
             self._build_settings_menu()
 
@@ -1565,58 +1599,72 @@ class SketchPage:
         is_webcam = start_source == SketchSource.WEBCAM
         start_rotation = DEFAULT_ROTATION_BY_SOURCE[start_source] if settings.rotation is None else settings.rotation
 
-        with gr.Row(equal_height=True):
-            # The large sketch, with the status ui.js shows from its help icon, then the camera beside its source and rotation.
-            with gr.Column(scale=3):
-                sketch_view = gr.Image(label=OPEN_DRAWING_LABEL, interactive=False, height=STUDY_SKETCH_HEIGHT, buttons=[],
-                                       elem_id="study-sketch-view")
+        # The large sketch, with the status ui.js shows from its help icon.
+        with gr.Row(elem_id="participant"):
+            with gr.Column(scale=1, elem_id="sketch-column"):
+                sketch_view = gr.Image(label=OPEN_DRAWING_LABEL, interactive=False, buttons=[], elem_id="study-sketch-view")
                 status = gr.Markdown(WAITING_STATUS, visible="hidden", elem_id="participant-status")
-                with gr.Row(equal_height=True):
-                    webcam = gr.Image(label="Camera", sources=["webcam"], streaming=True, type="numpy",
-                                      webcam_options=gr.WebcamOptions(mirror=False), height=CAMERA_HEIGHT, elem_id="webcam",
-                                      elem_classes=[f"rotate-{start_rotation}"], visible=is_webcam)
-                    upload = gr.Image(label="Sketch file", sources=["upload"], type="filepath", image_mode=None,
-                                      visible=not is_webcam, height=CAMERA_HEIGHT, elem_id="sketch-file")
-                    with gr.Column(elem_classes="card"):
-                        source = gr.Radio(choices=SOURCE_CHOICES, value=start_source, label="Source")
-                        canvas = self.show_canvas_orientation()
-                        orientation = gr.Radio(choices=["Landscape", "Portrait"], value=canvas.value,
-                                               interactive=canvas.interactive, label="Sketch orientation")
-                        rotation = gr.Dropdown(choices=list(Rotation), value=start_rotation, label="Clockwise rotation",
-                                               elem_id="rotation")
-
-                        # The focus area is dragged on the camera view, and its channel to the server is never shown.
-                        focus_area = gr.Textbox(label="Focus area", visible="hidden", elem_id="focus-area")
-                        focus_change = gr.Textbox(label="Focus area change", visible="hidden", elem_id="focus-area-change")
-                        send_focus = gr.Button("Send focus area", visible="hidden", elem_id="focus-area-send")
-
-            # The experiment sidebar, from the name and condition down to the suggestions, with the fixed info at the end.
-            with gr.Column(scale=1, min_width=STUDY_CONTROLS_WIDTH, elem_id="experimenter", elem_classes="card") as panel:
-                gr.Markdown(f"### {EXPERIMENTER_LABEL}")
-                name = gr.Textbox(value=settings.experiment or "", label="Experiment name", info=EXPERIMENT_NAME_HINT,
-                                  max_lines=1)
-                condition = gr.Radio(choices=CONDITION_CHOICES, value=settings.condition, label="Condition", elem_id="condition")
-                initial_prompt = gr.Textbox(value=settings.initial_prompt or "", label="Initial prompt",
-                                            placeholder=INITIAL_PROMPT_PLACEHOLDER, lines=4, elem_id="initial-prompt")
-                start = gr.Button(label_start_button(settings.condition), interactive=False)
-                guidance_prompt = gr.Textbox(label="Guidance prompt (optional)", placeholder=GUIDANCE_PROMPT_PLACEHOLDER, lines=2,
-                                             visible=False, elem_id="guidance-prompt")
-                another = gr.Button(ANOTHER_LABEL, variant="primary", visible=False, interactive=False,
-                                    elem_id="another-suggestion")
                 progress = gr.HTML("", visible="hidden", elem_id="candidate-progress")
 
                 # The script's lasso and click channel, kept in the page but never shown.
                 gesture = gr.Textbox(label="Gesture", visible="hidden", elem_id="lasso-gesture")
                 send_gesture = gr.Button("Send gesture", visible="hidden", elem_id="lasso-send")
-                experimenter_status = gr.Markdown(NO_EXPERIMENT_STATUS, elem_id="experimenter-status")
-                sketching_light = (gr.HTML(describe_sketching_light(False), visible="hidden", elem_id="sketching-light")
-                                   if self.show_sketching_light else None)
+
+        # The sidebar starts open, and ui.js folds it to a rail on request while it stays mounted, so the camera keeps
+        # streaming. It holds the brand, the page options, the experiment, the suggestions, the drawing's actions, and the
+        # camera with its settings, from the top down.
+        with gr.Sidebar(label=EXPERIMENTER_LABEL, width=SIDEBAR_WIDTH, position=settings.sidebar_side,
+                        elem_id="experimenter-sidebar"):
+            with gr.Column(elem_id="experimenter", elem_classes="card") as panel:
+                # The logo, title, and fold button stay at the top, then the Settings menu and the theme choices.
+                gr.HTML(build_sidebar_brand(), elem_id="sidebar-brand")
+                with gr.Row(elem_id="sidebar-header"):
+                    self._build_header_options()
+                name = gr.Textbox(value=settings.experiment or "", label="Experiment name", info=EXPERIMENT_NAME_HINT,
+                                  max_lines=1, elem_id="experiment-name")
+                condition = gr.Radio(choices=CONDITION_CHOICES, value=settings.condition, label="Condition", elem_id="condition")
+                initial_prompt = gr.Textbox(value=settings.initial_prompt or "", label="Initial prompt",
+                                            placeholder=INITIAL_PROMPT_PLACEHOLDER, lines=4, elem_id="initial-prompt")
+                start = gr.Button(label_start_button(settings.condition), interactive=False)
+                experimenter_status = gr.Markdown("", elem_id="experimenter-status")
+                finish = gr.Button(FINISH_LABEL, variant="stop", interactive=False, visible=False, elem_id="finish-drawing")
+
+                # Suggest and the Guidance prompt, shown only in a drawing with AI.
+                another = gr.Button(ANOTHER_LABEL, variant="primary", visible=False, interactive=False,
+                                    elem_id="another-suggestion")
+                guidance_prompt = gr.Textbox(label="Guidance prompt", placeholder=GUIDANCE_PROMPT_PLACEHOLDER, lines=3,
+                                             visible=False, elem_id="guidance-prompt")
+
                 # Reset and pause share one row, half each.
                 with gr.Row(equal_height=True):
                     reset = gr.Button("\u21ba\ufe0e Reset Suggestions", variant="secondary", elem_id="reset-suggestions", scale=1)
                     pause = gr.Button(label_generation_button(self.controller.generation_paused), variant="secondary",
                                       elem_id="pause-suggestions", scale=1)
-                finish = gr.Button(FINISH_LABEL, variant="stop", interactive=False, visible=False, elem_id="finish-drawing")
+
+                # The camera or sketch file, with its source, the canvas orientation, and the rotation.
+                webcam = gr.Image(label="Camera", sources=["webcam"], streaming=True, type="numpy",
+                                  webcam_options=gr.WebcamOptions(mirror=False), height=CAMERA_HEIGHT, elem_id="webcam",
+                                  elem_classes=[f"rotate-{start_rotation}"], visible=is_webcam)
+                upload = gr.Image(label="Sketch file", sources=["upload"], type="filepath", image_mode=None,
+                                  visible=not is_webcam, height=CAMERA_HEIGHT, elem_id="sketch-file")
+                source = gr.Radio(choices=SOURCE_CHOICES, value=start_source, label="Source")
+                canvas = self.show_canvas_orientation()
+
+                # The orientation and the rotation share one row under one title, since both frame the sketch. The rotation's
+                # label stays for screen readers only.
+                with gr.Row(elem_id="framing-row"):
+                    orientation = gr.Radio(choices=["Landscape", "Portrait"], value=canvas.value,
+                                           interactive=canvas.interactive, label="Sketch orientation and rotation",
+                                           elem_id="orientation")
+                    rotation = gr.Dropdown(choices=list(Rotation), value=start_rotation, label="Rotation", show_label=False,
+                                           elem_id="rotation")
+
+                # The focus area is dragged on the camera view, and its channel to the server is never shown.
+                focus_area = gr.Textbox(label="Focus area", visible="hidden", elem_id="focus-area")
+                focus_change = gr.Textbox(label="Focus area change", visible="hidden", elem_id="focus-area-change")
+                send_focus = gr.Button("Send focus area", visible="hidden", elem_id="focus-area-send")
+                sketching_light = (gr.HTML(describe_sketching_light(False), visible="hidden", elem_id="sketching-light")
+                                   if self.show_sketching_light else None)
                 capture_notice = gr.Markdown(visible="hidden", elem_id="capture-notice")
                 gr.HTML(self.describe_stand_ins(), elem_id="stand-in-warnings")
 
@@ -1633,8 +1681,8 @@ class SketchPage:
         participant = ParticipantArea(sketch_view=sketch_view, guidance_prompt=guidance_prompt, another=another,
                                       progress=progress, gesture=gesture, send_gesture=send_gesture, status=status,
                                       shown_drawing=gr.State(None), shown_help=gr.State(None), shown_progress=gr.State(None))
-        experimenter = ExperimenterPanel(panel=panel, name=name, condition=condition, initial_prompt=initial_prompt, start=start,
-                                         finish=finish, reset=reset,
+        experimenter = ExperimenterPanel(panel=panel, name=name, condition=condition,
+                                         initial_prompt=initial_prompt, start=start, finish=finish, reset=reset, pause=pause,
                                          status=experimenter_status, capture_notice=capture_notice, source=source,
                                          orientation=orientation, rotation=rotation, webcam=webcam, upload=upload,
                                          focus_area=focus_area, sketching_light=sketching_light)
@@ -1642,9 +1690,6 @@ class SketchPage:
         # A focus area dragged on the camera view, or cleared, arrives from ui.js, which asks first during a drawing.
         send_focus.click(self.change_focus_area, focus_change, [focus_area, focus_change], concurrency_id="session",
                          concurrency_limit=1, show_progress="hidden")
-
-        # Pause or resume generating suggestion images, which the button's label names.
-        pause.click(self.toggle_generation, None, pause, show_progress="hidden")
         return participant, experimenter
 
     def _wire_study_events(self, app: gr.Blocks, participant: ParticipantArea, experimenter: ExperimenterPanel) -> None:
@@ -1681,9 +1726,14 @@ class SketchPage:
         start_inputs = [experimenter.name, experimenter.condition, experimenter.initial_prompt]
         for component in start_inputs:
             component.change(self.update_study_start_button, start_inputs, [experimenter.start], show_progress="hidden")
-        starting = experimenter.start.click(self.start_study_drawing, start_inputs, [*state_outputs, experimenter.panel],
-                                           concurrency_id="session", concurrency_limit=1, show_progress="hidden")
+        starting = experimenter.start.click(self.start_study_drawing, start_inputs,
+                                           [*state_outputs, experimenter.panel], concurrency_id="session",
+                                           concurrency_limit=1, show_progress="hidden")
         starting.then(self.show_canvas_orientation, None, [experimenter.orientation], show_progress="hidden")
+        starting.then(self.show_generation_button, None, [experimenter.pause], show_progress="hidden")
+
+        # Pause or resume generating suggestion images, which the button's label and the experimenter status name.
+        experimenter.pause.click(self.toggle_generation, None, [experimenter.pause, experimenter.status], show_progress="hidden")
         progress_outputs = [participant.progress, participant.shown_progress]
         starting.then(self.refresh_progress, [participant.shown_progress], progress_outputs, show_progress="hidden")
 
@@ -1739,6 +1789,7 @@ class SketchPage:
         app.load(self.show_canvas_orientation, None, [experimenter.orientation])
         app.load(self.show_focus_area, None, [experimenter.focus_area])
         app.load(self.restore_study_view, None, state_outputs)
+        app.load(self.show_generation_button, None, [experimenter.pause])
         app.load(self.refresh_progress, [participant.shown_progress], progress_outputs)
         app.unload(self.forget_tab)
 

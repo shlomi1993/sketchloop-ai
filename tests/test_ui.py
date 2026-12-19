@@ -116,6 +116,16 @@ def make_candidate_status(*, lasso: int | None = None, outcome: RevealOutcome | 
 LOWER_LASSO = [[170, 225], [330, 225], [330, 340], [170, 340]]  # Below the sheet's rectangle, where the fake adds a ring
 
 
+def find_container(block: object, container_type: type) -> object | None:
+    """
+    Return the nearest enclosing layout of the given type around a page block, or None when it has none.
+    """
+    parent = getattr(block, "parent", None)
+    while parent is not None and not isinstance(parent, container_type):
+        parent = getattr(parent, "parent", None)
+    return parent
+
+
 @pytest.mark.sanity
 def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     """
@@ -146,18 +156,28 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
                 ui.NO_SUGGESTION_STATUS, f"{ui.FAKE_CANDIDATES_PREFIX} {ui.HIDE_HINT_STATUS}", ui.UNAVAILABLE_STATUS]
     assert lines == expected, f"Unexpected suggestion lines {lines}"
 
-    # Every text about circling names the screen and the mouse, so no participant circles on the paper experts rate.
-    circling = [ui.LASSO_HINT_STATUS, ui.HIDE_HINT_STATUS, ui.NO_SUGGESTION_STATUS, ui.NO_OTHER_STATUS, ui.CIRCLE_FIRST_MESSAGE,
-                ui.CIRCLE_AGAIN_STATUS, LASSO_MESSAGE]
+    # When the system circles parts at pauses, the hint before any piece says so.
+    proposing = ui.describe_participant_status(with_ai, statuses[0], proposes=True)
+    assert proposing == ui.PROPOSAL_HINT_STATUS, f"The hint must mention circled parts, got {proposing!r}"
+
+    # Every text about circling names the screen and the mouse, so no participant circles on the paper experts rate, and the
+    # text about clicking pieces names the screen and the right click that hides one.
+    circling = [ui.LASSO_HINT_STATUS, ui.PROPOSAL_HINT_STATUS, ui.NO_SUGGESTION_STATUS, ui.NO_OTHER_STATUS,
+                ui.CIRCLE_FIRST_MESSAGE, ui.CIRCLE_AGAIN_STATUS, LASSO_MESSAGE]
     vague = [line for line in circling if "screen" not in line or ("mouse" not in line and "Keep drawing" not in line)]
     assert not vague, f"Circling texts must name the screen and the mouse, got {vague}"
+    assert "screen" in ui.HIDE_HINT_STATUS and "right click" in ui.HIDE_HINT_STATUS, f"Bad hide hint {ui.HIDE_HINT_STATUS!r}"
     no_ai = ui.describe_participant_status(without_ai, make_candidate_status(lasso=1, outcome=RevealOutcome.REVEALED))
     assert no_ai == ui.DRAWING_STATUS, f"Without AI no suggestion line may show, got {no_ai!r}"
 
     # The experimenter sees the name, condition, start time, and state.
     experimenter = ui.describe_experimenter_status(without_ai)
     assert experimenter == "p1, without AI, started 10:02, drawing open", f"Unexpected experimenter status {experimenter!r}"
-    assert ui.describe_experimenter_status(None) == ui.NO_EXPERIMENT_STATUS, "No drawing must say how to start one"
+    assert ui.describe_experimenter_status(None) == "", "No drawing must leave the status empty"
+
+    # Paused suggestions are named only in an open drawing with AI.
+    paused = [ui.describe_experimenter_status(view, paused=True) for view in (with_ai, without_ai)]
+    assert paused[0].endswith("drawing open, suggestions paused") and "paused" not in paused[1], f"Bad paused status {paused}"
 
     # Start is enabled only with a name, a condition, an Initial prompt, and no open drawing, and it repeats the condition.
     readiness = [ui.can_start_study_drawing("p1", "ai", "a car", False), ui.can_start_study_drawing("p1", None, "a car", False),
@@ -229,6 +249,7 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     import gradio
 
     from sketchloop import ui
+    from sketchloop.settings import UiSettings
 
     app = ui.SketchPage(controller).build()
     blocks = list(app.blocks.values())
@@ -249,9 +270,9 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     labels = [str(getattr(block, "label", "") or "") for block in blocks]
     assert not built and "Seed" not in labels, f"The study page must not build generation components, found {built}"
 
-    # The header keeps the app title, no settings section is built, and the fake candidate generator is warned about.
+    # The main area has no title, no settings section is built, and the fake candidate generator is warned about.
     texts = [block.value or "" for block in blocks if isinstance(block, gradio.Markdown)]
-    assert "# SketchLoop" in texts and controller.generator.describe() not in texts[0], f"Unexpected header {texts[0]!r}"
+    assert not any("SketchLoop" in text for text in texts), f"The title must sit in the sidebar, got {texts}"
     html = "".join(block.value or "" for block in blocks if isinstance(block, gradio.HTML))
     assert "System settings" not in html and "Pool size" not in html, "The System settings section must be gone"
     warnings = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "stand-in-warnings")
@@ -267,22 +288,66 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     experiment_status = next(block for block in blocks if getattr(block, "elem_id", None) == "experimenter-status")
     assert blocks.index(buttons[ui.FINISH_LABEL]) > blocks.index(experiment_status), "Finish must follow the experiment status"
 
-    # Packaged icons render in both themes, and theme choices live in the header.
-    logo = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "logo-box")
-    assert 'class="logo-light"' in logo.value and 'class="logo-dark"' in logo.value, "Both logo variants must be present"
+    # The sidebar's top row holds the logo in both themes, the title, and the button that folds it to a rail, and the
+    # theme choices sit in the sidebar too.
+    brand = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "sidebar-brand")
+    assert 'class="logo-light"' in brand.value and 'class="logo-dark"' in brand.value, "Both logo variants must be present"
+    assert ">SketchLoop<" in brand.value and 'data-sketchloop-sidebar="toggle"' in brand.value, "Bad sidebar top row"
+    assert "(" not in re.sub(r"<[^>]*>", "", brand.value), "The sidebar's top row must have no parentheses"
     theme = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "theme-switch")
-    assert 'data-sketchloop-theme="dark"' in theme.value, "The header must offer dark mode"
+    assert 'data-sketchloop-theme="dark"' in theme.value, "The sidebar must offer dark mode"
 
     # The Initial prompt can be typed before Start, the Guidance prompt starts hidden, and the condition has no default.
-    prompts = [block for block in blocks if isinstance(block, gradio.Textbox) and "prompt" in str(block.label).lower()]
-    labels = [box.label for box in prompts]
-    assert labels == ["Initial prompt", "Guidance prompt (optional)"], f"Unexpected prompt boxes {labels}"
-    assert prompts[0].placeholder == ui.INITIAL_PROMPT_PLACEHOLDER and prompts[0].interactive is not False, "Bad Initial prompt"
-    assert prompts[1].placeholder == ui.GUIDANCE_PROMPT_PLACEHOLDER and prompts[1].visible is False, "Bad Guidance prompt"
+    prompts = {block.label: block for block in blocks if isinstance(block, gradio.Textbox) and "prompt" in str(block.label)}
+    assert set(prompts) == {"Initial prompt", "Guidance prompt"}, f"Unexpected prompt boxes {set(prompts)}"
+    initial, guidance = prompts["Initial prompt"], prompts["Guidance prompt"]
+    assert initial.placeholder == ui.INITIAL_PROMPT_PLACEHOLDER and initial.interactive is not False, "Bad Initial prompt"
+    assert guidance.placeholder == ui.GUIDANCE_PROMPT_PLACEHOLDER and guidance.visible is False, "Bad Guidance prompt"
     radio_labels = [block.label for block in blocks if isinstance(block, gradio.Radio)]
-    assert radio_labels == ["Source", "Sketch orientation", "Condition"], f"Unexpected choice controls {radio_labels}"
+    assert radio_labels == ["Condition", "Source", "Sketch orientation and rotation"], f"Unexpected choices {radio_labels}"
     conditions = [block for block in blocks if isinstance(block, gradio.Radio) and block.label == "Condition"]
     assert len(conditions) == 1 and conditions[0].value is None, "The condition must have no default"
+
+    # The main area holds only the sketch, and every control, Suggest, the Guidance prompt, and the camera included, sits
+    # in the one sidebar.
+    by_id = {block.elem_id: block for block in blocks if getattr(block, "elem_id", None)}
+    participant = ["study-sketch-view"]
+    experimenter = ["webcam", "sketch-file", "rotation", "condition", "initial-prompt", "finish-drawing", "reset-suggestions",
+                    "pause-suggestions", "experimenter-status", "theme-switch", "stand-in-warnings", "another-suggestion",
+                    "guidance-prompt", "sidebar-brand"]
+    placed = {elem_id: find_container(by_id[elem_id], gradio.Sidebar) is not None for elem_id in participant + experimenter}
+    misplaced = [elem_id for elem_id, in_sidebar in placed.items() if in_sidebar != (elem_id in experimenter)]
+    assert not misplaced, f"Controls on the wrong side of the page: {misplaced}"
+    sidebars = [block for block in blocks if isinstance(block, gradio.Sidebar)]
+    assert len(sidebars) == 1 and sidebars[0].open is True, "One sidebar must start open"
+
+    # The sidebar sits on the left by default and on the right when the settings say so.
+    right_blocks = ui.SketchPage(controller, page_settings=UiSettings(sidebar_side="right")).build().blocks.values()
+    sides = [sidebars[0].position, *(block.position for block in right_blocks if isinstance(block, gradio.Sidebar))]
+    assert sides == ["left", "right"], f"The sidebar must follow the settings' side, got {sides}"
+
+
+@pytest.mark.sanity
+@pytest.mark.usefixtures("no_network")
+def test_pause_names_itself(controller: AppController, sheet_frame: np.ndarray) -> None:
+    """
+    A new drawing offers Pause, and Pause relabels itself and names the pause in the experimenter status.
+    """
+    from sketchloop import ui
+
+    page = ui.SketchPage(controller)
+
+    # A new drawing offers Pause.
+    page.store_frame(np.ascontiguousarray(sheet_frame[:, :, ::-1]))
+    page.start_study_drawing("p1_car", "ai", "a car")
+    assert page.show_generation_button().value == ui.label_generation_button(False), "A new drawing must offer Pause"
+
+    # Pausing relabels the button and names the pause in the experimenter status, and resuming takes both back.
+    button, status = page.toggle_generation()
+    assert button.value == ui.label_generation_button(True) and status.endswith("suggestions paused"), f"Bad pause {status!r}"
+    button, status = page.toggle_generation()
+    assert button.value == ui.label_generation_button(False) and "paused" not in status, f"Bad resume {status!r}"
+    controller.close()
 
 
 @pytest.mark.usefixtures("no_network")

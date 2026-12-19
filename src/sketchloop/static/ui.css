@@ -1,6 +1,7 @@
 /* A calm, neutral layout with one accent color. Every box uses the theme's radius, border, and padding, so edges line up. */
-.gradio-container { width: 100%; max-width: 1440px !important; margin: auto; }
-#header h1 { font-size: 2.2rem; font-weight: 700; letter-spacing: -0.02em; margin: 0; }
+.gradio-container { width: 100%; max-width: 1880px !important; margin: auto; }
+/* Gradio caps the page at 1024 px on narrower screens, which left empty margins beside the sketch. */
+.gradio-container .main.app { max-width: none !important; }
 .card { background: var(--block-background-fill); border: var(--block-border-width) solid var(--block-border-color);
         border-radius: var(--block-radius); padding: var(--block-padding); }
 
@@ -25,17 +26,27 @@
 #webcam .focus-layer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; pointer-events: none; }
 #webcam video { cursor: crosshair; }
 
-/* A tall sketch view filled with the canvas, keeping its shape. */
-#study-sketch-view { min-height: 560px; }
+/* The sketch view takes the canvas's shape, which ui.js reads from the image, as large as the screen's height and the main
+   area's width allow, so the participant reads it at a glance from the paper with no empty frame. */
+#study-sketch-view { --sketch-height: max(360px, calc(100vh - 100px));
+                     width: min(100%, calc(var(--sketch-height) * var(--sketch-aspect, 1.414))); height: auto !important;
+                     aspect-ratio: var(--sketch-aspect, 1.414); margin: 0 auto; }
+#study-sketch-view :is(.image-container, .image-container > button, .image-frame) { width: 100%; height: 100%; }
 #study-sketch-view img { width: 100%; height: 100%; object-fit: contain; }
+
+/* The sketch alone fills the main area, centered when the screen's height limits its width. */
+#participant { flex-wrap: nowrap; align-items: flex-start; justify-content: center; }
+#sketch-column { flex: 1 1 0 !important; min-width: 0 !important; }
 
 /* The lasso layer ui.js puts over the sketch image in an open drawing with AI. */
 #study-sketch-view .lasso-layer { position: absolute; z-index: 5; cursor: crosshair; touch-action: none; }
 #experimenter-status { color: var(--body-text-color-subdued); }
 
-/* A start field locked during a drawing, gray but readable, showing the open drawing's name. ui.py sets the class. */
-#experimenter .locked-field :is(input, textarea) { color: var(--body-text-color-subdued);
-                                                   background: var(--background-fill-secondary); cursor: default; }
+/* A locked start field keeps the normal text color, and its tinted background shows that it cannot be changed. ui.py sets
+   the class. */
+#experimenter .locked-field :is(input, textarea) { color: var(--body-text-color); -webkit-text-fill-color: var(--body-text-color);
+                                                   opacity: 1; cursor: default;
+                                                   background: color-mix(in srgb, var(--body-text-color) 9%, var(--input-background-fill)); }
 #experimenter .locked-field :is(input, textarea)::placeholder { color: var(--body-text-color-subdued); opacity: 1; }
 
 /* A locked condition keeps the open drawing's choice marked, in the same gray. */
@@ -85,8 +96,8 @@
     #study-sketch-view .sketching-lamp, #study-sketch-view .sketching-lamp::after { transition: none; }
 }
 
-/* A current problem shows as a red popup at the top right, clear of Finish and Record, until it clears or is closed. */
-#problem-popup { position: fixed; right: 24px; top: 24px; z-index: 1000; display: flex; align-items: flex-start; gap: 12px;
+/* A current problem shows as a red popup at the bottom right, clear of Suggest and the sidebar, until it clears or is closed. */
+#problem-popup { position: fixed; right: 24px; bottom: 24px; z-index: 1000; display: flex; align-items: flex-start; gap: 12px;
                  max-width: min(420px, calc(100vw - 48px)); padding: 12px 14px 12px 16px;
                  border: 1px solid #ef4444; border-left-width: 6px; border-radius: var(--block-radius);
                  background: var(--block-background-fill); color: #dc2626; box-shadow: var(--shadow-drop-lg); }
@@ -95,18 +106,27 @@
 #problem-popup p { margin: 0; }
 #problem-popup button { flex: 0 0 auto; border: none; background: none; color: inherit; font-size: 1.2rem; line-height: 1;
                         cursor: pointer; }
+/* While a drawing is open, which the locked name marks, the participant cannot close the popup. */
+body:has(#experiment-name.locked-field) #problem-popup button { display: none; }
 
 /* The hidden status, problem, progress, and gesture fields take no room, so no empty gap shows. ui.js still reads them. */
 :is(#participant-status, #capture-notice, #candidate-progress, #lasso-send), #experimenter .form:has(> #lasso-gesture) { display: none !important; }
 
-/* The sidebar's edge turns red while a problem needs a check. ui.py sets the class. */
-#experimenter.needs-check { border-left: 6px solid var(--error-border-color); }
+/* The sidebar's inner edge turns red while a problem needs a check, and on the folded rail its open button turns solid red
+   too. ui.py sets the class. */
+#experimenter-sidebar:has(#experimenter.needs-check)::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0;
+                                                              width: 5px; z-index: 100; background: #dc2626; }
+#experimenter-sidebar.right:has(#experimenter.needs-check)::after { right: auto; left: 0; }
+html.sidebar-folded #experimenter-sidebar:has(#experimenter.needs-check) .fold-button { border-color: #dc2626 !important;
+                                                                                         background: #dc2626 !important;
+                                                                                         color: #fff !important; }
 
-/* Theme-matched packaged icons beside the page title. */
-#header { align-items: center; gap: 12px; flex-wrap: nowrap; }
-#logo-box { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
-/* Cropped to the drawing and raised so the loop centers on the title while the star rises above it. */
-#logo { width: 58px; height: 34px; display: block; position: relative; top: -4px; }
+/* With the sidebar on the right, the problem popup moves to the bottom left, clear of it. */
+body:has(#experimenter-sidebar.right) #problem-popup { right: auto; left: 24px; }
+
+/* Theme-matched packaged icons beside the title, cropped to the drawing and raised so the loop centers on the title while the
+   star rises above it. */
+#logo { width: 46px; height: 28px; display: block; position: relative; top: -3px; }
 #logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
 #logo .logo-dark { display: none; }
 .dark #logo .logo-light { display: none; }
@@ -116,31 +136,69 @@
 .settings-warning { font-size: 12px; padding: 8px 10px; border-left: 3px solid #d97706; border-radius: 4px;
                     background: var(--background-fill-secondary); color: var(--body-text-color); }
 
-/* Stack sidebar content without wrapping into horizontal columns, and scroll only vertically. */
-#experimenter { display: flex; flex-direction: column; flex-wrap: nowrap; min-height: 0;
-                max-height: calc(560px + 240px + var(--layout-gap, 16px)); overflow-y: auto; overflow-x: hidden;
-                scrollbar-gutter: stable; overscroll-behavior-y: contain;
-                scrollbar-width: thin; scrollbar-color: var(--block-border-color) transparent; }
-/* Match the sidebar scrollbar to the theme in browsers using WebKit scrollbar styling. */
-#experimenter::-webkit-scrollbar { width: 8px; }
-#experimenter::-webkit-scrollbar-track { background: transparent; }
-#experimenter::-webkit-scrollbar-thumb { background: var(--block-border-color); border: 2px solid transparent;
-                                       background-clip: padding-box; border-radius: 8px; }
-#experimenter::-webkit-scrollbar-thumb:hover { background-color: var(--body-text-color-subdued); }
+/* Stack the experimenter panel's content in one column. The sidebar around it scrolls, with a thin themed bar. */
+#experimenter { display: flex; flex-direction: column; flex-wrap: nowrap; min-height: 0; overflow-x: clip; }
 #experimenter > * { flex-shrink: 0; min-width: 0; max-width: 100%; box-sizing: border-box; }
+#experimenter-sidebar .sidebar-content { padding: 0 12px 12px; scrollbar-width: thin;
+                                         scrollbar-color: var(--block-border-color) transparent; }
 
-/* A stacked sidebar retains a usable height on smaller screens. */
-@media (max-width: 899px) {
-    #experimenter { max-height: 80vh; }
-}
+/* The sidebar folds to a narrow rail, like a chat app's, by a class ui.js keeps on the page in this browser only. It stays in
+   place and mounted on its side, so the camera keeps streaming, and Gradio's own toggle is hidden. The width repeats
+   SIDEBAR_WIDTH in ui.py, and the main area starts after the sidebar with no title of its own. */
+:root { --sidebar-now: 340px; }
+html.sidebar-folded { --sidebar-now: 60px; }
+#experimenter-sidebar.sidebar { left: 0 !important; width: var(--sidebar-now) !important; transform: none !important;
+                                overflow: hidden; transition: width 0.2s ease; }
+#experimenter-sidebar.sidebar.right { left: auto !important; right: 0 !important; }
+#experimenter-sidebar .toggle-button { display: none !important; }
+#experimenter-sidebar .sidebar-content { width: 340px; min-width: 340px; box-sizing: border-box; }
+.gradio-container .main.app:has(#experimenter-sidebar:not(.right)) { padding-left: 0 !important; }
+.gradio-container .main.app:has(#experimenter-sidebar.right) { padding-right: 0 !important; }
+.wrap.sidebar-parent:has(#experimenter-sidebar:not(.right)) { padding-left: calc(var(--sidebar-now) + 24px) !important; }
+.wrap.sidebar-parent:has(#experimenter-sidebar.right) { padding-right: calc(var(--sidebar-now) + 24px) !important; }
+.wrap.sidebar-parent:has(#experimenter-sidebar) { transition: padding 0.2s ease; }
+
+/* Folded, only the logo and the open button show on the rail, and the rest fades out but keeps running. */
+html.sidebar-folded #experimenter > :not(#sidebar-brand) { opacity: 0; pointer-events: none; }
+html.sidebar-folded #experimenter-sidebar .sidebar-content { overflow: hidden; }
+
+/* The top row stays in view while the sidebar scrolls, with the logo and title, and the fold button on the side facing the
+   sketch, so a right sidebar puts it first. */
+#experimenter #sidebar-brand { position: sticky; top: 0; z-index: 50; padding: 12px 0 4px !important;
+                               background: var(--background-fill-secondary) !important; }
+#sidebar-brand .html-container { padding: 0 !important; }
+.sidebar-brand { display: flex; align-items: center; gap: 8px; }
+.brand-home { display: flex; align-items: center; gap: 10px; margin-right: auto; min-width: 0; }
+.right .fold-button { order: -1; }
+.brand-title { font-size: 1.45rem; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; color: var(--body-text-color); }
+.fold-button { display: grid; place-items: center; flex: 0 0 auto; width: 36px; height: 36px; padding: 0;
+               border: 1px solid transparent; border-radius: 8px; background: transparent;
+               color: var(--body-text-color-subdued); cursor: pointer; }
+.fold-button:hover { background: var(--block-background-fill); border-color: var(--block-border-color); }
+.fold-button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+/* Gradio also copies each rule under its own container, which outranks the folded rules below, hence !important. */
+html.sidebar-folded .sidebar-brand { width: 36px !important; flex-direction: column !important; gap: 10px !important; }
+html.sidebar-folded .brand-home { margin: 0 !important; cursor: pointer; }
+html.sidebar-folded .brand-title { display: none !important; }
+html.sidebar-folded .right .fold-button { order: 0 !important; }
+html.sidebar-folded #logo { width: 36px !important; height: 22px !important; top: 0 !important; }
+
+/* The panel fills the sidebar with no box of its own. */
+#experimenter.card { padding: 0; border: none; border-radius: 0; background: transparent; }
+
+/* The Settings button and the theme choices share the row under the title. */
+#sidebar-header { flex-wrap: nowrap !important; align-items: center; gap: 8px; }
+#sidebar-header > * { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
+#sidebar-header > :first-child { margin-right: auto; }
+#sidebar-header .html-container { padding: 0 !important; }
+#sidebar-header .theme-options button { padding: 6px 9px; }
 
 /* Separate form fields consistently while keeping each label close to its own input. */
 #experimenter { gap: 18px; }
 #experimenter .form { display: flex; flex-direction: column; gap: 18px; }
 #experimenter-status { margin-top: 4px; }
 
-/* Keep the theme selector in the header, using the same palette and clear keyboard focus in either mode. */
-#page-title { flex: 1 1 auto !important; min-width: 0 !important; }
+/* Keep the theme selector in the sidebar, using the same palette and clear keyboard focus in either mode. */
 :is(#theme-switch, #settings-button) { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
 .theme-options { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--block-border-color);
                  border-radius: 10px; background: var(--block-background-fill); }
@@ -150,7 +208,7 @@
                                             color: var(--button-primary-text-color); }
 .theme-options button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 
-/* The settings menu opens over the page from the header, and ui.js places it under its button. */
+/* The settings menu opens over the page from the sidebar, and ui.js places it under its button. */
 #settings-menu { position: fixed; inset: auto; width: 300px; min-width: 0 !important; margin: 0; padding: 16px; gap: 14px;
                  overflow: visible; border: 1px solid var(--block-border-color); border-radius: 12px;
                  background: var(--block-background-fill); color: var(--body-text-color);
@@ -164,14 +222,22 @@
                                     text-align: center; font-size: 1.1rem; background: var(--body-background-fill); }
 
 @media (max-width: 480px) {
-    #header { gap: 8px; }
-    #header h1 { font-size: 1.5rem; }
     .theme-options button { padding: 7px 8px; font-size: 12px; }
 }
 
-/* The rotation dropdown only needs room for three digits. */
-#rotation { flex: 0 0 auto !important; width: 9rem !important; min-width: 0 !important;
-            align-self: flex-start !important; margin-left: 0 !important; margin-right: auto !important; }
+/* Landscape, Portrait, and the rotation are three equal boxes under the orientation's title, on a grid of three columns
+   where the orientation spans two. Gradio wraps both fields in one form box, which the panel otherwise stacks. */
+#framing-row > .form { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px !important;
+                       align-items: end; }
+#framing-row > .form > * { min-width: 0 !important; width: auto !important; }
+#orientation { grid-column: span 2; overflow: visible !important; }
+#orientation [data-testid="block-info"] { white-space: nowrap; overflow: visible; }
+#orientation :has(> label > input[type="radio"]) { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr));
+                                                   gap: 8px; }
+#orientation label:has(> input[type="radio"]) { justify-content: center; box-sizing: border-box; height: 40px; margin: 0;
+                                                padding-inline: 6px !important; }
+#rotation :is(.wrap, .wrap-inner) { box-sizing: border-box; height: 40px; min-height: 0; }
+#rotation input { text-align: center; }
 
 
 /* Reset and pause suggestions share one row, half each, even where the sidebar stacks its other content. */

@@ -8,7 +8,7 @@ This plan turns the System Implementation items of the owner's next steps into w
 
 | Topic | Decision |
 | --- | --- |
-| With AI condition | Both kinds of suggestion are on. The system circles and reveals a part on its own at a pause, and the participant can still circle an area with the mouse and click a piece for the next suggestion. |
+| With AI condition | The participant circles an area with the mouse and clicks a piece for the next suggestion. System loops at a pause were first chosen, then turned off by default at the owner's request, and stay available as `[candidates] propose_areas`. |
 | What counts as a pause for a proposal | About 4 s without stroke changes, which reads as considering what to draw next. The shorter 1.75 s settle still drives generation. |
 | A system loop's lifetime | It stays while the person draws, so they can glance back and copy it, and the next system loop replaces it. At most one system loop shows at a time. |
 | A lasso piece's lifetime | It stays until the participant's next lasso replaces it. At most one lasso piece and one system loop show at a time. |
@@ -21,8 +21,7 @@ This plan turns the System Implementation items of the owner's next steps into w
 | Topic | Decision |
 | --- | --- |
 | Screen | One monitor shared by the participant and the experimenter, so experimenter controls must be compact and out of the participant's way. |
-| Task choice | The experimenter picks one of the four objects, car, motorcycle, ship, or airplane, with the participant code. This fills the object's fixed detailed Initial prompt and names the experiment, such as `p1_car`. The prompts live in `configs/study.toml`. |
-| Initial prompts | One fixed prompt per object, used for every participant, that names the object's usual parts. |
+| Task choice | The experimenter types the experiment name and the Initial prompt for each drawing, as before. The page is a sketching tool used again and again, not a guide through the study, so it offers no object list or fixed prompts. An object picker with fixed prompts was built and then dropped at the owner's request. |
 | Generator | `sketch-to-image` in quality mode with `sketch-image-v6`, frozen in `configs/study.toml` and recorded in an ADR. |
 
 ### Smaller rules
@@ -51,14 +50,13 @@ Find and fix the Linux-only failure of `scripts/check.py --all` that failed runs
 
 ### 2. Study setup
 
-- **Objects:** a `[study]` table of the four objects and their prompts in `configs/study.toml`, and an object choice on the experimenter panel that fills the prompt and the experiment name. Free text stays available in `configs/debug.toml`.
-- **Freeze:** turn on proposals and freeze the generator, mode, and prompt template in `configs/study.toml`, and record them in an ADR. Check a fresh install from the lock in a clean folder.
+- **Freeze:** move proposals out of `[debug]`, off by default, and freeze the generator, mode, prompt template, and package versions in `configs/study.toml`, and record them in an ADR. Check a fresh install from the lock in a clean folder.
 - **Summary and export:** `study summary` counts system loops and lassos apart, with their follow results, and the export is unchanged.
-- **Study guide:** update `docs/STUDY-GUIDE.md` for the object choice, both kinds of suggestion, Pause, Reset, and the problem popup.
+- **Study guide:** update `docs/STUDY-GUIDE.md` for the sidebar, both kinds of suggestion, Pause, Reset, and the problem popup.
 
 ### 3. Page layout for one shared screen
 
-Move Source and Camera into the experimenter sidebar, which folds away during a drawing, so the participant sees only the sketch view, the Suggest button, the Guidance prompt, and the help icon. The `frontend-developer` builds it and the `ux-reviewer` reviews it as a participant and as an experimenter, in headless Chrome at the study monitor's size.
+Move every control into one sidebar, open by default, with Suggest and the Guidance prompt in it, so the main area shows only the large sketch view and its help icon. A sidebar that folded at Start was built first and changed at the owner's request. The `frontend-developer` builds it and the `ux-reviewer` reviews it as a participant and as an experimenter, in headless Chrome at the study monitor's size.
 
 ### 4. Cleanup pass
 

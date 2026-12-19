@@ -50,7 +50,46 @@ window.sketchloop = {
         });
     },
 
-    // Make the settings menu a popup the header's button opens below itself, listing the files anew each time.
+    // Fold the sidebar to its rail or open it, keeping the choice in this browser only. Folding only narrows the sidebar, so
+    // the camera inside it keeps streaming.
+    initializeSidebar() {
+        try {
+            this.sidebarFolded = localStorage.getItem("sketchloop.sidebar") === "folded";
+        } catch {
+            this.sidebarFolded = false;
+        }
+        const apply = () => {
+            document.documentElement.classList.toggle("sidebar-folded", this.sidebarFolded);
+            this.syncSidebarControls();
+        };
+        apply();
+
+        // The fold button toggles the sidebar, and the logo opens it from the rail.
+        document.addEventListener("click", event => {
+            const control = event.target.closest?.("[data-sketchloop-sidebar]");
+            if (!control || (control.dataset.sketchloopSidebar === "open" && !this.sidebarFolded)) return;
+            this.sidebarFolded = !this.sidebarFolded;
+            try {
+                localStorage.setItem("sketchloop.sidebar", this.sidebarFolded ? "folded" : "open");
+            } catch {
+                // Keep the choice for this page when browser storage is unavailable.
+            }
+            apply();
+        });
+    },
+
+    // Name what the fold button does next. The sidebar can mount after this script, so the page watcher calls this too.
+    syncSidebarControls() {
+        const label = this.sidebarFolded ? "Open sidebar" : "Close sidebar";
+        document.querySelectorAll(".fold-button").forEach(button => {
+            if (button.title === label) return;
+            button.title = label;
+            button.setAttribute("aria-label", label);
+            button.setAttribute("aria-expanded", String(!this.sidebarFolded));
+        });
+    },
+
+    // Make the settings menu a popup the sidebar's button opens below itself, listing the files anew each time.
     syncSettingsMenu() {
         const menu = document.getElementById("settings-menu");
         if (!menu || menu.popover) return;
@@ -59,7 +98,7 @@ window.sketchloop = {
             if (event.newState !== "open") return;
             const button = document.querySelector("#settings-button button").getBoundingClientRect();
             menu.style.top = `${button.bottom + 10}px`;
-            menu.style.right = `${document.documentElement.clientWidth - button.right}px`;
+            menu.style.left = `${Math.max(8, Math.min(button.left, window.innerWidth - 316))}px`;
             document.getElementById("settings-refresh")?.click();
         });
     },
@@ -442,7 +481,7 @@ window.sketchloop = {
 
     // Ask before a change restarts an open drawing, which the locked experiment name marks, then send it, or null to clear.
     requestFocus(area) {
-        const open = document.querySelector("#experimenter .locked-field");
+        const open = document.querySelector("#experiment-name.locked-field");
         const message = "Changing the focus area finishes this drawing and starts a new one in the same experiment. Continue?";
         if (open && !window.confirm(message)) {
             this.drawFocus();
@@ -492,6 +531,15 @@ window.sketchloop = {
             svg.innerHTML = shapes;
             svg.dataset.icon = id;
         });
+    },
+
+    // Give the sketch view the shape of the image it shows, so its frame fits the canvas with no empty bands.
+    syncSketchAspect() {
+        const view = document.getElementById("study-sketch-view");
+        const image = view?.querySelector("img");
+        if (!image?.naturalWidth) return;
+        const aspect = (image.naturalWidth / image.naturalHeight).toFixed(3);
+        if (view.style.getPropertyValue("--sketch-aspect") !== aspect) view.style.setProperty("--sketch-aspect", aspect);
     },
 
     // Put a help icon on the sketch view that opens the participant's status in a popup, closed by a second press, Escape,
@@ -584,7 +632,8 @@ window.sketchloop = {
         popup.textContent = status;
     },
 
-    // Show a current problem as a red popup at the top right until it clears or is closed, and again when it changes.
+    // Show a current problem as a red popup in the bottom corner away from the sidebar until it clears or is closed, and again
+    // when it changes.
     showProblem() {
         const problem = document.querySelector("#capture-notice .prose")?.textContent.trim() ?? "";
         if (problem === this.shownProblem) return;
@@ -632,7 +681,9 @@ window.sketchloop = {
             if (isVisible && !wasVisible && window.sketchloopAutostartRecord !== false) this.startWebcam();
             wasVisible = isVisible;
             this.syncThemeControls();
+            this.syncSidebarControls();
             this.syncSettingsMenu();
+            this.syncSketchAspect();
             this.syncLassoLayer();
             this.syncFocusLayer();
         }, 500);
@@ -641,5 +692,6 @@ window.sketchloop = {
 
 // Gradio adds this script after the page's load event, so start watching now.
 window.sketchloop.initializeTheme();
+window.sketchloop.initializeSidebar();
 window.sketchloop.watchWebcam();
 window.sketchloop.watchStatus();
