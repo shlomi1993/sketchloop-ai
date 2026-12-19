@@ -15,9 +15,14 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Final
 
+from sketchloop.backends.fake import FakeGenerator
+from sketchloop.capture import CapturedSketch
+from sketchloop.domain import SketchSource
 from sketchloop.experiments import (DRAWINGS_FOLDER, EXPORT_CODE_ALPHABET, EXPORT_CODE_LENGTH, EXPORT_FILE, KEY_COLUMNS, KEY_FILE,
-                                    ExportError, export_study_drawings, make_export_code)
+                                    DrawingEnd, DrawingStudy, ExportError, FolderStore, StudyCondition, export_study_drawings,
+                                    make_export_code)
 from sketchloop.experiments.study_export import reencode_png
+from sketchloop.session import SketchSession
 
 
 STUDY_EXPERIMENTS: Final = ("p1_car", "p2_car", "p3_car", "p4_car", "p6_car", "p7_car", "p8_car")
@@ -118,6 +123,27 @@ def test_export_writes_blinded_drawings_and_a_key(study_runs: Path, tmp_path: Pa
     counts = (record["schema_version"], record["exported"], record["missing"], record["passed_over"], record["match"])
     assert counts == (1, 2, 5, 3, "*"), f"Unexpected export record {record}"
     assert record["skipped"] == list(export.skipped), f"Expected the skipped line in {record}"
+
+
+def test_restarted_drawing_is_counted_apart_from_missing_ones(tmp_path: Path, sheet_capture: CapturedSketch) -> None:
+    """
+    A drawing a restart ended is listed as restarted, not missing, and the drawing that continues its task is exported.
+    """
+    # One experiment whose first drawing was restarted and whose second was finished with a final frame.
+    runs = tmp_path / "runs"
+    session = SketchSession(FakeGenerator(), FolderStore(runs), name="p5_car")
+    for end in (DrawingEnd.RESTARTED, DrawingEnd.FINISHED):
+        drawing = session.start_drawing(None, canvas_width=512, canvas_height=360, save_interval_seconds=2.0,
+                                        initial_prompt="a car", study=DrawingStudy(condition=StudyCondition.NO_AI))
+        drawing.finish(sheet_capture if end == DrawingEnd.FINISHED else None, source=SketchSource.UPLOAD, end=end, prompt="")
+    export_study_drawings(runs, tmp_path / "export")
+
+    # The key and the export record keep the restarted drawing apart from the missing ones.
+    statuses = [(row["drawing"], row["status"]) for row in read_key(tmp_path / "export")]
+    assert statuses == [("1", "restarted"), ("2", "exported")], f"Unexpected statuses {statuses}"
+    record = json.loads((tmp_path / "export" / EXPORT_FILE).read_bytes())
+    counts = (record["exported"], record["missing"], record["restarted"])
+    assert counts == (1, 0, 1), f"Expected one exported and one restarted drawing, got {record}"
 
 
 def test_match_limits_the_export_into_an_empty_folder(study_runs: Path, tmp_path: Path) -> None:

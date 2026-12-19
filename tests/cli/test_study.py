@@ -18,7 +18,7 @@ from sketchloop.capture import CapturedSketch
 from sketchloop.cli import main
 from sketchloop.cli.study import GIT_MISSING_NOTE, HANDOVER_NOTE, OUTSIDE_GIT_NOTE, check_ignored_by_git
 from sketchloop.domain import SketchSource
-from sketchloop.experiments import KEY_FILE, DrawingStudy, ExportError, FolderStore, RevealRequest, StudyCondition
+from sketchloop.experiments import KEY_FILE, DrawingEnd, DrawingStudy, ExportError, FolderStore, RevealRequest, StudyCondition
 from sketchloop.session import SketchSession
 
 
@@ -47,7 +47,7 @@ def test_export_command_refuses_prints_and_defaults(study_runs: Path, tmp_path: 
     # The export succeeds outside Git, saying the check was skipped, and prints the counts and every missing reason.
     assert exit_code == 0, f"Expected success, got {exit_code}: {output}"
     assert OUTSIDE_GIT_NOTE in output, f"Expected the skipped Git check in {output}"
-    assert "Exported 2 drawings to" in output and "5 missing." in output, f"Missing counts in {output}"
+    assert "Exported 2 drawings to" in output and "5 missing, 0 restarted." in output, f"Missing counts in {output}"
     assert "Missing: p3_car drawing 1: not finished: the server stopped during it" in output, f"Missing reason in {output}"
     assert "Missing: p8_car drawing 1: final canvas is missing or changed" in output, f"Missing reason in {output}"
 
@@ -128,12 +128,17 @@ def test_summary_prints_one_row_per_study_drawing(
     """
     monkeypatch.setenv("COLUMNS", "220")
     reveal_open_candidate(study_runs, sheet_capture, make_pool(sheet_capture, (5,)))
+    restarted = SketchSession(FakeGenerator(), FolderStore(study_runs), name="p5_car")
+    restarted.start_drawing(None, canvas_width=512, canvas_height=360, save_interval_seconds=2.0, initial_prompt="a car",
+                            study=DrawingStudy(condition=StudyCondition.NO_AI)).finish(None, end=DrawingEnd.RESTARTED)
     exit_code, output = run_study(["summary", "--runs-dir", str(study_runs)], capsys)
 
     # Each study drawing has one row, and p1's row has its condition, counts, prompt origins, and final drawing.
     assert exit_code == 0, f"Expected success, got {exit_code}: {output}"
     rows = re.findall(r"(p\d_car) 1 with", output)
-    assert rows == ["p0_car", "p1_car", "p2_car", "p3_car", "p4_car", "p6_car", "p7_car", "p8_car"], f"Unexpected rows {rows}"
+    expected_rows = ["p0_car", "p1_car", "p2_car", "p3_car", "p4_car", "p5_car", "p6_car", "p7_car", "p8_car"]
+    assert rows == expected_rows, f"Unexpected rows {rows}"
+    assert re.search(r"p5_car 1 without AI restarted \d+ s", output), f"A restarted drawing must say so in {output}"
     first_row = r"p1_car 1 with AI finished \d+ s 3 1/0 1/0/0 not recorded not recorded not recorded 1 0/1/0 edited yes"
     assert re.search(first_row, output), f"Unexpected p1_car row in {output}"
     second_row = r"p2_car 1 without AI finished \d+ s 1 0/0 0/0/0 0/0/0/0 0/0/0 0/0/0 0 0/0/0 typed yes"
@@ -147,6 +152,7 @@ def test_summary_prints_one_row_per_study_drawing(
     assert "* includes a result computed by summary from an open window, not recorded." in output, f"Missing note in {output}"
     assert "p4_car drawing 1 has no final drawing: finished without a final frame" in output, f"Missing reason in {output}"
     assert "Skipped p9_broken" in output and "Passed over 3 runs-folder entries" in output, f"Missing notes in {output}"
+    assert "Problem in p8_car:" in output and "does not match its recorded checksum" in output, f"Missing problem in {output}"
 
     # Without a legacy drawing listed, the stroke and prompt suggestion columns are left out.
     _, newer = run_study(["summary", "--runs-dir", str(study_runs), "--match", "p2_*"], capsys)

@@ -44,6 +44,7 @@ STATE_WORDS: Final[dict[DrawingEnd | None, str]] = {
     None: "not finished",
     DrawingEnd.FINISHED: "finished",
     DrawingEnd.NEW_SESSION: "new session",
+    DrawingEnd.RESTARTED: "restarted",
 }
 
 
@@ -117,6 +118,17 @@ def print_search_notes(skipped: tuple[str, ...], passed_over: int, console: Cons
         console.print(f"Passed over {passed_over} runs-folder entries without study drawings.")
 
 
+def print_file_problems(found: FoundStudyDrawings, console: Console) -> None:
+    """
+    Name each missing or changed file and each interrupted drawing in the listed experiments' folders.
+    """
+    # Each session once, in the order listed, with every problem its loading found.
+    sessions = {saved.folder: saved for saved, _ in found.drawings}
+    for saved in sessions.values():
+        for problem in saved.problems:
+            console.print(f"Problem in {saved.folder.name}: {problem}", style="yellow", markup=False, soft_wrap=True)
+
+
 def print_export(export: StudyExport, console: Console) -> None:
     """
     Print export counts, output location, and missing drawings.
@@ -131,8 +143,9 @@ def print_export(export: StudyExport, console: Console) -> None:
     # Give the counts and where the drawings are, then each missing drawing with its reason.
     exported = [entry for entry in export.entries if entry.status == ExportStatus.EXPORTED]
     missing = [entry for entry in export.entries if entry.status == ExportStatus.MISSING]
+    restarted = sum(entry.status == ExportStatus.RESTARTED for entry in export.entries)
     drawings_folder = (export.folder / DRAWINGS_FOLDER).as_posix()
-    summary = f"Exported {len(exported)} drawings to {drawings_folder}, {len(missing)} missing."
+    summary = f"Exported {len(exported)} drawings to {drawings_folder}, {len(missing)} missing, {restarted} restarted."
     console.print(summary, markup=False, soft_wrap=True)
     for entry in missing:
         console.print(f"Missing: {entry.experiment} drawing {entry.drawing}: {entry.reason}", style="yellow", markup=False,
@@ -358,7 +371,7 @@ def print_summary(found: FoundStudyDrawings, console: Console) -> None:
     console.print(table)
 
     # Explain computed results, then say why each final drawing is missing.
-    results_columns = [SUMMARY_COLUMNS.index(column) for column in (RESULTS_COLUMN, REVEAL_RESULTS_COLUMN)]
+    results_columns = [SUMMARY_COLUMNS.index(column) for column in (RESULTS_COLUMN, REVEAL_RESULTS_COLUMN, LOOP_RESULTS_COLUMN)]
     if any(row[column].endswith(COMPUTED_MARK) for row in rows for column in results_columns):
         console.print(COMPUTED_NOTE)
     for line in missing:
@@ -381,6 +394,7 @@ def summarize_study(args: argparse.Namespace, console: Console) -> None:
     found = find_study_drawings(runs_dir, args.match)
     if found.drawings:
         print_summary(found, console)
+        print_file_problems(found, console)
     else:
         console.print(f"No study drawings in {runs_dir.as_posix()} match {args.match!r}.", markup=False, soft_wrap=True)
     print_search_notes(found.skipped, found.passed_over, console)

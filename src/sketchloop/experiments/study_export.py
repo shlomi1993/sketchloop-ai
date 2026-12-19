@@ -52,10 +52,11 @@ class ExportError(SketchLoopError, RuntimeError):
 
 class ExportStatus(StrEnum):
     """
-    Whether a study drawing was exported or is missing.
+    Whether a study drawing was exported, is missing, or was restarted, so a later drawing continues its task.
     """
     EXPORTED = "exported"
     MISSING = "missing"
+    RESTARTED = "restarted"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -67,7 +68,7 @@ class ExportEntry:
     experiment: str  # Experiment name, which is the session folder's name
     drawing: int  # Drawing number in the session
     condition: StudyCondition  # Condition recorded on the drawing
-    status: ExportStatus  # exported or missing
+    status: ExportStatus  # exported, missing, or restarted
     reason: str | None  # Why it is missing, None when exported
     final_capture: int | None  # Number of the final capture, None when there is none
     source: str | None  # Final canvas path relative to the runs folder, None when there is none
@@ -221,7 +222,8 @@ def plan_export_entry(saved: SavedSession, record: DrawingRecord) -> tuple[Expor
                         reason=reason, final_capture=record.final_capture, source=source,
                         source_sha256=canvas.sha256 if canvas else None, exported_sha256=None)
     if reason is not None:
-        return entry, None
+        status = ExportStatus.RESTARTED if record.end == DrawingEnd.RESTARTED else ExportStatus.MISSING
+        return replace(entry, status=status), None
 
     # Read the canvas only from inside its drawing folder, and only when it still matches its recorded checksum.
     drawing_folder = saved.folder / f"drawing-{record.number}"
@@ -332,15 +334,16 @@ def build_export_record(entries: tuple[ExportEntry, ...], found: FoundStudyDrawi
     """
     Build export provenance and outcome counts.
     """
-    exported = sum(entry.status == ExportStatus.EXPORTED for entry in entries)
+    counts = {status: sum(entry.status == status for entry in entries) for status in ExportStatus}
     return {
         "schema_version": EXPORT_SCHEMA_VERSION,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "sketchloop_version": encode_value(read_package_version("sketchloop-ai")),
         "image": EXPORTED_IMAGE,
         "match": match,
-        "exported": exported,
-        "missing": len(entries) - exported,
+        "exported": counts[ExportStatus.EXPORTED],
+        "missing": counts[ExportStatus.MISSING],
+        "restarted": counts[ExportStatus.RESTARTED],
         "passed_over": found.passed_over,
         "skipped": list(found.skipped),
     }

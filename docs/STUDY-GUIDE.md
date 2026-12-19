@@ -44,9 +44,11 @@ Read this to the participant before their first AI drawing, and show it once wit
 >
 > If you want help with a particular part, type it in the Guidance box, such as "two round wheels". Name the part you want added rather than a style. Suggestions follow it about half a minute later, and you can change it or leave it empty at any time.
 
+If the server stops during a drawing, start it again and continue on the same sheet in a new experiment whose name adds a letter, such as `p1_car_b`, since the old name stays taken. The summary lists the interrupted drawing as not finished, and the export leaves it out.
+
 ## After the study
 
-1. Run `sketchloop study summary` and check that all drawings are finished.
+1. Run `sketchloop study summary` and check that every drawing is finished or restarted, and that it names no problem with a file. A restarted drawing, after a new orientation or focus area, continues in the next drawing of the same experiment, which the export uses.
 2. Run `sketchloop study export`. It writes the final drawings under random codes to `data/study-exports/`.
 3. Send the experts only the `drawings/` folder. Keep `key.csv` private, because it maps the codes back to participants and conditions.
 

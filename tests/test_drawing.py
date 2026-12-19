@@ -10,6 +10,7 @@ import time
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Final
 
@@ -104,13 +105,20 @@ def test_drawing_survives_failed_saves(sheet_capture: CapturedSketch, make_promp
     assert drawing.record.prompt_suggestions == (), f"The entry must be removed, got {drawing.record.prompt_suggestions}"
     assert store.drawings[(SESSION_ID, 1)].prompt_suggestions == (), "The store must not hold the unsaved entry"
 
-    # A failed finish leaves the drawing open, so finishing again ends it.
+    # A failed finish leaves the drawing open without its final capture, so finishing again ends it with one.
     store.failures_left = 1
     with pytest.raises(StoreError, match="No space left"):
-        drawing.finish(None)
-    assert drawing.is_open, "A failed finish must leave the drawing open"
-    record = drawing.finish(None)
+        drawing.finish(sheet_capture, source=SketchSource.UPLOAD)
+    assert drawing.is_open and len(drawing.record.captures) == 2, "A failed finish must leave the drawing open as it was"
+    record = drawing.finish(sheet_capture, source=SketchSource.UPLOAD)
+    finish_captures = [capture.number for capture in record.captures if capture.trigger == CaptureTrigger.FINISH]
     assert record.end == DrawingEnd.FINISHED and store.drawings[(SESSION_ID, 1)] == record, f"Unexpected end {record.end}"
+    assert finish_captures == [3] and record.final_capture == 3, f"Expected one finish capture, got {finish_captures}"
+
+    # Every capture's wall-clock time follows the monotonic clock from the start, so a clock step cannot reorder them.
+    drifted = [capture.number for capture in record.captures
+               if capture.at != record.started_at + timedelta(seconds=capture.seconds_since_start)]
+    assert not drifted, f"Captures {drifted} have times off the monotonic clock"
 
 
 @pytest.mark.sanity

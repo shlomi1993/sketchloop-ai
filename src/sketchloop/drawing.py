@@ -10,7 +10,7 @@ import uuid
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import Final, TypeVar
 
@@ -328,6 +328,12 @@ class GuidedDrawing:
         """
         return time.monotonic() - self._started
 
+    def _now(self) -> datetime:
+        """
+        Return the wall-clock time as the start time plus the monotonic seconds since, so a clock step never reorders events.
+        """
+        return self._record.started_at + timedelta(seconds=self.seconds_since_start)
+
     @property
     def visible_reveal_count(self) -> int:
         """
@@ -518,7 +524,8 @@ class GuidedDrawing:
                 optional canvas-processing error.
         """
         # Fix the time and number, and refuse values the record could not hold before doing any work.
-        at, seconds_since_start = datetime.now(timezone.utc), time.monotonic() - self._started
+        seconds_since_start = self.seconds_since_start
+        at = self._record.started_at + timedelta(seconds=seconds_since_start)
         frame_age = resolve_frame_age(source, frame_age_seconds)
         if rotation not in list(Rotation):
             raise SketchLoopError(f"Rotation must be one of 0, 90, 180, or 270, got {rotation}.")
@@ -632,7 +639,7 @@ class GuidedDrawing:
 
             # Number the lasso after the earlier ones, cancelling any lasso still waiting, since the newest one replaces it.
             lassos = self._record.lassos
-            lasso = LassoRecord(number=len(lassos) + 1, at=datetime.now(timezone.utc),
+            lasso = LassoRecord(number=len(lassos) + 1, at=self._now(),
                                 seconds_since_start=self.seconds_since_start, capture=capture, points=tuple(points),
                                 status=LassoStatus.PENDING, proposed=proposed)
             cancelled = [replace(item, status=LassoStatus.CANCELLED) for item in lassos if item.status == LassoStatus.PENDING]
@@ -809,7 +816,8 @@ class GuidedDrawing:
             files[mask.path] = mask_payload
             # A lasso's piece was requested with the lasso's capture, even when a later capture is its baseline.
             requested_capture = lasso_record.capture if request == RevealRequest.LASSO else baseline_capture
-            shown_at, shown_seconds = datetime.now(timezone.utc), self.seconds_since_start
+            shown_seconds = self.seconds_since_start
+            shown_at = self._record.started_at + timedelta(seconds=shown_seconds)
             reveal = RevealRecord(number=number, id=uuid.uuid4().hex, lasso=lasso, request=request,
                                   requested_at=record.captures[requested_capture - 1].at, shown_at=shown_at,
                                   baseline_capture=baseline_capture, candidate=candidate.number, fit=fits[winner], mask=mask,
@@ -903,7 +911,7 @@ class GuidedDrawing:
             # Take a dismiss capture, scored against every open reveal, then record when the piece was hidden. Its window goes
             # on until the piece would have been replaced, so a part drawn from memory still counts as followed.
             self._take_capture(captured, source, rotation, frame_age_seconds, CaptureTrigger.DISMISS)
-            hidden = replace(self._record.reveals[hit - 1], hidden_at=datetime.now(timezone.utc))
+            hidden = replace(self._record.reveals[hit - 1], hidden_at=self._now())
             self._save_change(replace(self._record, reveals=merge_numbered(self._record.reveals, hidden)), {})
             self._dismissed.add(hit)
             self._hiding.discard(hit)
@@ -972,7 +980,7 @@ class GuidedDrawing:
             self._require_candidates()
 
             # End every piece still in its window, hidden ones included, and cancel a waiting lasso only after a reset.
-            ended_at = datetime.now(timezone.utc)
+            ended_at = self._now()
             ended = [self._end_reveal(self._record.reveals[number - 1], end, ended_at) for number in self._visible]
             record = replace(self._record, reveals=merge_numbered(self._record.reveals, *ended))
             waiting = [replace(lasso, status=LassoStatus.CANCELLED) for lasso in record.lassos or ()
@@ -1032,6 +1040,7 @@ class GuidedDrawing:
         """
         with self._lock:
             self._require_open()
+            before, files_before = self._record, set(self._pending_files)
 
             # Take the final capture, whose canvas failure is kept in its record rather than stopping the finish.
             final_capture = None
@@ -1042,7 +1051,7 @@ class GuidedDrawing:
                 final_capture = self._take_capture(captured, source, rotation, frame_age_seconds, CaptureTrigger.FINISH)[0].number
 
             # Keep the final prompt as given, empty included, unless a new session replaced the drawing.
-            ended_at = datetime.now(timezone.utc)
+            ended_at = self._now()
             final_prompt = prompt if end == DrawingEnd.FINISHED else None
             origin = None if final_prompt is None else self._resolve_prompt_origin(final_prompt, prompt_suggestion_id, ended_at)
 
@@ -1057,8 +1066,16 @@ class GuidedDrawing:
                               reveals=merge_numbered(unfinished.reveals, *reveals),
                               lassos=merge_numbered(unfinished.lassos, *waiting), candidate_events=events)
 
-            # Save the end in one change, which a failed save undoes, so the person can press finish again.
-            self._save_change(changed, {})
+            # Save the end in one change, and undo the final capture with it when the save fails, so finishing again adds
+            # only one.
+            try:
+                self._save_change(changed, {})
+            except StoreError:
+                self._record = before
+                for path in set(self._pending_files) - files_before:
+                    self._pending_files.pop(path)
+                raise
+
             self._overlay, self._visible, self._hiding, self._dismissed = None, {}, set(), set()
             return self._record
 

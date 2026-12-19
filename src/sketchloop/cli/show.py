@@ -13,10 +13,11 @@ from typing import Final
 
 from sketchloop.cli.common import describe_selection, format_machine, format_timings
 from sketchloop.domain import Unavailable
-from sketchloop.experiments import (SESSION_FILE, BenchmarkSummary, CandidateEventKind, DrawingRecord, ExperimentRecordError,
-                                    PromptOrigin, PromptSuggestionRecord, RerunComparison, RevealRecord, RevealRequest,
-                                    RoundRecord, SavedSession, StudyCondition, SuggestionRecord, SuggestionStage, compare_rounds,
-                                    decide_reveal, decide_suggestion, format_value, load_session, summarize_benchmark)
+from sketchloop.experiments import (SESSION_FILE, BenchmarkSummary, CandidateEventKind, DrawingEnd, DrawingRecord,
+                                    ExperimentRecordError, PromptOrigin, PromptSuggestionRecord, RerunComparison, RevealRecord,
+                                    RevealRequest, RoundRecord, SavedSession, StudyCondition, SuggestionRecord, SuggestionStage,
+                                    compare_rounds, decide_reveal, decide_suggestion, format_value, load_session,
+                                    summarize_benchmark)
 from sketchloop.follow import PROVISIONAL_RULE, FollowDecision, FollowResult, FollowRule
 
 
@@ -24,6 +25,11 @@ REPLAY_LIMITS: Final = "A rerun restores the recorded conditions. Equal seeds do
 OLDER_TIMINGS_NOTE: Final = "Recorded by an older sketchloop: generation may include the model load, and capture, saving, and total were not measured."  # noqa: E501
 P95_RELIABLE_ROUNDS: Final = 20
 COMPUTED_NOTE: Final = "computed by show, not recorded"
+END_PHRASES: Final = {
+    DrawingEnd.FINISHED: "finished",
+    DrawingEnd.NEW_SESSION: "ended by a new session",
+    DrawingEnd.RESTARTED: "restarted by a new orientation or focus area",
+}
 FAKE_SUGGESTER_WARNING: Final = "FAKE SUGGESTER: these parts are test shapes, not suggestions from a real model."
 FAKE_CANDIDATES_WARNING: Final = "FAKE CANDIDATES: these pieces are test shapes, not output from a real model."
 CANDIDATES_NOT_RECORDED: Final = "Candidates, lassos, and reveals: not recorded"
@@ -456,7 +462,7 @@ def describe_drawing_state(record: DrawingRecord) -> str:
         return "not finished"
 
     duration = format_duration((record.ended_at - record.started_at).total_seconds())
-    return f"finished after {duration}" if record.end == "finished" else f"ended by a new session after {duration}"
+    return f"{END_PHRASES[DrawingEnd(record.end)]} after {duration}"
 
 
 def describe_final_prompt(record: DrawingRecord) -> str:

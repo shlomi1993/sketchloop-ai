@@ -60,11 +60,15 @@ def write_files(folder: Path, files: Mapping[str, bytes]) -> None:
         folder (Path): Folder the relative paths resolve against.
         files (Mapping[str, bytes]): Payload by relative POSIX path.
     """
-    # Create each file's subfolder before writing it.
+    # Create each file's subfolder, and sync each file to disk before the record that names it is written, so a power loss
+    # cannot leave a record naming files whose bytes were never stored.
     for path, payload in files.items():
         target_file = folder / path
         target_file.parent.mkdir(parents=True, exist_ok=True)
-        target_file.write_bytes(payload)
+        with target_file.open("wb") as file:
+            file.write(payload)
+            file.flush()
+            os.fsync(file.fileno())
 
 
 def describe_taken_name(session_id: str) -> str:
