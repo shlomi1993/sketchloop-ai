@@ -13,10 +13,11 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from sketchloop.app import GUIDE_LASSO_MESSAGE, AppController, FrameInput
+from sketchloop.app import GUIDE_LASSO_MESSAGE, AppController
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import FolderStore, StudyCondition
+from sketchloop.frames import FrameInput
 from sketchloop.guide import GuideFactory
 from sketchloop.reveal import InvalidLassoError
 

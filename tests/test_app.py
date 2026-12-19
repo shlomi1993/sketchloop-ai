@@ -14,7 +14,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_DRAWING_MESSAGE, NO_INITIAL_PROMPT_MESSAGE, AppController, FrameInput,
+from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_DRAWING_MESSAGE, NO_INITIAL_PROMPT_MESSAGE, AppController,
                             GeneratorReadiness, RevealOutcome)
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
@@ -23,6 +23,7 @@ from sketchloop.candidate_runner import RunnerState
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, encode_png
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import SketchLoopError
+from sketchloop.frames import FrameInput
 from sketchloop.experiments import (CandidateEventKind, DrawingEnd, DrawingRecord, ExperimentNameTakenError, FolderStore,
                                     LassoStatus, PromptOrigin, PromptOriginKind, RevealRequest, StoreError, StudyCondition,
                                     WindowEnd, load_session)

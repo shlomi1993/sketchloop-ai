@@ -5,7 +5,6 @@ Framework-free controller and view records that the browser page calls to run gu
 import cv2
 import numpy as np
 import threading
-import time
 
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -17,21 +16,22 @@ from typing import Final
 
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.candidate_pool import DropReason, JobKind, PoolPolicy
-from sketchloop.candidate_runner import CandidateRunner, LiveFrame, RunnerState, describe_error
+from sketchloop.candidate_runner import CandidateRunner, RunnerState, describe_error
 from sketchloop.candidates import CandidateGenerator
-from sketchloop.capture import CapturedSketch, InvalidSketchError, encode_frame, encode_frame_jpeg, load_sketch_file
-from sketchloop.domain import CanvasOrientation, ImageRef, Rotation, SketchLoopError, SketchSource, Unavailable
+from sketchloop.capture import InvalidSketchError
+from sketchloop.domain import CanvasOrientation, Rotation, SketchLoopError, SketchSource, Unavailable
 from sketchloop.drawing import INTERVAL_JPEG_QUALITY, GuidedDrawing, choose_traced_candidate
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REASON, CandidateEvent, CaptureRecord, DrawingEnd,
                                     DrawingStudy, ExperimentStore, LassoStatus, RevealRequest, StudyCondition,
                                     check_experiment_name)
 from sketchloop.follow import AlignedStrokeFollowDetector, FollowDetector
+from sketchloop.frames import FrameHolder, FrameInput, capture_browser_sketch
 from sketchloop.generation import Generator
 from sketchloop.guide import Guide, GuideFactory
 from sketchloop.hands import HandDetector, find_hand_on_sheet
-from sketchloop.preprocessing import (FocusArea, PaperCanvas, Preprocessor, SheetStabilizer, encode_grayscale_png,
-                                      find_focus_area_problem, flatten_shading, make_paper_canvas)
+from sketchloop.preprocessing import (FocusArea, PaperCanvas, Preprocessor, encode_grayscale_png,
+                                      find_focus_area_problem, flatten_shading)
 from sketchloop.reveal import InvalidLassoError, RevealParams, check_lasso
 from sketchloop.session import SketchSession
 
@@ -139,26 +139,6 @@ class DrawingView:
     guidance_prompt: str = ""  # Latest saved Guidance prompt, empty until edited
 
 
-@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
-class FrameInput:
-    """
-    A sketch as the page sent it, with where it came from, how far to turn it, and how old a webcam frame was.
-    """
-    sketch: Path | np.ndarray  # Webcam frame in OpenCV channel order, or the uploaded file
-    source: SketchSource  # Where it came from
-    rotation: int  # Degrees to turn it clockwise
-    frame_age_seconds: float | None = None  # Age of a streamed webcam frame when it arrived, None for other sources
-
-
-@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
-class ReceivedFrame:
-    """
-    The newest frame the controller received, kept as a deferred piece's baseline.
-    """
-    frame: FrameInput  # The frame as the page sent it
-    arrived_seconds: float  # time.monotonic() when the controller received it
-
-
 def add_next_step(problem: str) -> str:
     """
     End a candidate generation problem as a sentence and add the experimenter's next step.
@@ -198,38 +178,6 @@ def build_capture_view(drawing_number: int, capture: CaptureRecord) -> CaptureVi
     Turn a saved interval capture into the view the page may report.
     """
     return CaptureView(drawing=drawing_number, number=capture.number, canvas_failed=capture.failure is not None)
-
-
-def encode_browser_frame(frame: np.ndarray, jpeg_quality: int | None) -> tuple[ImageRef, bytes]:
-    """
-    Encode a camera frame as PNG, or as JPEG at the given quality.
-    """
-    return encode_frame(frame) if jpeg_quality is None else encode_frame_jpeg(frame, jpeg_quality)
-
-
-def capture_browser_sketch(sketch: Path | np.ndarray, jpeg_quality: int | None = None) -> CapturedSketch:
-    """
-    Load an uploaded file, or encode a camera frame in OpenCV channel order, and time it as the capture stage.
-
-    Args:
-        sketch (Path | np.ndarray): Uploaded sketch file, or a webcam frame from the browser.
-        jpeg_quality (int | None, optional): JPEG quality for a camera frame, or None for PNG. Defaults to None.
-
-    Returns:
-        CapturedSketch: The raw sketch, its bytes, and how long loading or encoding took.
-    """
-    started = time.perf_counter()
-    is_frame = isinstance(sketch, np.ndarray)
-    image, payload = encode_browser_frame(sketch, jpeg_quality) if is_frame else load_sketch_file(sketch)
-    return CapturedSketch(image=image, payload=payload, capture_seconds=time.perf_counter() - started)
-
-
-def name_sheet_source(sketch: Path | np.ndarray) -> str:
-    """
-    Name the sheet's source: the webcam for frames, or the file path for an upload.
-    """
-    # Webcam frames share one camera view, while each uploaded file is its own photo.
-    return SketchSource.WEBCAM if isinstance(sketch, np.ndarray) else str(sketch)
 
 
 class AppController:
@@ -290,7 +238,6 @@ class AppController:
         self._allow_remote_guides = allow_remote_guides
         self._runner: CandidateRunner | None = None  # Runner of the open AI drawing with hidden candidates
         self._guide: Guide | None = None  # AI guide of the open AI drawing, in place of a runner
-        self._newest_frame: ReceivedFrame | None = None  # Newest frame of the open drawing, a deferred piece's baseline
         self._latest_reveal: tuple[int, RevealOutcome] | None = None  # Latest lasso and what the page was told about it
         self._suggestion_resets = 0  # Resets of the open drawing's suggestions before its current runner
         self._proposal_due = True  # Whether the current pause in drawing may still circle a part, renewed by drawing
@@ -299,14 +246,11 @@ class AppController:
         self._generator_readiness = GeneratorReadiness.STARTING
         self._generator_problem: str | None = None  # Why the candidate generator could not start
         self._capture_lock = threading.Lock()
-        self._canvas_lock = threading.Lock()  # One canvas is made at a time, so a frame's second reader waits and reuses it
-        self._latest_canvas: tuple[Path | np.ndarray, tuple[object, ...], PaperCanvas] | None = None  # Frame, settings, canvas
         self._observer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="observe")  # Runs the runner's watch off the page
         self._observing: Future[None] | None = None  # The runner's watch of the newest preview, while it runs
-        self.sheet_stabilizer = SheetStabilizer()  # Holds the sheet every canvas is cut by while the setup stays still
+        self.frames = FrameHolder()  # The held sheet, the newest frame, and the latest frame's canvas
         self.focus_area: FocusArea | None = None  # Area of the turned frame the next drawing looks for the sheet in, None for all
         self.generation_paused = False  # Whether the person paused generating suggestion images
-        self._sheet_setup: tuple[str, int, tuple[int, int]] | None = None  # Source, rotation, and canvas size of the held sheet
         self.session = SketchSession(generator, store, evaluator, preprocessor=preprocessor,
                                      generator_setup_seconds=generator_setup_seconds)
 
@@ -360,16 +304,6 @@ class AppController:
             if drawing is not None:
                 drawing.log_candidate_events(events)
 
-    def _follow_sheet_setup(self, sketch: Path | np.ndarray, rotation: int, canvas_size: tuple[int, int]) -> None:
-        """
-        Forget the held sheet when the source, rotation, or canvas size changes, since the sheet then moves.
-        """
-        # Forget the held sheet when the source, rotation, or canvas size changes, since the sheet then moves in the frame.
-        setup = (name_sheet_source(sketch), rotation, canvas_size)
-        if setup != self._sheet_setup:
-            self._sheet_setup = setup
-            self.sheet_stabilizer.reset()
-
     def _check_drawing_inputs(self, frame: FrameInput | None) -> FrameInput:
         """
         Require an open drawing and a valid frame before reading the sketch.
@@ -394,7 +328,7 @@ class AppController:
         if frame.frame_age_seconds is not None and frame.source != SketchSource.WEBCAM:
             raise SketchLoopError(f"Only a streamed webcam frame has a frame age, got source {frame.source}. Pass no frame age.")
 
-        self._follow_sheet_setup(frame.sketch, frame.rotation, (drawing.record.canvas_width, drawing.record.canvas_height))
+        self.frames.follow_setup(frame.sketch, frame.rotation, (drawing.record.canvas_width, drawing.record.canvas_height))
         return frame
 
     def set_canvas_orientation(self, orientation: str) -> DrawingView | None:
@@ -441,7 +375,7 @@ class AppController:
         drawing = self._find_open_drawing()
         if drawing is None or focus_area == self.focus_area:
             self.focus_area = focus_area
-            self.sheet_stabilizer.reset()
+            self.frames.forget_sheet()
             return None
 
         return self._restart_drawing(drawing, canvas_size=self.canvas_size, focus_area=focus_area)
@@ -464,7 +398,7 @@ class AppController:
         record, session = drawing.record, self.session
         drawing.finish(None, end=DrawingEnd.RESTARTED, candidate_events=self._list_runner_drops())
         self._close_runner(None)
-        self.sheet_stabilizer.reset()
+        self.frames.forget_sheet()
         self.canvas_size, self.focus_area = canvas_size, focus_area
         restarted = self._start_candidate_drawing(session, record.suggestions_enabled, record.study, record.initial_prompt)
         return build_drawing_view(restarted, session.name)
@@ -525,9 +459,10 @@ class AppController:
         drawing = session.start_drawing(generator, canvas_width=width, canvas_height=height,
                                         save_interval_seconds=self.save_interval_seconds, follow_detector=self.follow_detector,
                                         study=study, initial_prompt=initial_prompt, pool_policy=self.pool_policy,
-                                        reveal_params=self.reveal_params, sheet_stabilizer=self.sheet_stabilizer,
+                                        reveal_params=self.reveal_params, sheet_stabilizer=self.frames.stabilizer,
                                         focus_area=self.focus_area)
-        self._latest_reveal, self._newest_frame, self._suggestion_resets, self._proposal_due = None, None, 0, True
+        self._latest_reveal, self._suggestion_resets, self._proposal_due = None, 0, True
+        self.frames.forget_newest()
 
         # Each drawing starts with suggestions on, so a pause left from the previous one cannot take an AI drawing's help.
         self.generation_paused = False
@@ -540,33 +475,10 @@ class AppController:
             self._guide.start_thread()
         elif generator is not None:
             self._runner = CandidateRunner(generator, drawing, self.pool_policy, self.reveal_params, self.follow_detector,
-                                           take_frame=self._take_newest_frame)
+                                           take_frame=self.frames.take_newest)
             self._runner.set_paused(self.generation_paused)
             self._runner.start_thread()
         return drawing
-
-    def _remember_frame(self, frame: FrameInput) -> None:
-        """
-        Keep the frame as the newest one, with the time it arrived.
-        """
-        self._newest_frame = ReceivedFrame(frame=frame, arrived_seconds=time.monotonic())
-
-    def _take_newest_frame(self) -> LiveFrame | None:
-        """
-        Encode the newest frame as PNG, as a lasso's frame is, aging a webcam frame by the time since it arrived.
-
-        Returns:
-            LiveFrame | None: The newest frame, or None before any arrived in this drawing.
-        """
-        # Encode the newest frame as PNG, as a lasso's frame is, aging a webcam frame by the time since it arrived.
-        newest = self._newest_frame
-        if newest is None:
-            return None
-
-        frame, age = newest.frame, newest.frame.frame_age_seconds
-        age = age + time.monotonic() - newest.arrived_seconds if age is not None else None
-        return LiveFrame(captured=capture_browser_sketch(frame.sketch), source=frame.source, rotation=frame.rotation,
-                         frame_age_seconds=age)
 
     def _find_shown_drawing(self, experiment: str | None, drawing_number: int) -> GuidedDrawing:
         """
@@ -646,7 +558,7 @@ class AppController:
         drawing.log_candidate_events(runner.close(DropReason.RESET))
         self._latest_reveal = None
         self._runner = CandidateRunner(self.candidate_generator, drawing, self.pool_policy, self.reveal_params,
-                                       self.follow_detector, take_frame=self._take_newest_frame)
+                                       self.follow_detector, take_frame=self.frames.take_newest)
         self._runner.set_paused(self.generation_paused)
         self._runner.start_thread()
 
@@ -722,7 +634,7 @@ class AppController:
         frame = self._check_drawing_inputs(frame)
         record = drawing.record
         checked = check_lasso(points, record.canvas_width, record.canvas_height, self.reveal_params)
-        self._remember_frame(frame)
+        self.frames.remember(frame)
 
         # Capture the frame, record the lasso, and reveal from the pool, which an unavailable generator still offers.
         capture, canvas = drawing.take_reveal_capture(capture_browser_sketch(frame.sketch), source=frame.source,
@@ -1040,7 +952,7 @@ class AppController:
                 return None
 
             # Keep every frame as the newest one, which a piece revealed after a wait takes as its baseline.
-            self._remember_frame(frame)
+            self.frames.remember(frame)
             since_last = drawing.seconds_since_last_capture
             if since_last is not None and since_last < CAPTURE_DUE_SHARE * drawing.record.save_interval_seconds:
                 return None
@@ -1054,36 +966,6 @@ class AppController:
         finally:
             self._capture_lock.release()
 
-    def _make_live_canvas(self, sketch: Path | np.ndarray, rotation: int, canvas_size: tuple[int, int],
-                          focus_area: FocusArea | None) -> PaperCanvas:
-        """
-        Make the frame's paper canvas once, so the preview and a lasso on the same frame share it and hold the sheet once.
-
-        Args:
-            sketch (Path | np.ndarray): Webcam frame or uploaded file.
-            rotation (int): Degrees to turn the sketch clockwise.
-            canvas_size (tuple[int, int]): Canvas width and height.
-            focus_area (FocusArea | None): Area of the turned frame to look for the sheet in, or None for all of it.
-
-        Returns:
-            PaperCanvas: The frame's canvas, made now or earlier for the same frame and settings.
-        """
-        # A webcam frame is a new array each time, so the same array is the same frame, while an upload is named by its path.
-        settings = (rotation, canvas_size, focus_area, self.sheet_stabilizer.resets)
-        with self._canvas_lock:
-            latest = self._latest_canvas
-            same_frame = latest is not None and (latest[0] is sketch or isinstance(sketch, Path) and latest[0] == sketch)
-            if same_frame and latest[1] == settings:
-                return latest[2]
-
-            # A BGR frame is read in memory, which gives the canvas its PNG would, and anything else goes through its bytes.
-            is_frame = isinstance(sketch, np.ndarray)
-            is_bgr_frame = is_frame and sketch.dtype == np.uint8 and sketch.ndim == 3 and sketch.shape[2] == 3
-            source = sketch if is_bgr_frame else (encode_frame(sketch) if is_frame else load_sketch_file(sketch))[1]
-            canvas = make_paper_canvas(source, rotation, *canvas_size, stabilizer=self.sheet_stabilizer, focus_area=focus_area)
-            self._latest_canvas = (sketch, settings, canvas)
-            return canvas
-
     def _reuse_live_canvas(self, drawing: GuidedDrawing, sketch: Path | np.ndarray, rotation: int) -> PaperCanvas | None:
         """
         Return the drawing's canvas of this frame, made by the preview or now, or None to let the drawing record a failure.
@@ -1091,7 +973,7 @@ class AppController:
         # A frame without a readable sheet is left to the drawing, which keeps the failure in the capture's record.
         try:
             canvas_size = (drawing.record.canvas_width, drawing.record.canvas_height)
-            return self._make_live_canvas(sketch, rotation, canvas_size, drawing.focus_area)
+            return self.frames.make_canvas(sketch, rotation, canvas_size, drawing.focus_area)
         except (SketchLoopError, OSError, ValueError):
             return None
 
@@ -1107,7 +989,7 @@ class AppController:
             bool: Whether the pause had its chance, False to try again on the next frame, such as before any traced image.
         """
         # Wait while suggestions are paused, a person's lasso waits, or no frame or traced hidden image exists yet.
-        drawing, received = self._find_open_drawing(), self._newest_frame
+        drawing, received = self._find_open_drawing(), self.frames.newest
         if drawing is None or runner is not self._runner:
             return True
 
@@ -1116,16 +998,15 @@ class AppController:
             return False
 
         points = drawing.propose_lasso(canvas, candidate)
-        frame = self._take_newest_frame()
+        frame = self.frames.take_newest()
         if points is None or frame is None:
             return True
 
         # Capture the newest frame and reveal in the loop as in a person's lasso, so the page and the record treat it alike.
         try:
+            live_canvas = self._reuse_live_canvas(drawing, received.sketch, received.rotation)
             capture, reveal_canvas = drawing.take_reveal_capture(frame.captured, source=frame.source, rotation=frame.rotation,
-                                                                 frame_age_seconds=frame.frame_age_seconds,
-                                                                 canvas=self._reuse_live_canvas(drawing, received.frame.sketch,
-                                                                                                received.frame.rotation))
+                                                                 frame_age_seconds=frame.frame_age_seconds, canvas=live_canvas)
             lasso = drawing.record_lasso(points, capture.number, proposed=True).number
             reveal = drawing.reveal(lasso, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=reveal_canvas,
                                     candidates=runner.snapshot())
@@ -1189,9 +1070,9 @@ class AppController:
         drawing = self._find_open_drawing()
         canvas_size = self.canvas_size if drawing is None else (drawing.record.canvas_width, drawing.record.canvas_height)
         focus_area = self.focus_area if drawing is None else drawing.focus_area
-        self._follow_sheet_setup(sketch, rotation, canvas_size)
+        self.frames.follow_setup(sketch, rotation, canvas_size)
         try:
-            canvas = self._make_live_canvas(sketch, rotation, canvas_size, focus_area)
+            canvas = self.frames.make_canvas(sketch, rotation, canvas_size, focus_area)
             if drawing is None:
                 flattened = flatten_shading(canvas.pixels)
                 return encode_grayscale_png(flattened, "preview.png", "The sketch preview cannot be encoded as PNG.")[1]
@@ -1243,7 +1124,7 @@ class AppController:
         self._close_runner(None)
 
         # The next drawing gets a fresh sheet, so find it anew instead of holding this one's position.
-        self.sheet_stabilizer.reset()
+        self.frames.forget_sheet()
         return build_drawing_view(drawing, self.session.name)
 
     def latest_drawing(self) -> DrawingView | None:

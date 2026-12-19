@@ -20,11 +20,12 @@ from pathlib import Path
 from typing import Final, TypeAlias
 
 from sketchloop.app import (NO_FRAME_MESSAGE, STALE_DRAWING_MESSAGE, AppController, CandidateStatusView, DrawingView,
-                           FrameInput, GeneratorReadiness, RevealOutcome, RevealView)
+                           GeneratorReadiness, RevealOutcome, RevealView)
 from sketchloop.candidate_runner import RunnerState
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import CanvasOrientation, Rotation, SketchLoopError, SketchSource
 from sketchloop.experiments import StudyCondition
+from sketchloop.frames import FrameInput
 from sketchloop.reveal import InvalidLassoError
 from sketchloop.settings import UiSettings
 from sketchloop.settings_switch import SettingsSwitch
