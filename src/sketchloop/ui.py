@@ -13,7 +13,6 @@ import webbrowser
 
 from base64 import b64encode
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -26,9 +25,12 @@ from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import CanvasOrientation, Rotation, SketchLoopError, SketchSource
 from sketchloop.experiments import StudyCondition
 from sketchloop.frames import FrameInput
+from sketchloop.page_errors import report_on_page
 from sketchloop.reveal import InvalidLassoError
 from sketchloop.settings import UiSettings
+from sketchloop.settings_menu import SettingsMenu
 from sketchloop.settings_switch import SettingsSwitch
+from sketchloop.tabs import RECONNECT_WAIT_SECONDS, TabTracker
 
 
 SOURCE_CHOICES: Final = [("Webcam", SketchSource.WEBCAM), ("File", SketchSource.UPLOAD)]
@@ -106,9 +108,6 @@ LOCKED_FIELD_CLASS: Final = "locked-field"
 GENERATOR_FAILED_LINE: Final = "The suggestion model failed to start. Finish this drawing and restart SketchLoop."
 EXTRA_TABS_NOTICE: Final = "**SketchLoop is open in {count} tabs.** Close the others, since they slow the sketch and the lasso."
 
-# A tab that sent nothing for this many seconds counts as closed, since a hidden tab's timers can slow to once a minute.
-RECONNECT_WAIT_SECONDS: Final = 8.0  # A tab still open from before a restart reloads within this, so no new one opens
-OPEN_TAB_SECONDS: Final = 90.0
 NEEDS_CHECK_CLASS: Final = "needs-check"
 
 # The sidebar's width in pixels, which holds every control beside the sketch. ui.css repeats it, and folds the sidebar to
@@ -158,13 +157,6 @@ CONFIRM_ORIENTATION_SCRIPT: Final = """(orientation) => {
     if (open && !window.confirm(message)) return "Cancel";
     window.sketchloop?.markReorienting();
     return orientation;
-}"""
-
-# Ask before loading settings while a drawing is open, and send no file if declined.
-CONFIRM_LOAD_SCRIPT: Final = """(name) => {
-    const open = document.querySelector("#experiment-name.locked-field");
-    const message = "A drawing is open. Loading settings stops it without finishing it. Continue?";
-    return open && !window.confirm(message) ? null : name;
 }"""
 
 # Soften the sketch view while a new rotation turns it, passing the rotation on unchanged.
@@ -377,26 +369,6 @@ def describe_sketching_light(sketching: bool) -> str:
     Give the sketching light's state, on while the camera sees the person drawing, which ui.js shows on the sketch view.
     """
     return f'<div data-sketching="{"on" if sketching else "off"}"></div>'
-
-
-@contextmanager
-def report_on_page(*, as_warning: bool = False) -> Iterator[None]:
-    """
-    Show a typed or file failure in the block as the page's one-line error, or as a warning that lets the action finish.
-
-    Args:
-        as_warning (bool, optional): Show a warning and go on instead of stopping with an error. Defaults to False.
-
-    Returns:
-        Iterator[None]: Control for the block whose failures the page shows.
-    """
-    try:
-        yield
-    except (SketchLoopError, OSError) as error:
-        if not as_warning:
-            raise gr.Error(str(error)) from error
-
-        gr.Warning(str(error))
 
 
 def read_page_json(payload: str, unreadable: object = None) -> object:
@@ -656,6 +628,7 @@ class SketchPage:
         """
         self.controller = controller
         self.settings_switch = settings_switch
+        self.settings_menu = None if settings_switch is None else SettingsMenu(settings_switch)  # The header's Settings menu
         self.page_settings = page_settings
         self.show_hidden_images = show_hidden_images
         self.show_sketching_light = show_sketching_light
@@ -684,11 +657,7 @@ class SketchPage:
         # timer leaves that tab's preview alone.
         self.streaming_tabs: dict[str, float] = {}
 
-        # Each open tab's session and when it last sent a status tick, since extra tabs starve the browser's connections.
-        self.open_tabs: dict[str, float] = {}
-        self.tab_lock = threading.Lock()
-        self.connected_tabs: set[str] = set()  # Sessions connected until Gradio reports their disconnect
-        self.last_tab_closed_at: float | None = None  # Start of the reload grace period, absent until the last tab closes
+        self.tabs = TabTracker()  # Open tabs, for the extra-tab warning and stopping after the last one closes
 
     def take_fresh_frame(self) -> tuple[np.ndarray, float] | None:
         """
@@ -1079,31 +1048,6 @@ class SketchPage:
         status, another, signature = self.describe_help()
         return (gr.skip(), gr.skip(), gr.skip()) if signature == shown_help else (status, another, signature)
 
-    def note_tab(self, request: gr.Request | None) -> None:
-        """
-        Remember the tab's session as open, so the experimenter hears about extra tabs.
-        """
-        # Remember the tab's session as open, so the experimenter hears about extra tabs.
-        session = getattr(request, "session_hash", None)
-        if session:
-            with self.tab_lock:
-                self.open_tabs[session] = time.monotonic()
-                self.connected_tabs.add(session)
-                self.last_tab_closed_at = None
-
-    def forget_tab(self, request: gr.Request | None = None) -> None:
-        """
-        Forget a tab that closed or reloaded.
-        """
-        # Only a known session can begin shutdown, and another connected tab keeps the server alive.
-        session = getattr(request, "session_hash", None) or ""
-        with self.tab_lock:
-            self.open_tabs.pop(session, None)
-            if session in self.connected_tabs:
-                self.connected_tabs.remove(session)
-                if not self.connected_tabs:
-                    self.last_tab_closed_at = time.monotonic()
-
     def should_close_server(self) -> bool:
         """
         Close when other settings were loaded, or after the last tab disconnects and the reload grace period passes.
@@ -1111,23 +1055,7 @@ class SketchPage:
         if self.settings_switch is not None and self.settings_switch.is_requested:
             return True
 
-        with self.tab_lock:
-            return self.last_tab_closed_at is not None and time.monotonic() - self.last_tab_closed_at >= RECONNECT_WAIT_SECONDS
-
-    def count_open_tabs(self) -> int:
-        """
-        Drop tabs silent for too long, which closed without the page hearing, then count the rest.
-
-        Returns:
-            int: Open tabs.
-        """
-        # Drop a tab silent for too long, which closed without the page hearing, then count the rest.
-        now = time.monotonic()
-        with self.tab_lock:
-            for session, seen_at in list(self.open_tabs.items()):
-                if now - seen_at > OPEN_TAB_SECONDS:
-                    self.open_tabs.pop(session, None)
-            return len(self.open_tabs)
+        return self.tabs.is_last_closed_long_ago()
 
     def refresh_status(self, shown_help: HelpSignature | None, shown_progress: str | None,
                        request: gr.Request | None = None) -> tuple[object, ...]:
@@ -1142,7 +1070,7 @@ class SketchPage:
         Returns:
             tuple[object, ...]: Status, Another suggestion, its signature, the progress, its text, orientation, and focus area.
         """
-        self.note_tab(request)
+        self.tabs.note(request)
         return (*self.refresh_help(shown_help), *self.refresh_progress(shown_progress), self.show_canvas_orientation(),
                 self.show_focus_area())
 
@@ -1390,7 +1318,7 @@ class SketchPage:
         if self.gesture_problem:
             return self.gesture_problem
 
-        tab_count = self.count_open_tabs()
+        tab_count = self.tabs.count_open()
         if tab_count > 1:
             return EXTRA_TABS_NOTICE.format(count=tab_count)
 
@@ -1453,7 +1381,7 @@ class SketchPage:
         """
         Show the latest drawing on page load, and count the tab as open.
         """
-        self.note_tab(request)
+        self.tabs.note(request)
         return self.build_drawing_state(self.controller.latest_drawing())
 
     def show_newest_hidden_image(self, shown_id: str | None) -> tuple[object, ...]:
@@ -1506,44 +1434,6 @@ class SketchPage:
         warnings = self.controller.list_stand_in_warnings()
         return "".join(f'<p class="settings-warning">{escape(warning)}</p>' for warning in warnings)
 
-    def list_settings_files(self) -> gr.Dropdown:
-        """
-        Offer the settings files as they are now, since the settings page may have added or deleted some.
-        """
-        with report_on_page():
-            return gr.Dropdown(choices=self.settings_switch.list_names())
-
-    def load_settings(self, name: str | None) -> str | dict[str, object]:
-        """
-        Load a settings file, which starts the server again, and cover the page until it comes back.
-        """
-        if not name:
-            return gr.skip()
-
-        with report_on_page():
-            self.settings_switch.load(name)
-        return f'<div role="status"><p>Loading {escape(name)}.</p><p>The page comes back by itself.</p></div>'
-
-    def _build_settings_menu(self) -> None:
-        """
-        Build the menu ui.js opens from the sidebar's Settings button, with the files to load and the settings page's link.
-        """
-        switch = self.settings_switch
-        names = switch.list_names()
-        with gr.Column(elem_id="settings-menu"):
-            file = gr.Dropdown(choices=names, value=switch.current if switch.current in names else None, label="Settings file",
-                               info="Loading one starts SketchLoop again with it.")
-            load = gr.Button("Load", variant="primary")
-            gr.HTML(f'<a href="{escape(switch.page_url)}" target="_blank" rel="noopener">Open the settings page</a>',
-                    padding=False)
-            refresh = gr.Button("List settings files", visible="hidden", elem_id="settings-refresh")
-
-        # The menu lists the files each time it opens, and loading one covers the page until the server is back.
-        cover = gr.HTML("", elem_id="settings-loading")
-        refresh.click(self.list_settings_files, None, file, show_progress="hidden")
-        load.click(self.load_settings, file, cover, js=CONFIRM_LOAD_SCRIPT, concurrency_id="session", concurrency_limit=1,
-                   show_progress="hidden")
-
     def _build_header_options(self) -> None:
         """
         Build the Settings button, when other settings can be loaded, and the Light and Dark choices.
@@ -1561,8 +1451,8 @@ class SketchPage:
         Lay out the large sketch, and the sidebar beside it with the logo and title, Suggest, the Guidance prompt, and
         every other control.
         """
-        if self.settings_switch is not None:
-            self._build_settings_menu()
+        if self.settings_menu is not None:
+            self.settings_menu.build()
 
         # The source and rotation the page starts with, where no rotation setting means the source's usual one.
         settings = self.page_settings
@@ -1762,7 +1652,7 @@ class SketchPage:
         app.load(self.restore_study_view, None, state_outputs)
         app.load(self.show_generation_button, None, [experimenter.pause])
         app.load(self.refresh_progress, [participant.shown_progress], progress_outputs)
-        app.unload(self.forget_tab)
+        app.unload(self.tabs.forget)
 
     def _build_study_page(self, app: gr.Blocks) -> None:
         """
@@ -1787,9 +1677,7 @@ def open_tab_unless_reconnected(app: gr.Blocks, page: "SketchPage") -> None:
     Open the page in a browser tab only when no tab from before a restart reloaded, so restarts never pile up tabs.
     """
     # Do not reopen a tab the person already closed during the startup wait.
-    with page.tab_lock:
-        should_open = not page.connected_tabs and page.last_tab_closed_at is None
-    if should_open:
+    if page.tabs.has_never_connected():
         webbrowser.open(app.local_url)
 
 

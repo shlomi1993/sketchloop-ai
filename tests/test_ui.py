@@ -29,41 +29,41 @@ def test_last_tab_disconnect_stops_server_after_reload_grace(controller: AppCont
     """
     import gradio
 
-    from sketchloop import ui
+    from sketchloop import tabs, ui
 
     now = [0.0]
-    monkeypatch.setattr(ui.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(tabs.time, "monotonic", lambda: now[0])
     page = ui.SketchPage(controller)
     first, second = gradio.Request(session_hash="first"), gradio.Request(session_hash="second")
 
     # No connection or an unknown disconnect must not stop startup.
-    page.forget_tab(first)
+    page.tabs.forget(first)
     assert not page.should_close_server(), "Startup must wait for the first browser connection"
-    page.note_tab(first)
-    page.note_tab(second)
-    page.forget_tab(first)
-    now[0] += ui.OPEN_TAB_SECONDS + 1
-    assert page.count_open_tabs() == 0, "Silent tabs must leave the extra-tab warning count"
+    page.tabs.note(first)
+    page.tabs.note(second)
+    page.tabs.forget(first)
+    now[0] += tabs.OPEN_TAB_SECONDS + 1
+    assert page.tabs.count_open() == 0, "Silent tabs must leave the extra-tab warning count"
     assert not page.should_close_server(), "A connected background tab must keep the server alive"
 
     # Closing the last tab starts a grace period, and a reloaded tab cancels it.
-    page.forget_tab(second)
-    now[0] += ui.RECONNECT_WAIT_SECONDS - 1
+    page.tabs.forget(second)
+    now[0] += tabs.RECONNECT_WAIT_SECONDS - 1
     assert not page.should_close_server(), "A refresh must have time to reconnect"
-    page.note_tab(first)
-    now[0] += ui.RECONNECT_WAIT_SECONDS + 1
+    page.tabs.note(first)
+    now[0] += tabs.RECONNECT_WAIT_SECONDS + 1
     assert not page.should_close_server(), "A reconnected tab must cancel shutdown"
 
     # A repeated unload cannot extend the grace period or cause the browser opener to reopen a closed tab.
-    page.forget_tab(first)
+    page.tabs.forget(first)
     closed_at = now[0]
     now[0] += 1
-    page.forget_tab(first)
+    page.tabs.forget(first)
     opened: list[str] = []
     monkeypatch.setattr(ui.webbrowser, "open", opened.append)
     ui.open_tab_unless_reconnected(SimpleNamespace(local_url="http://127.0.0.1:7860"), page)
     assert opened == [], "Startup must not reopen a tab the person just closed"
-    now[0] = closed_at + ui.RECONNECT_WAIT_SECONDS
+    now[0] = closed_at + tabs.RECONNECT_WAIT_SECONDS
     assert page.should_close_server(), "The server must stop after the last tab's grace period"
 
     # The serving loop closes Gradio and cancels its pending browser opener before returning to CLI cleanup.
@@ -552,10 +552,10 @@ def test_settings_menu_loads_a_file_and_ends_serving(controller: AppController) 
     assert any(switch.page_url in str(config.get("value")) for config in components), "The menu must link to the settings page"
 
     # Declining the question loads nothing, and a loaded file covers the page and closes the server.
-    page.load_settings(None)
+    page.settings_menu.load(None)
     assert not switch.load.called and not page.should_close_server(), "No file must change nothing"
     switch.load.side_effect = lambda name: setattr(switch, "is_requested", True)
-    assert "Loading debug" in page.load_settings("debug"), "The page must say it is loading"
+    assert "Loading debug" in page.settings_menu.load("debug"), "The page must say it is loading"
     assert page.should_close_server(), "Loading a file must end serving"
 
     # Without a settings folder there is no menu.
