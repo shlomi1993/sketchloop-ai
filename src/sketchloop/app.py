@@ -140,14 +140,22 @@ class DrawingView:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class FrameInput:
+    """
+    A sketch as the page sent it, with where it came from, how far to turn it, and how old a webcam frame was.
+    """
+    sketch: Path | np.ndarray  # Webcam frame in OpenCV channel order, or the uploaded file
+    source: SketchSource  # Where it came from
+    rotation: int  # Degrees to turn it clockwise
+    frame_age_seconds: float | None = None  # Age of a streamed webcam frame when it arrived, None for other sources
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ReceivedFrame:
     """
     The newest frame the controller received, kept as a deferred piece's baseline.
     """
-    sketch: Path | np.ndarray  # Webcam frame or uploaded file as the page sent it
-    source: SketchSource  # Where it came from
-    rotation: int  # Degrees to turn it clockwise
-    frame_age_seconds: float | None  # Age of a webcam frame when it arrived, None for other sources
+    frame: FrameInput  # The frame as the page sent it
     arrived_seconds: float  # time.monotonic() when the controller received it
 
 
@@ -362,36 +370,32 @@ class AppController:
             self._sheet_setup = setup
             self.sheet_stabilizer.reset()
 
-    def _check_drawing_inputs(self, sketch: Path | np.ndarray | None, source: SketchSource, rotation: int,
-                              frame_age_seconds: float | None) -> GuidedDrawing:
+    def _check_drawing_inputs(self, frame: FrameInput | None) -> FrameInput:
         """
-        Require an open drawing and valid capture inputs before reading the sketch.
+        Require an open drawing and a valid frame before reading the sketch.
 
         Args:
-            sketch (Path | np.ndarray | None): Sketch path or captured frame.
-            source (SketchSource): Sketch input source.
-            rotation (int): Clockwise rotation in degrees.
-            frame_age_seconds (float | None): Age of the captured frame in seconds or None.
+            frame (FrameInput | None): The sketch with its source, turn, and age, or None when the page has none.
 
         Returns:
-            GuidedDrawing: The current open drawing after input validation.
+            FrameInput: The checked frame.
         """
         # Refuse a missing drawing or frame, a rotation preprocessing cannot apply, and a misplaced age, before reading anything.
         drawing = self._find_open_drawing()
         if drawing is None:
             raise SketchLoopError(NO_DRAWING_MESSAGE)
 
-        if sketch is None:
+        if frame is None:
             raise InvalidSketchError(NO_FRAME_MESSAGE)
 
-        if rotation not in list(Rotation):
-            raise SketchLoopError(f"Rotation must be one of 0, 90, 180, or 270, got {rotation}.")
+        if frame.rotation not in list(Rotation):
+            raise SketchLoopError(f"Rotation must be one of 0, 90, 180, or 270, got {frame.rotation}.")
 
-        if frame_age_seconds is not None and source != SketchSource.WEBCAM:
-            raise SketchLoopError(f"Only a streamed webcam frame has a frame age, got source {source}. Pass no frame age.")
+        if frame.frame_age_seconds is not None and frame.source != SketchSource.WEBCAM:
+            raise SketchLoopError(f"Only a streamed webcam frame has a frame age, got source {frame.source}. Pass no frame age.")
 
-        self._follow_sheet_setup(sketch, rotation, (drawing.record.canvas_width, drawing.record.canvas_height))
-        return drawing
+        self._follow_sheet_setup(frame.sketch, frame.rotation, (drawing.record.canvas_width, drawing.record.canvas_height))
+        return frame
 
     def set_canvas_orientation(self, orientation: str) -> DrawingView | None:
         """
@@ -541,13 +545,11 @@ class AppController:
             self._runner.start_thread()
         return drawing
 
-    def _remember_frame(self, sketch: Path | np.ndarray, source: SketchSource, rotation: int,
-                        frame_age_seconds: float | None) -> None:
+    def _remember_frame(self, frame: FrameInput) -> None:
         """
         Keep the frame as the newest one, with the time it arrived.
         """
-        self._newest_frame = ReceivedFrame(sketch=sketch, source=source, rotation=rotation, frame_age_seconds=frame_age_seconds,
-                                           arrived_seconds=time.monotonic())
+        self._newest_frame = ReceivedFrame(frame=frame, arrived_seconds=time.monotonic())
 
     def _take_newest_frame(self) -> LiveFrame | None:
         """
@@ -561,9 +563,9 @@ class AppController:
         if newest is None:
             return None
 
-        age = newest.frame_age_seconds
+        frame, age = newest.frame, newest.frame.frame_age_seconds
         age = age + time.monotonic() - newest.arrived_seconds if age is not None else None
-        return LiveFrame(captured=capture_browser_sketch(newest.sketch), source=newest.source, rotation=newest.rotation,
+        return LiveFrame(captured=capture_browser_sketch(frame.sketch), source=frame.source, rotation=frame.rotation,
                          frame_age_seconds=age)
 
     def _find_shown_drawing(self, experiment: str | None, drawing_number: int) -> GuidedDrawing:
@@ -697,20 +699,16 @@ class AppController:
         return RevealView(drawing=drawing.record.number, lasso=lasso, outcome=outcome, reveal=reveal, color=color,
                           is_fake=self.candidate_generator.identity.is_fake)
 
-    def reveal_in_lasso(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int,
-                        points: Sequence[Sequence[int]], experiment: str | None, drawing_number: int,
-                        frame_age_seconds: float | None = None) -> RevealView:
+    def reveal_in_lasso(self, frame: FrameInput | None, *, points: Sequence[Sequence[int]], experiment: str | None,
+                        drawing_number: int) -> RevealView:
         """
         Capture the frame, record the lasso, and reveal a piece from the pool, or make the lasso wait for a candidate.
 
         Args:
-            sketch (Path | np.ndarray | None): Webcam frame or uploaded file.
-            source (SketchSource): Where the sketch came from.
-            rotation (int): Degrees to turn the sketch clockwise.
+            frame (FrameInput | None): The sketch with its source, turn, and age, or None when the page has none.
             points (Sequence[Sequence[int]]): Lasso points as x and y canvas pixels.
             experiment (str | None): Experiment name the tab shows.
             drawing_number (int): Drawing number the tab shows.
-            frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
 
         Returns:
             RevealView: Revealed, preparing while the lasso waits, or unavailable when the generator stopped.
@@ -721,15 +719,15 @@ class AppController:
 
         # Check the tab, the frame, and the loop before capturing anything.
         drawing, runner = self._find_runner(experiment, drawing_number)
-        self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
+        frame = self._check_drawing_inputs(frame)
         record = drawing.record
         checked = check_lasso(points, record.canvas_width, record.canvas_height, self.reveal_params)
-        self._remember_frame(sketch, source, rotation, frame_age_seconds)
+        self._remember_frame(frame)
 
         # Capture the frame, record the lasso, and reveal from the pool, which an unavailable generator still offers.
-        capture, canvas = drawing.take_reveal_capture(capture_browser_sketch(sketch), source=source, rotation=rotation,
-                                                      frame_age_seconds=frame_age_seconds,
-                                                      canvas=self._reuse_live_canvas(drawing, sketch, rotation))
+        capture, canvas = drawing.take_reveal_capture(capture_browser_sketch(frame.sketch), source=frame.source,
+                                                      rotation=frame.rotation, frame_age_seconds=frame.frame_age_seconds,
+                                                      canvas=self._reuse_live_canvas(drawing, frame.sketch, frame.rotation))
         lasso = drawing.record_lasso(checked, capture.number).number
         reveal = drawing.reveal(lasso, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
                                 candidates=runner.snapshot())
@@ -744,33 +742,29 @@ class AppController:
         runner.wait_for_lasso(lasso, capture.number, canvas)
         return self._build_reveal_view(drawing, lasso, RevealOutcome.PREPARING, None)
 
-    def reveal_another(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int, lasso: int,
-                       experiment: str | None, drawing_number: int, frame_age_seconds: float | None = None) -> RevealView:
+    def reveal_another(self, frame: FrameInput | None, *, lasso: int, experiment: str | None, drawing_number: int) -> RevealView:
         """
         Replace the lasso's piece with the best candidate not yet shown in it, on a fresh capture.
 
         Args:
-            sketch (Path | np.ndarray | None): Webcam frame or uploaded file.
-            source (SketchSource): Where the sketch came from.
-            rotation (int): Degrees to turn the sketch clockwise.
+            frame (FrameInput | None): The sketch with its source, turn, and age, or None when the page has none.
             lasso (int): Lasso number.
             experiment (str | None): Experiment name the tab shows.
             drawing_number (int): Drawing number the tab shows.
-            frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
 
         Returns:
             RevealView: Revealed, or none when no other candidate is usable.
         """
         # Check the tab, the frame, and the lasso before capturing anything.
         drawing, runner = self._find_runner(experiment, drawing_number)
-        self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
+        frame = self._check_drawing_inputs(frame)
         if not 1 <= lasso <= len(drawing.record.lassos):
             raise SketchLoopError(f"Lasso {lasso} is not part of this drawing. Draw a new loop.")
 
         # The fresh capture is the new piece's baseline, and only candidates not yet shown in the lasso compete.
-        capture, canvas = drawing.take_reveal_capture(capture_browser_sketch(sketch), source=source, rotation=rotation,
-                                                      frame_age_seconds=frame_age_seconds,
-                                                      canvas=self._reuse_live_canvas(drawing, sketch, rotation))
+        capture, canvas = drawing.take_reveal_capture(capture_browser_sketch(frame.sketch), source=frame.source,
+                                                      rotation=frame.rotation, frame_age_seconds=frame.frame_age_seconds,
+                                                      canvas=self._reuse_live_canvas(drawing, frame.sketch, frame.rotation))
         reveal = drawing.reveal(lasso, request=RevealRequest.ANOTHER, baseline_capture=capture.number, canvas=canvas,
                                 candidates=runner.snapshot())
         if reveal is None:
@@ -778,20 +772,16 @@ class AppController:
 
         return self._build_reveal_view(drawing, lasso, RevealOutcome.REVEALED, reveal.number)
 
-    def dismiss_at(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int, x: int, y: int,
-                   experiment: str | None, drawing_number: int, frame_age_seconds: float | None = None) -> int | None:
+    def dismiss_at(self, frame: FrameInput | None, *, x: int, y: int, experiment: str | None, drawing_number: int) -> int | None:
         """
         Hide the visible piece under a click and end its window, taking a capture only on a hit.
 
         Args:
-            sketch (Path | np.ndarray | None): Webcam frame or uploaded file.
-            source (SketchSource): Where the sketch came from.
-            rotation (int): Degrees to turn the sketch clockwise.
+            frame (FrameInput | None): The sketch with its source, turn, and age, or None when the page has none.
             x (int): Click column in canvas pixels.
             y (int): Click row in canvas pixels.
             experiment (str | None): Experiment name the tab shows.
             drawing_number (int): Drawing number the tab shows.
-            frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
 
         Returns:
             int | None: Number of the dismissed reveal, or None when the click hit no piece.
@@ -805,9 +795,9 @@ class AppController:
         # by hide_piece_at comes back when its dismissal cannot be recorded.
         drawing, _ = self._find_runner(experiment, drawing_number)
         try:
-            self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
-            dismissed = drawing.dismiss(capture_browser_sketch(sketch), source=source, rotation=rotation, x=x, y=y,
-                                        frame_age_seconds=frame_age_seconds)
+            frame = self._check_drawing_inputs(frame)
+            dismissed = drawing.dismiss(capture_browser_sketch(frame.sketch), source=frame.source, rotation=frame.rotation, x=x,
+                                        y=y, frame_age_seconds=frame.frame_age_seconds)
         except Exception:
             drawing.show_hidden_pieces()
             raise
@@ -841,20 +831,17 @@ class AppController:
         drawing, _ = self._find_runner(experiment, drawing_number)
         return drawing.hide_piece_at(x, y)
 
-    def show_next_at(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int, x: int, y: int,
-                     experiment: str | None, drawing_number: int, frame_age_seconds: float | None = None) -> RevealView | None:
+    def show_next_at(self, frame: FrameInput | None, *, x: int, y: int, experiment: str | None,
+                     drawing_number: int) -> RevealView | None:
         """
         Replace the visible piece under a click with the next suggestion for its lasso, or do nothing off every piece.
 
         Args:
-            sketch (Path | np.ndarray | None): Webcam frame or uploaded file.
-            source (SketchSource): Where the sketch came from.
-            rotation (int): Degrees to turn the sketch clockwise.
+            frame (FrameInput | None): The sketch with its source, turn, and age, or None when the page has none.
             x (int): Click column in canvas pixels.
             y (int): Click row in canvas pixels.
             experiment (str | None): Experiment name the tab shows.
             drawing_number (int): Drawing number the tab shows.
-            frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
 
         Returns:
             RevealView | None: The next piece's outcome, or None when the click hit no piece.
@@ -868,8 +855,7 @@ class AppController:
             return None
 
         lasso = drawing.record.reveals[hit - 1].lasso
-        return self.reveal_another(sketch, source, rotation=rotation, lasso=lasso, experiment=experiment,
-                                   drawing_number=drawing_number, frame_age_seconds=frame_age_seconds)
+        return self.reveal_another(frame, lasso=lasso, experiment=experiment, drawing_number=drawing_number)
 
     def find_newest_hidden_id(self) -> str | None:
         """
@@ -1031,16 +1017,13 @@ class AppController:
                 runner.wait_until_stopped()
             self.candidate_generator.close()
 
-    def record_drawing_capture(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int,
-                               frame_age_seconds: float | None = None) -> CaptureView | None:
+    def record_drawing_capture(self, frame: FrameInput | None) -> CaptureView | None:
         """
         Save an interval capture of the open drawing when one is due, returning at once when none is.
 
         Args:
-            sketch (Path | np.ndarray | None): Newest fresh webcam frame or uploaded file, or None when there is none.
-            source (SketchSource): Where the sketch came from.
-            rotation (int): Degrees to turn the sketch clockwise.
-            frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
+            frame (FrameInput | None): Newest fresh webcam frame or uploaded file with its source, turn, and age, or None
+                when there is none.
 
         Returns:
             CaptureView | None: The saved capture, or None when no drawing is open, there is no frame, the last capture is
@@ -1053,19 +1036,20 @@ class AppController:
         try:
             # Save nothing without an open drawing or a frame, or while the latest capture is recent.
             drawing = self._find_open_drawing()
-            if drawing is None or sketch is None:
+            if drawing is None or frame is None:
                 return None
 
             # Keep every frame as the newest one, which a piece revealed after a wait takes as its baseline.
-            self._remember_frame(sketch, source, rotation, frame_age_seconds)
+            self._remember_frame(frame)
             since_last = drawing.seconds_since_last_capture
             if since_last is not None and since_last < CAPTURE_DUE_SHARE * drawing.record.save_interval_seconds:
                 return None
 
             # Check the inputs, then save the frame as JPEG with its canvas and alignment.
-            self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
-            captured = capture_browser_sketch(sketch, INTERVAL_JPEG_QUALITY)
-            capture = drawing.record_capture(captured, source=source, rotation=rotation, frame_age_seconds=frame_age_seconds)
+            frame = self._check_drawing_inputs(frame)
+            captured = capture_browser_sketch(frame.sketch, INTERVAL_JPEG_QUALITY)
+            capture = drawing.record_capture(captured, source=frame.source, rotation=frame.rotation,
+                                             frame_age_seconds=frame.frame_age_seconds)
             return build_capture_view(drawing.record.number, capture) if capture is not None else None
         finally:
             self._capture_lock.release()
@@ -1140,8 +1124,8 @@ class AppController:
         try:
             capture, reveal_canvas = drawing.take_reveal_capture(frame.captured, source=frame.source, rotation=frame.rotation,
                                                                  frame_age_seconds=frame.frame_age_seconds,
-                                                                 canvas=self._reuse_live_canvas(drawing, received.sketch,
-                                                                                                received.rotation))
+                                                                 canvas=self._reuse_live_canvas(drawing, received.frame.sketch,
+                                                                                                received.frame.rotation))
             lasso = drawing.record_lasso(points, capture.number, proposed=True).number
             reveal = drawing.reveal(lasso, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=reveal_canvas,
                                     candidates=runner.snapshot())
@@ -1228,16 +1212,12 @@ class AppController:
         except (SketchLoopError, OSError, ValueError):
             return None
 
-    def finish_drawing(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int,
-                       frame_age_seconds: float | None = None, guidance_prompt: str | None = None) -> DrawingView:
+    def finish_drawing(self, frame: FrameInput | None, *, guidance_prompt: str | None = None) -> DrawingView:
         """
         Finish the open drawing, keeping the current sketch as its final capture when there is one, and the final guidance.
 
         Args:
-            sketch (Path | np.ndarray | None): Webcam frame or uploaded file, or None to finish without a capture.
-            source (SketchSource): Where the sketch came from.
-            rotation (int): Degrees to turn the sketch clockwise.
-            frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
+            frame (FrameInput | None): The sketch with its source, turn, and age, or None to finish without a capture.
             guidance_prompt (str | None, optional): Guidance prompt text at finish, empty included, or None when the page
                 sent none. Defaults to None.
 
@@ -1249,15 +1229,15 @@ class AppController:
         if drawing is None:
             raise SketchLoopError(NO_DRAWING_MESSAGE)
 
-        if sketch is not None:
-            self._check_drawing_inputs(sketch, source, rotation, frame_age_seconds)
+        if frame is not None:
+            frame = self._check_drawing_inputs(frame)
 
         # Finish with a final capture when a frame exists, saving the runner's drops with it, and stop the runner only once
         # saved, so a failed save leaves the drawing open with suggestions working.
         dropped = self._list_runner_drops()
-        if sketch is not None:
-            drawing.finish(capture_browser_sketch(sketch), source=source, rotation=rotation, frame_age_seconds=frame_age_seconds,
-                           prompt=guidance_prompt, candidate_events=dropped)
+        if frame is not None:
+            drawing.finish(capture_browser_sketch(frame.sketch), source=frame.source, rotation=frame.rotation,
+                           frame_age_seconds=frame.frame_age_seconds, prompt=guidance_prompt, candidate_events=dropped)
         else:
             drawing.finish(None, prompt=guidance_prompt, candidate_events=dropped)
         self._close_runner(None)

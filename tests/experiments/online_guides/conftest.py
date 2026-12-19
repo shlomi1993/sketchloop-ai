@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from sketchloop.app import GUIDE_LASSO_MESSAGE, AppController
+from sketchloop.app import GUIDE_LASSO_MESSAGE, AppController, FrameInput
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import FolderStore, StudyCondition
@@ -181,8 +181,8 @@ def check_guide_in_app(tmp_path: Path, sheet_frame: np.ndarray) -> Callable[[Gui
 
             # A lasso explains how to ask the guide, and a right click on the line hides it.
             with pytest.raises(InvalidLassoError, match=GUIDE_LASSO_MESSAGE):
-                controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, experiment="p1",
-                                           drawing_number=1)
+                controller.reveal_in_lasso(FrameInput(sketch=sheet_frame, source="webcam", rotation=0), points=LOWER_LASSO,
+                                           experiment="p1", drawing_number=1)
             hidden = controller.hide_piece_at(250, 302, experiment="p1", drawing_number=1)
             assert hidden == 1 and controller.describe_candidates().visible_reveals == 0, "Expected the right click to hide it"
 
@@ -195,7 +195,7 @@ def check_guide_in_app(tmp_path: Path, sheet_frame: np.ndarray) -> Callable[[Gui
             delivered = poll_until(lambda: received.exists() and "Reset Suggestions" in received.read_text())
             assert delivered and "pressed Suggest" in received.read_text(), "The guide did not receive the page events"
         finally:
-            controller.finish_drawing(sheet_frame, "webcam", rotation=0)
+            controller.finish_drawing(FrameInput(sketch=sheet_frame, source="webcam", rotation=0))
 
         # Finishing closes the guide, whose log sits in the drawing's folder.
         assert (tmp_path / "runs" / "p1" / "drawing-1" / "guide.json").exists(), "Expected the guide's log with the drawing"

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Final, TypeAlias
 
 from sketchloop.app import (NO_FRAME_MESSAGE, STALE_DRAWING_MESSAGE, AppController, CandidateStatusView, DrawingView,
-                           GeneratorReadiness, RevealOutcome, RevealView)
+                           FrameInput, GeneratorReadiness, RevealOutcome, RevealView)
 from sketchloop.candidate_runner import RunnerState
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import CanvasOrientation, Rotation, SketchLoopError, SketchSource
@@ -208,6 +208,27 @@ def can_start_drawing(name: str | None, is_open: bool) -> bool:
     Tell whether an experiment name was typed and no drawing is open, so a drawing can start.
     """
     return bool((name or "").strip()) and not is_open
+
+
+def make_frame(sketch: Path | np.ndarray | None, frame_age_seconds: float | None, choice: str,
+               rotation_degrees: int) -> FrameInput | None:
+    """
+    Pack the page's sketch with its source, turn, and a webcam frame's age, or return None when there is no sketch.
+
+    Args:
+        sketch (Path | np.ndarray | None): Webcam frame or uploaded file, or None.
+        frame_age_seconds (float | None): Age of a streamed webcam frame, or None.
+        choice (str): Chosen sketch source.
+        rotation_degrees (int): Degrees to turn the sketch clockwise.
+
+    Returns:
+        FrameInput | None: The frame for the controller, or None without a sketch.
+    """
+    if sketch is None:
+        return None
+
+    return FrameInput(sketch=sketch, source=SketchSource(choice), rotation=int(rotation_degrees or 0),
+                      frame_age_seconds=frame_age_seconds)
 
 
 def is_drawing_open(view: DrawingView | None) -> bool:
@@ -815,8 +836,8 @@ class SketchPage:
             raise gr.Error(NO_FRAME_MESSAGE)
 
         with report_on_page():
-            return self.controller.finish_drawing(sketch, SketchSource(choice), rotation=int(rotation_degrees or 0),
-                                                  frame_age_seconds=frame_age_seconds, guidance_prompt=guidance_prompt)
+            return self.controller.finish_drawing(make_frame(sketch, frame_age_seconds, choice, rotation_degrees),
+                                                  guidance_prompt=guidance_prompt)
 
     def record_capture_quietly(self, choice: str, upload_path: str | None, rotation_degrees: int,
                                upload_key: UploadCaptureKey | None) -> None:
@@ -832,8 +853,7 @@ class SketchPage:
         # A stopped stream passes no frame, which the controller skips, so gaps show only in the capture times.
         sketch, frame_age_seconds = self.find_sketch(choice, upload_path)
         try:
-            capture = self.controller.record_drawing_capture(sketch, SketchSource(choice), rotation=int(rotation_degrees or 0),
-                                                             frame_age_seconds=frame_age_seconds)
+            capture = self.controller.record_drawing_capture(make_frame(sketch, frame_age_seconds, choice, rotation_degrees))
         except (SketchLoopError, OSError) as error:
             # Ignore a drawing that finished meanwhile, and otherwise keep the line until a save works.
             is_open = is_drawing_open(self.controller.latest_drawing())
@@ -1154,13 +1174,13 @@ class SketchPage:
         # A refusal replaces the status, and the unchanged signature lets the status timer keep it until something changes.
         return gr.Markdown(value=calm_line, elem_classes=[]), preview, another, signature
 
-    def reveal_calmly(self, reveal: Callable[[Path | np.ndarray, float | None], object], choice: str, upload_path: str | None,
+    def reveal_calmly(self, reveal: Callable[[FrameInput | None], object], choice: str, upload_path: str | None,
                       rotation_degrees: int) -> tuple[object, ...]:
         """
         Run a lasso, click, or Another suggestion with the current sketch, telling the participant only calm lines.
 
         Args:
-            reveal (Callable[[Path | np.ndarray, float | None], object]): Controller call given the sketch and frame age.
+            reveal (Callable[[FrameInput | None], object]): Controller call given the frame.
             choice (str): Chosen sketch source.
             upload_path (str | None): Uploaded sketch file, if any.
             rotation_degrees (int): Degrees to turn the sketch clockwise.
@@ -1175,7 +1195,7 @@ class SketchPage:
 
         # A refused lasso is a calm hint, an unreadable sheet goes to the experimenter, and anything else is an error.
         try:
-            result = reveal(sketch, frame_age_seconds)
+            result = reveal(make_frame(sketch, frame_age_seconds, choice, rotation_degrees))
         except InvalidLassoError as error:
             return self.show_after_reveal(choice, upload_path, rotation_degrees, str(error))
         except InvalidSketchError as error:
@@ -1215,31 +1235,27 @@ class SketchPage:
 
         # Send the lasso or click with the current frame and the tab's drawing.
         kind, position = gesture
-        source, rotation = SketchSource(choice), int(rotation_degrees or 0)
         shown = {"experiment": shown_drawing[0], "drawing_number": shown_drawing[1]}
         if kind == "lasso":
-            def reveal(sketch: Path | np.ndarray, frame_age_seconds: float | None) -> object:
+            def reveal(frame: FrameInput | None) -> object:
                 """
                 Ask the controller to reveal a piece in the drawn lasso from this frame.
                 """
-                return self.controller.reveal_in_lasso(sketch, source, rotation=rotation, points=position,
-                                                       frame_age_seconds=frame_age_seconds, **shown)
+                return self.controller.reveal_in_lasso(frame, points=position, **shown)
 
         # A left click on a piece shows the next suggestion in its lasso, and a right click hides it.
         elif kind == "click":
-            def reveal(sketch: Path | np.ndarray, frame_age_seconds: float | None) -> object:
+            def reveal(frame: FrameInput | None) -> object:
                 """
                 Ask the controller for the next suggestion under the click from this frame.
                 """
-                return self.controller.show_next_at(sketch, source, rotation=rotation, x=position[0], y=position[1],
-                                                    frame_age_seconds=frame_age_seconds, **shown)
+                return self.controller.show_next_at(frame, x=position[0], y=position[1], **shown)
         else:
-            def reveal(sketch: Path | np.ndarray, frame_age_seconds: float | None) -> object:
+            def reveal(frame: FrameInput | None) -> object:
                 """
                 Ask the controller to dismiss the piece under the click from this frame.
                 """
-                return self.controller.dismiss_at(sketch, source, rotation=rotation, x=position[0], y=position[1],
-                                                  frame_age_seconds=frame_age_seconds, **shown)
+                return self.controller.dismiss_at(frame, x=position[0], y=position[1], **shown)
 
         return *self.reveal_calmly(reveal, choice, upload_path, rotation_degrees), ""
 
@@ -1297,13 +1313,12 @@ class SketchPage:
         if shown_drawing is None or not shown_drawing[2] or lasso is None:
             raise gr.Error(STALE_DRAWING_MESSAGE if lasso is not None else CIRCLE_FIRST_MESSAGE)
 
-        def reveal(sketch: Path | np.ndarray, frame_age_seconds: float | None) -> object:
+        def reveal(frame: FrameInput | None) -> object:
             """
             Ask the controller for Another suggestion in the lasso from this frame.
             """
-            return self.controller.reveal_another(sketch, SketchSource(choice), rotation=int(rotation_degrees or 0), lasso=lasso,
-                                                  experiment=shown_drawing[0], drawing_number=shown_drawing[1],
-                                                  frame_age_seconds=frame_age_seconds)
+            return self.controller.reveal_another(frame, lasso=lasso, experiment=shown_drawing[0],
+                                                  drawing_number=shown_drawing[1])
 
         return self.reveal_calmly(reveal, choice, upload_path, rotation_degrees)
 

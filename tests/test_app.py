@@ -14,7 +14,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_DRAWING_MESSAGE, NO_INITIAL_PROMPT_MESSAGE, AppController,
+from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_DRAWING_MESSAGE, NO_INITIAL_PROMPT_MESSAGE, AppController, FrameInput,
                             GeneratorReadiness, RevealOutcome)
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
@@ -34,6 +34,13 @@ LOWER_LASSO = [[170, 225], [330, 225], [330, 340], [170, 340]]  # Below the shee
 CORNER_LASSO = [[10, 10], [100, 10], [100, 60], [10, 60]]  # Blank paper at the top left, where the fake draws nothing
 
 
+def webcam(sketch: np.ndarray) -> FrameInput:
+    """
+    Wrap a webcam frame as the page sends it, unturned and without an age.
+    """
+    return FrameInput(sketch=sketch, source="webcam", rotation=0)
+
+
 @pytest.mark.sanity
 def test_app_guided_drawing_in_named_folder(tmp_path: Path, sheet_frame: np.ndarray) -> None:
     """
@@ -42,7 +49,7 @@ def test_app_guided_drawing_in_named_folder(tmp_path: Path, sheet_frame: np.ndar
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), generator_setup_seconds=3.0)
     started = controller.start_drawing("participant1_car", initial_prompt="a car")
     preview = cv2.imdecode(np.frombuffer(controller.preview_guided_sketch(sheet_frame, 0), np.uint8), cv2.IMREAD_COLOR)
-    finished = controller.finish_drawing(sheet_frame, "webcam", rotation=0)
+    finished = controller.finish_drawing(webcam(sheet_frame))
     folder = tmp_path / "runs" / "participant1_car"
     saved = load_session(folder)
 
@@ -69,7 +76,7 @@ def test_app_drawing_operations_need_an_open_drawing(controller: AppController, 
     Without an open drawing, finish is refused, a taken name keeps an open drawing, and another experiment ends it.
     """
     with pytest.raises(SketchLoopError, match=NO_DRAWING_MESSAGE):
-        controller.finish_drawing(sheet_frame, "webcam", rotation=0)
+        controller.finish_drawing(webcam(sheet_frame))
 
     # The page keeps its ordinary preview, there is no drawing to restore, and the default generator is the labeled fake.
     assert controller.preview_guided_sketch(sheet_frame, 0) is not None, "Without a drawing the plain sheet must show"
@@ -81,7 +88,7 @@ def test_app_drawing_operations_need_an_open_drawing(controller: AppController, 
     # With a drawing open, a missing frame is refused before anything is read.
     controller.start_drawing("p1", initial_prompt="a car")
     with pytest.raises(InvalidSketchError):
-        controller.reveal_in_lasso(None, "webcam", rotation=0, points=LOWER_LASSO, experiment="p1", drawing_number=1)
+        controller.reveal_in_lasso(None, points=LOWER_LASSO, experiment="p1", drawing_number=1)
     assert controller.preview_guided_sketch(None, 0) is None, "No frame means no guided preview"
 
     # A name taken in another letter case is refused, and the session and its open drawing stay as they were.
@@ -128,25 +135,25 @@ def test_app_records_interval_captures_when_due(tmp_path: Path, sheet_frame: np.
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
 
     # Nothing is saved before a drawing starts, without a frame, or while another capture is saving.
-    assert controller.record_drawing_capture(sheet_frame, "webcam", rotation=0) is None, "No drawing means no capture"
+    assert controller.record_drawing_capture(webcam(sheet_frame)) is None, "No drawing means no capture"
     controller.start_drawing("p1", initial_prompt="a car")
-    assert controller.record_drawing_capture(None, "webcam", rotation=0) is None, "No frame means no capture"
+    assert controller.record_drawing_capture(None) is None, "No frame means no capture"
     with controller._capture_lock:
-        assert controller.record_drawing_capture(sheet_frame, "webcam", rotation=0) is None, "A busy call must save nothing"
+        assert controller.record_drawing_capture(webcam(sheet_frame)) is None, "A busy call must save nothing"
 
     # An unsupported rotation or a frame age for an upload is refused before anything is saved.
     with pytest.raises(SketchLoopError, match="Rotation must be one of"):
-        controller.record_drawing_capture(sheet_frame, "webcam", rotation=45)
+        controller.record_drawing_capture(FrameInput(sketch=sheet_frame, source="webcam", rotation=45))
     with pytest.raises(SketchLoopError, match="Only a streamed webcam frame has a frame age"):
-        controller.record_drawing_capture(sheet_frame, "upload", rotation=0, frame_age_seconds=0.2)
+        controller.record_drawing_capture(FrameInput(sketch=sheet_frame, source="upload", rotation=0, frame_age_seconds=0.2))
     assert controller.latest_drawing().capture_count == 0, "A refused or busy capture must save nothing"
 
     # The first call saves capture 1, an immediate repeat is turned away, and one after 1.6 s saves capture 2.
-    first = controller.record_drawing_capture(sheet_frame, "webcam", rotation=0, frame_age_seconds=0.2)
+    first = controller.record_drawing_capture(FrameInput(sketch=sheet_frame, source="webcam", rotation=0, frame_age_seconds=0.2))
     clock.now += 1.5
-    early = controller.record_drawing_capture(sheet_frame, "webcam", rotation=0)
+    early = controller.record_drawing_capture(webcam(sheet_frame))
     clock.now += 0.1
-    second = controller.record_drawing_capture(sheet_frame, "webcam", rotation=0)
+    second = controller.record_drawing_capture(webcam(sheet_frame))
     assert (first.drawing, first.number, early, second.number) == (1, 1, None, 2), f"Unexpected captures {first}, {early}"
     assert not first.canvas_failed, f"Expected a plain capture, got {first}"
 
@@ -175,7 +182,7 @@ def test_app_no_ai_drawing_refuses_ai_help(tmp_path: Path, sheet_frame: np.ndarr
     assert started.started_at.utcoffset() == datetime.now().astimezone().utcoffset(), f"Expected local time, got {started}"
 
     # Finishing records the typed final prompt, and the drawing holds the condition and no prompt suggestions.
-    controller.finish_drawing(sheet_frame, "webcam", rotation=0, guidance_prompt="a fast car")
+    controller.finish_drawing(webcam(sheet_frame), guidance_prompt="a fast car")
     drawing = load_session(controller.session.folder).drawings[0]
     assert drawing.study.condition == StudyCondition.NO_AI and drawing.suggester is None, f"Unexpected drawing {drawing.study}"
     assert drawing.prompt_suggestions == (), f"Expected no prompt suggestions, got {drawing.prompt_suggestions}"
@@ -281,12 +288,12 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
     controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
     shown = {"experiment": "p1_car", "drawing_number": 1}
     with pytest.raises(SketchLoopError, match=re.escape("This drawing is no longer open. Reload the page.")):
-        controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, experiment="p1_car", drawing_number=2)
+        controller.reveal_in_lasso(webcam(sheet_frame), points=LOWER_LASSO, experiment="p1_car", drawing_number=2)
     with pytest.raises(InvalidLassoError, match=re.escape(LASSO_MESSAGE)):
-        controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=[[1, 1], [2, 2]], **shown)
+        controller.reveal_in_lasso(webcam(sheet_frame), points=[[1, 1], [2, 2]], **shown)
     controller.preview_guided_sketch(sheet_frame, rotation=0)
     assert generator.started.wait(10), "The Start batch must begin generating once the preview shows strokes"
-    prepared = controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
+    prepared = controller.reveal_in_lasso(webcam(sheet_frame), points=LOWER_LASSO, **shown)
     preparing = controller.describe_candidates()
     generator.release.set()
     revealed = wait_for_outcome(controller, RevealOutcome.REVEALED)
@@ -307,17 +314,17 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
     batch_done = wait_until(lambda: controller.describe_candidates().pool_count == 2)
     first_mask = controller.session.folder / "drawing-1" / controller.session.drawings[0].record.reveals[0].mask.path
     rows, columns = np.nonzero(decode_grayscale(first_mask.read_bytes()))
-    another = controller.show_next_at(sheet_frame, "webcam", rotation=0, x=int(columns[0]), y=int(rows[0]), **shown)
-    none_left = controller.reveal_another(sheet_frame, "webcam", rotation=0, lasso=1, **shown)
-    missed = (controller.show_next_at(sheet_frame, "webcam", rotation=0, x=500, y=5, **shown),
-              controller.dismiss_at(sheet_frame, "webcam", rotation=0, x=500, y=5, **shown))
+    another = controller.show_next_at(webcam(sheet_frame), x=int(columns[0]), y=int(rows[0]), **shown)
+    none_left = controller.reveal_another(webcam(sheet_frame), lasso=1, **shown)
+    missed = (controller.show_next_at(webcam(sheet_frame), x=500, y=5, **shown),
+              controller.dismiss_at(webcam(sheet_frame), x=500, y=5, **shown))
     outcomes = (batch_done, another.outcome, another.reveal, none_left.outcome, missed)
     assert outcomes == (True, RevealOutcome.REVEALED, 2, RevealOutcome.NONE, (None, None)), f"Unexpected outcomes {outcomes}"
 
     # A click on the newest piece dismisses it, and a finish whose save fails leaves the drawing open with its runner.
     reveal = controller.session.drawings[0].record.reveals[-1]
     rows, columns = np.nonzero(decode_grayscale((controller.session.folder / "drawing-1" / reveal.mask.path).read_bytes()))
-    dismissed = controller.dismiss_at(sheet_frame, "webcam", rotation=0, x=int(columns[0]), y=int(rows[0]), **shown)
+    dismissed = controller.dismiss_at(webcam(sheet_frame), x=int(columns[0]), y=int(rows[0]), **shown)
     save_drawing = controller.store.save_drawing
     failures = [StoreError("Cannot save drawing.json: No space left on device. Free disk space, then retry.")]
 
@@ -332,12 +339,12 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
 
     monkeypatch.setattr(controller.store, "save_drawing", fail_first_finish)
     with pytest.raises(StoreError, match="No space left"):
-        controller.finish_drawing(sheet_frame, "webcam", rotation=0, guidance_prompt="")
+        controller.finish_drawing(webcam(sheet_frame), guidance_prompt="")
     still_open = (controller.session.drawings[0].is_open, controller.describe_candidates().state is not None)
     assert dismissed == 2 and still_open == (True, True), f"Expected the drawing and its runner kept, got {still_open}"
 
     # Finishing again stops the runner and saves every file it names, with the pool dropped as finished.
-    controller.finish_drawing(sheet_frame, "webcam", rotation=0, guidance_prompt="")
+    controller.finish_drawing(webcam(sheet_frame), guidance_prompt="")
     saved = load_session(controller.session.folder)
     drawing = saved.drawings[0]
     assert controller.describe_candidates().state is None, "Finishing must stop the runner"
@@ -375,13 +382,13 @@ def test_app_reports_stopped_generation_and_still_reveals_from_the_pool(tmp_path
     shown = {"experiment": "p1_car", "drawing_number": 1}
     controller.preview_guided_sketch(sheet_frame, rotation=0)
     pooled = wait_until(lambda: controller.describe_candidates().pool_count == 2)
-    controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
+    controller.reveal_in_lasso(webcam(sheet_frame), points=LOWER_LASSO, **shown)
     first = wait_for_outcome(controller, RevealOutcome.REVEALED)
-    controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=CORNER_LASSO, **shown)
+    controller.reveal_in_lasso(webcam(sheet_frame), points=CORNER_LASSO, **shown)
     stopped = wait_for_outcome(controller, RevealOutcome.UNAVAILABLE)
     status = controller.describe_candidates()
-    pool = controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
-    empty = controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=CORNER_LASSO, **shown)
+    pool = controller.reveal_in_lasso(webcam(sheet_frame), points=LOWER_LASSO, **shown)
+    empty = controller.reveal_in_lasso(webcam(sheet_frame), points=CORNER_LASSO, **shown)
 
     # The runner stopped after its first failure, and its problem ends with the next step.
     assert (pooled, first, stopped) == (True, RevealOutcome.REVEALED, RevealOutcome.UNAVAILABLE), "Expected a stop"
@@ -413,7 +420,7 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     pooled = wait_until(lambda: controller.describe_candidates().pool_count >= 1)
     image, position = controller.show_hidden_image(0)
     newest = controller.find_newest_hidden_id()
-    controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
+    controller.reveal_in_lasso(webcam(sheet_frame), points=LOWER_LASSO, **shown)
     revealed = wait_for_outcome(controller, RevealOutcome.REVEALED)
 
     # The hidden images view shows the newest pooled image cropped to the canvas.
@@ -424,9 +431,9 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     # Dismissing the latest lasso's piece leaves Another suggestion nothing to replace, until a new lasso shows a piece.
     drawing = controller.session.drawings[0]
     hit = next((x, y) for y in range(225, 340, 2) for x in range(170, 330, 2) if drawing.find_piece_at(x, y) is not None)
-    controller.dismiss_at(sheet_frame, "webcam", rotation=0, x=hit[0], y=hit[1], **shown)
+    controller.dismiss_at(webcam(sheet_frame), x=hit[0], y=hit[1], **shown)
     after_dismissal = controller.describe_candidates().latest_lasso
-    controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
+    controller.reveal_in_lasso(webcam(sheet_frame), points=LOWER_LASSO, **shown)
     assert after_dismissal is None and wait_for_outcome(controller, RevealOutcome.REVEALED) == RevealOutcome.REVEALED, \
         f"Expected no latest lasso after the dismissal, got {after_dismissal}"
 
@@ -451,7 +458,7 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     assert record.reveals[0].hidden_at is not None, "The right click must record when it hid the first piece"
 
     # A new focus area restarts the drawing, and a piece on screen ends its window as restarted.
-    controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
+    controller.reveal_in_lasso(webcam(sheet_frame), points=LOWER_LASSO, **shown)
     assert wait_for_outcome(controller, RevealOutcome.REVEALED) == RevealOutcome.REVEALED, "Expected a piece before the restart"
     controller.set_focus_area((0.0, 0.0, 1.0, 1.0))
     restarted = controller.session.drawings[0].record
@@ -460,7 +467,7 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
 
     # A pause left on when the drawing ends does not carry into the next drawing.
     controller.set_generation_paused(True)
-    controller.finish_drawing(sheet_frame, "webcam", rotation=0)
+    controller.finish_drawing(webcam(sheet_frame))
     controller.start_drawing("p1_ship", StudyCondition.AI, initial_prompt="a ship")
     assert not controller.generation_paused, "A new drawing must start with suggestions on"
 
@@ -482,16 +489,16 @@ def test_app_no_ai_drawing_keeps_the_prompt_and_refuses_reveals(tmp_path: Path, 
     assert empty == (None, 0, None, None, 0), f"A no-AI drawing must have no candidate status, got {status}"
 
     # Each reveal call is refused before anything is captured.
-    calls = [lambda: controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown),
-             lambda: controller.reveal_another(sheet_frame, "webcam", rotation=0, lasso=1, **shown),
-             lambda: controller.dismiss_at(sheet_frame, "webcam", rotation=0, x=10, y=10, **shown)]
+    calls = [lambda: controller.reveal_in_lasso(webcam(sheet_frame), points=LOWER_LASSO, **shown),
+             lambda: controller.reveal_another(webcam(sheet_frame), lasso=1, **shown),
+             lambda: controller.dismiss_at(webcam(sheet_frame), x=10, y=10, **shown)]
     for call in calls:
         with pytest.raises(SketchLoopError, match="Suggestions are off in this drawing."):
             call()
 
     # A reload restores both prompts, and the finished drawing holds both Guidance versions, the final guidance, no captures
     # from the refused calls, and no candidate records.
-    controller.finish_drawing(None, "webcam", rotation=0, guidance_prompt="red wheels")
+    controller.finish_drawing(None, guidance_prompt="red wheels")
     drawing = load_session(controller.session.folder).drawings[0]
     assert (restored.initial_prompt, restored.guidance_prompt) == ("a car", "red wheels"), f"Unexpected view {restored}"
     texts = [version.text for version in drawing.prompt_versions]
@@ -509,7 +516,7 @@ def test_app_pause_circles_and_reveals_the_next_part_once(tmp_path: Path, sheet_
                                pool_policy=PoolPolicy(settle_seconds=0.3, proposal_pause_seconds=0.6),
                                reveal_params=RevealParams(propose_areas=True))
     controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
-    controller.record_drawing_capture(sheet_frame, "webcam", rotation=0)
+    controller.record_drawing_capture(webcam(sheet_frame))
     drawing = controller.session.drawings[0]
 
     def show_frame() -> bool:
@@ -535,13 +542,13 @@ def test_app_pause_circles_and_reveals_the_next_part_once(tmp_path: Path, sheet_
         show_frame()
         time.sleep(0.05)
     hit = next((x, y) for y in range(0, height, 2) for x in range(0, width, 2) if drawing.find_piece_at(x, y) is not None)
-    controller.dismiss_at(sheet_frame, "webcam", rotation=0, x=hit[0], y=hit[1], experiment="p1_car", drawing_number=1)
+    controller.dismiss_at(webcam(sheet_frame), x=hit[0], y=hit[1], experiment="p1_car", drawing_number=1)
     show_frame()
     time.sleep(0.3)
     assert len(drawing.record.lassos) == 1, f"Expected one proposal per pause, got {len(drawing.record.lassos)}"
 
     # The saved drawing keeps the loop as proposed by the system.
-    controller.finish_drawing(sheet_frame, "webcam", rotation=0, guidance_prompt="")
+    controller.finish_drawing(webcam(sheet_frame), guidance_prompt="")
     saved = load_session(controller.session.folder)
     assert saved.problems == () and saved.drawings[0].lassos[0].proposed, f"Expected the proposal saved, got {saved.problems}"
     controller.close()
