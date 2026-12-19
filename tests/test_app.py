@@ -23,9 +23,9 @@ from sketchloop.candidate_runner import RunnerState
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, encode_png
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import SketchLoopError
-from sketchloop.experiments import (CandidateEventKind, DrawingRecord, ExperimentNameTakenError, FolderStore, LassoStatus,
-                                    PromptOrigin, PromptOriginKind, RevealRequest, StoreError, StudyCondition, WindowEnd,
-                                    load_session)
+from sketchloop.experiments import (CandidateEventKind, DrawingEnd, DrawingRecord, ExperimentNameTakenError, FolderStore,
+                                    LassoStatus, PromptOrigin, PromptOriginKind, RevealRequest, StoreError, StudyCondition,
+                                    WindowEnd, load_session)
 from sketchloop.preprocessing import decode_grayscale
 from sketchloop.reveal import LASSO_MESSAGE, InvalidLassoError, RevealParams
 
@@ -403,7 +403,8 @@ def test_app_reports_stopped_generation_and_still_reveals_from_the_pool(tmp_path
 
 def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame: np.ndarray) -> None:
     """
-    Pause keeps a reset pool empty until Resume, Reset ends the shown pieces, and the hidden images view follows the pool.
+    Pause keeps a reset pool empty until Resume and ends with the drawing, Reset ends the shown pieces, and the hidden
+    images view follows the pool.
     """
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), pool_policy=PoolPolicy(settle_seconds=0))
     controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
@@ -448,6 +449,20 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     ends = [reveal.window.end for reveal in record.reveals]
     assert resumed and ends == [WindowEnd.REPLACED, WindowEnd.RESET] and reset_drops, f"Expected the reset recorded, got {ends}"
     assert record.reveals[0].hidden_at is not None, "The right click must record when it hid the first piece"
+
+    # A new focus area restarts the drawing, and a piece on screen ends its window as restarted.
+    controller.reveal_in_lasso(sheet_frame, "webcam", rotation=0, points=LOWER_LASSO, **shown)
+    assert wait_for_outcome(controller, RevealOutcome.REVEALED) == RevealOutcome.REVEALED, "Expected a piece before the restart"
+    controller.set_focus_area((0.0, 0.0, 1.0, 1.0))
+    restarted = controller.session.drawings[0].record
+    ends = (restarted.end, restarted.reveals[-1].window.end)
+    assert ends == (DrawingEnd.RESTARTED, WindowEnd.RESTARTED), f"Expected the piece ended by the restart, got {ends}"
+
+    # A pause left on when the drawing ends does not carry into the next drawing.
+    controller.set_generation_paused(True)
+    controller.finish_drawing(sheet_frame, "webcam", rotation=0)
+    controller.start_drawing("p1_ship", StudyCondition.AI, initial_prompt="a ship")
+    assert not controller.generation_paused, "A new drawing must start with suggestions on"
 
 
 @pytest.mark.sanity

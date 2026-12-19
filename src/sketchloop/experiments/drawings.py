@@ -69,6 +69,7 @@ class WindowEnd(StrEnum):
     NEW_SESSION = "new_session"
     RESET = "reset"
     SKETCH_CHANGED = "sketch_changed"  # The sketch changed too much between two pauses, so its pieces left the screen
+    RESTARTED = "restarted"  # A new orientation or focus area restarted the drawing
 
 
 class SuggestionStatus(StrEnum):

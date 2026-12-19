@@ -574,6 +574,10 @@ class AppController:
                                         reveal_params=self.reveal_params, sheet_stabilizer=self.sheet_stabilizer,
                                         focus_area=self.focus_area)
         self._latest_reveal, self._newest_frame, self._suggestion_resets, self._proposal_due = None, None, 0, True
+
+        # Each drawing starts with suggestions on, so a pause left from the previous one cannot take an AI drawing's help.
+        self.generation_paused = False
+
         # An AI guide serves an AI drawing in place of hidden candidates when one is set.
         if generator is not None and self.guide_factory is not None:
             folder = self.store.locate_drawing(session.session_id, drawing.record.number)
@@ -696,7 +700,7 @@ class AppController:
 
     def set_generation_paused(self, paused: bool) -> None:
         """
-        Pause or resume generating suggestion images, keeping the ready ones, for this drawing and the ones after it.
+        Pause or resume generating suggestion images, keeping the ready ones, until this drawing ends.
         """
         self.generation_paused = paused
         if self._runner is not None:

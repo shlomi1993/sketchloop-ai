@@ -134,15 +134,15 @@ def test_summary_prints_one_row_per_study_drawing(
     assert exit_code == 0, f"Expected success, got {exit_code}: {output}"
     rows = re.findall(r"(p\d_car) 1 with", output)
     assert rows == ["p0_car", "p1_car", "p2_car", "p3_car", "p4_car", "p6_car", "p7_car", "p8_car"], f"Unexpected rows {rows}"
-    first_row = r"p1_car 1 with AI finished \d+ s 3 1/0 1/0/0 not recorded not recorded 1 0/1/0 edited yes"
+    first_row = r"p1_car 1 with AI finished \d+ s 3 1/0 1/0/0 not recorded not recorded not recorded 1 0/1/0 edited yes"
     assert re.search(first_row, output), f"Unexpected p1_car row in {output}"
-    second_row = r"p2_car 1 without AI finished \d+ s 1 0/0 0/0/0 0/0/0 0/0/0 0 0/0/0 typed yes"
+    second_row = r"p2_car 1 without AI finished \d+ s 1 0/0 0/0/0 0/0/0/0 0/0/0 0/0/0 0 0/0/0 typed yes"
     assert re.search(second_row, output), f"Unexpected p2_car row in {output}"
 
     # Open stroke and reveal windows are decided by summary and marked, and missing final drawings and skipped sessions are named.
-    open_row = r"p3_car 1 with AI not finished - 2 1/0 1/0/0\* not recorded not recorded 1 0/1/0 - no"
+    open_row = r"p3_car 1 with AI not finished - 2 1/0 1/0/0\* not recorded not recorded not recorded 1 0/1/0 - no"
     assert re.search(open_row, output), f"Unexpected p3_car row in {output}"
-    reveal_row = r"p0_car 1 with AI not finished - 1 0/0 0/0/0 1/1/0 0/0/1\* 0 0/0/0 - no"
+    reveal_row = r"p0_car 1 with AI not finished - 1 0/0 0/0/0 1/0/1/0 0/0/1\* 0/0/0 0 0/0/0 - no"
     assert re.search(reveal_row, output), f"Unexpected p0_car row in {output}"
     assert "* includes a result computed by summary from an open window, not recorded." in output, f"Missing note in {output}"
     assert "p4_car drawing 1 has no final drawing: finished without a final frame" in output, f"Missing reason in {output}"
@@ -150,7 +150,7 @@ def test_summary_prints_one_row_per_study_drawing(
 
     # Without a legacy drawing listed, the stroke and prompt suggestion columns are left out.
     _, newer = run_study(["summary", "--runs-dir", str(study_runs), "--match", "p2_*"], capsys)
-    compact_row = r"p2_car 1 without AI finished \d+ s 1 0/0/0 0/0/0 yes"
+    compact_row = r"p2_car 1 without AI finished \d+ s 1 0/0/0/0 0/0/0 0/0/0 yes"
     assert re.search(compact_row, newer) and "Strokes" not in newer and "Prompt" not in newer, f"Unexpected columns in {newer}"
 
     # An empty runs folder is reported, not an error.

@@ -29,13 +29,15 @@ OUTSIDE_GIT_NOTE: Final = "The export folder is outside a Git working tree, so w
 COMPUTED_MARK: Final = "*"
 COMPUTED_NOTE: Final = "* includes a result computed by summary from an open window, not recorded."
 RESULTS_COLUMN: Final = "Followed/\nnot/\nundetermined"
-REVEAL_RESULTS_COLUMN: Final = "Reveals\nfollowed/\nnot/\nundetermined"
+REVEAL_RESULTS_COLUMN: Final = "Lasso pieces\nfollowed/\nnot/\nundetermined"
+LOOP_RESULTS_COLUMN: Final = "System loops\nfollowed/\nnot/\nundetermined"
 STROKES_COLUMN: Final = "Strokes\nshown/\nfailed"
 PROMPT_SUGGESTIONS_COLUMN: Final = "Prompt\nsuggestions"
 PROMPT_ORIGINS_COLUMN: Final = "Prompts\ntyped/\nsuggested/\nedited"
 FINAL_PROMPT_COLUMN: Final = "Final\nprompt"
 SUMMARY_COLUMNS: Final = ("Experiment", "Drawing", "Condition", "State", "Length", "Captures", STROKES_COLUMN, RESULTS_COLUMN,
-                          "Lassos/\nreveals/\ndismissed", REVEAL_RESULTS_COLUMN, PROMPT_SUGGESTIONS_COLUMN, PROMPT_ORIGINS_COLUMN,
+                          "Lassos/\nloops/\nreveals/\ndismissed", REVEAL_RESULTS_COLUMN, LOOP_RESULTS_COLUMN,
+                          PROMPT_SUGGESTIONS_COLUMN, PROMPT_ORIGINS_COLUMN,
                           FINAL_PROMPT_COLUMN, "Final\ndrawing")
 LEGACY_COLUMNS: Final = (STROKES_COLUMN, RESULTS_COLUMN, PROMPT_SUGGESTIONS_COLUMN, PROMPT_ORIGINS_COLUMN, FINAL_PROMPT_COLUMN)
 STATE_WORDS: Final[dict[DrawingEnd | None, str]] = {
@@ -213,33 +215,40 @@ def describe_results(record: DrawingRecord) -> str:
     return format_results(*count_results(record))
 
 
-def describe_reveals(record: DrawingRecord) -> tuple[str, str]:
+def describe_reveals(record: DrawingRecord) -> tuple[str, str, str]:
     """
-    Count a drawing's lassos, reveals, and dismissals, and its reveals' follow results, as show decides them.
+    Count a drawing's lassos, system loops, reveals, and dismissals, and the follow results of the pieces of each kind of loop,
+    as show decides them.
 
     Args:
         record (DrawingRecord): Drawing to summarize.
 
     Returns:
-        tuple[str, str]: Lasso, reveal, and dismissal counts, and the follow-result counts, or "not recorded" for both.
+        tuple[str, str, str]: Lasso, loop, reveal, and dismissal counts, then the follow-result counts of lasso pieces and of
+            system loops, or "not recorded" for all three.
     """
     # A drawing saved before hidden candidates has no lassos or reveals.
     if record.reveals is None:
-        return "not recorded", "not recorded"
+        return "not recorded", "not recorded", "not recorded"
 
     # Count lassos, reveals, and dismissals, which newer drawings record as a hidden time and older ones as a dismissed window,
     # and decide an open window from its scores as show does.
     dismissed = sum(reveal.hidden_at is not None or (reveal.window is not None and reveal.window.end == WindowEnd.DISMISSED)
                     for reveal in record.reveals)
-    rule, results, computed = find_rule(record), Counter(), False
+    rule = find_rule(record)
+    results: dict[bool, Counter[FollowResult]] = {False: Counter(), True: Counter()}
+    computed = {False: False, True: False}
     for reveal in record.reveals:
-        decision = reveal.decision
+        proposed, decision = record.lassos[reveal.lasso - 1].proposed, reveal.decision
         if decision is None and rule is not None:
-            decision, computed = decide_reveal(record, reveal, rule), True
+            decision, computed[proposed] = decide_reveal(record, reveal, rule), True
         if decision is not None:
-            results[decision.result] += 1
+            results[proposed][decision.result] += 1
 
-    return f"{len(record.lassos)}/{len(record.reveals)}/{dismissed}", format_results(results, computed)
+    # Count the person's lassos and the system's loops apart.
+    loops = sum(lasso.proposed for lasso in record.lassos)
+    counts = f"{len(record.lassos) - loops}/{loops}/{len(record.reveals)}/{dismissed}"
+    return counts, format_results(results[False], computed[False]), format_results(results[True], computed[True])
 
 
 def describe_prompt_suggestions(record: DrawingRecord) -> str:
