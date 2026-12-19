@@ -103,7 +103,7 @@ class GeneratorSettings:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ModelsSettings:
     """
-    Where every downloaded model lives, shared by the backends, evaluators, and prompt suggester.
+    Where every downloaded model lives, shared by the backends, candidate generators, and evaluators.
     """
     dir: Path = Path("models")  # Folder holding the downloaded model folders
 

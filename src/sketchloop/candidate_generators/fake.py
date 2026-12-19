@@ -9,9 +9,8 @@ import time
 
 from typing import Final
 
-from sketchloop.candidates import (INSTRUCTION_TEMPLATE, MODEL_INPUT_FILE, OUTPUT_FILE, CandidateGenerationError,
-                                   CandidateGenerator, CandidateRequest, GeneratedCandidate, build_instruction, decode_strokes,
-                                   encode_png, pad_to_grid)
+from sketchloop.candidates import (MODEL_INPUT_FILE, OUTPUT_FILE, CandidateGenerationError, CandidateGenerator,
+                                   CandidateRequest, GeneratedCandidate, decode_strokes, encode_png)
 from sketchloop.domain import BackendIdentity, EffectiveSettings, ExecutionKind, Unavailable
 
 
@@ -20,6 +19,34 @@ DARK_LEVEL: Final = 128  # Pixels darker than this count as strokes
 MAX_SHIFT_PIXELS: Final = 40
 RING_RADIUS_SHARE: Final = 0.1  # Ring radius as a share of the canvas's shorter side
 SHAPE_THICKNESS_PIXELS: Final = 3
+INSTRUCTION_TEMPLATE: Final = "continuation-v2"  # Name recorded with every candidate, bumped when the wording changes
+NEUTRAL_SUBJECT: Final = "this partial sketch"
+NEUTRAL_PART: Final = "one small plausible next part"  # What to add when the Guidance prompt is empty
+INSTRUCTION_RULES: Final = "Keep existing lines and viewpoint. Black outlines on white. Add only a small continuation."
+PAD_GRID_PIXELS: Final = 64  # The fake pads its output up to this, as some models need
+
+
+def build_instruction(initial_prompt: str, guidance_prompt: str = "") -> str:
+    """
+    Build the instruction naming the Initial prompt as the subject and the Guidance prompt as the part to add.
+
+    Args:
+        initial_prompt (str): Initial prompt naming what is drawn, possibly empty.
+        guidance_prompt (str, optional): Guidance prompt naming the part to add, possibly empty. Defaults to "".
+
+    Returns:
+        str: The instruction sent to the model.
+    """
+    # The trial's baseline instruction, naming the Initial prompt as the subject and the guidance as the part to add.
+    subject = f"{NEUTRAL_SUBJECT} of {initial_prompt.strip()}" if initial_prompt.strip() else NEUTRAL_SUBJECT
+    return f"Add {guidance_prompt.strip() or NEUTRAL_PART} to {subject}. {INSTRUCTION_RULES}"
+
+
+def pad_to_grid(side: int) -> int:
+    """
+    Round a side length up to the next multiple of the padding grid.
+    """
+    return -(-side // PAD_GRID_PIXELS) * PAD_GRID_PIXELS
 
 
 def describe_fake_transform(seed: int) -> tuple[float, int, int]:

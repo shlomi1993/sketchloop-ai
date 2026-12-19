@@ -8,8 +8,8 @@ import pytest
 from collections.abc import Callable
 from dataclasses import replace
 
-from sketchloop.candidates import (INSTRUCTION_TEMPLATE, CandidateGenerationError, CandidateRequest, GeneratedCandidate,
-                                   build_instruction, check_candidate_fits_request)
+from sketchloop.candidate_generators.fake import INSTRUCTION_TEMPLATE, build_instruction
+from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, check_candidate_fits_request
 from sketchloop.domain import (BackendIdentity, ColorMode, EffectiveSettings, ExecutionKind, ImageRef, InvalidRecordError,
                                Unavailable)
 

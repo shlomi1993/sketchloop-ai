@@ -10,10 +10,10 @@ import threading
 from collections.abc import Callable
 from typing import Final
 
-from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator, build_instruction
 from sketchloop.candidate_pool import DropReason, JobKind, PoolPolicy
 from sketchloop.candidate_runner import CandidateRunner, LiveFrame, RunnerState, count_moved_stroke_pixels
-from sketchloop.candidates import CandidateGenerator, CandidateRequest, GeneratedCandidate, build_instruction
+from sketchloop.candidates import CandidateGenerator, CandidateRequest, GeneratedCandidate
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import SketchSource
 from sketchloop.drawing import GuidedDrawing

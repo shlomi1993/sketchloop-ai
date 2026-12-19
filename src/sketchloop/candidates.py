@@ -12,19 +12,14 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final
 
-from sketchloop.domain import (BackendIdentity, ColorMode, EffectiveSettings, ImageRef, SketchLoopError, Unavailable, require,
-                               require_duration)
+from sketchloop.domain import (BackendIdentity, ColorMode, EffectiveSettings, ImageRef, SketchLoopError, Unavailable, is_count,
+                               require, require_duration)
 
 
-INSTRUCTION_TEMPLATE: Final = "continuation-v2"  # Name recorded with every candidate, bumped when the wording changes
-NEUTRAL_SUBJECT: Final = "this partial sketch"
-NEUTRAL_PART: Final = "one small plausible next part"  # What to add when the Guidance prompt is empty
-INSTRUCTION_RULES: Final = "Keep existing lines and viewpoint. Black outlines on white. Add only a small continuation."
 MAX_SEED: Final = 2**31 - 1
 MODEL_INPUT_FILE: Final = "input.png"
 OUTPUT_FILE: Final = "output.png"
 REQUIRED_CONTROLS: Final = ("instruction_template", "steps", "guidance", "width", "height")
-PAD_GRID_PIXELS: Final = 64  # The fake pads its output up to this, as some models need
 
 
 class CandidateGenerationError(SketchLoopError, RuntimeError):
@@ -34,34 +29,11 @@ class CandidateGenerationError(SketchLoopError, RuntimeError):
     pass  # The model failed on one request
 
 
-def build_instruction(initial_prompt: str, guidance_prompt: str = "") -> str:
-    """
-    Build the instruction naming the Initial prompt as the subject and the Guidance prompt as the part to add.
-
-    Args:
-        initial_prompt (str): Initial prompt naming what is drawn, possibly empty.
-        guidance_prompt (str, optional): Guidance prompt naming the part to add, possibly empty. Defaults to "".
-
-    Returns:
-        str: The instruction sent to the model.
-    """
-    # The trial's baseline instruction, naming the Initial prompt as the subject and the guidance as the part to add.
-    subject = f"{NEUTRAL_SUBJECT} of {initial_prompt.strip()}" if initial_prompt.strip() else NEUTRAL_SUBJECT
-    return f"Add {guidance_prompt.strip() or NEUTRAL_PART} to {subject}. {INSTRUCTION_RULES}"
-
-
-def is_whole(value: object) -> bool:
-    """
-    Return whether the value is a non-negative int and not a bool.
-    """
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
 def is_seed(value: object) -> bool:
     """
     Return whether the value is a whole number within the seed range.
     """
-    return is_whole(value) and value <= MAX_SEED
+    return is_count(value, 0) and value <= MAX_SEED
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -123,7 +95,7 @@ class GeneratedCandidate:
             require_duration(seconds, f"Candidate {stage} time")
         object.__setattr__(self, "timings_seconds", MappingProxyType(dict(self.timings_seconds)))
         memory = self.peak_memory_bytes
-        valid_memory = isinstance(memory, Unavailable) or is_whole(memory)
+        valid_memory = isinstance(memory, Unavailable) or is_count(memory, 0)
         require(valid_memory, f"Candidate peak_memory_bytes must be an int >= 0 or unavailable, got {memory!r}.")
 
         # Exactly the input and output bytes are held, and each matches its checksum.
@@ -132,13 +104,6 @@ class GeneratedCandidate:
         require(set(self.payloads) == set(images), f"Payload keys must equal {sorted(images)}, got {sorted(self.payloads)}.")
         for path, payload in self.payloads.items():
             require(hashlib.sha256(payload).hexdigest() == images[path].sha256, f"Payload {path} fails its checksum.")
-
-
-def pad_to_grid(side: int) -> int:
-    """
-    Round a side length up to the next multiple of the padding grid.
-    """
-    return -(-side // PAD_GRID_PIXELS) * PAD_GRID_PIXELS
 
 
 def encode_png(image: np.ndarray, path: str) -> tuple[ImageRef, bytes]:

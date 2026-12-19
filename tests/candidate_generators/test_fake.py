@@ -7,8 +7,8 @@ import hashlib
 import numpy as np
 import pytest
 
-from sketchloop.candidate_generators.fake import FakeCandidateGenerator, describe_fake_transform
-from sketchloop.candidates import CandidateGenerationError, CandidateRequest, build_instruction
+from sketchloop.candidate_generators.fake import FakeCandidateGenerator, build_instruction, describe_fake_transform
+from sketchloop.candidates import CandidateGenerationError, CandidateRequest
 from sketchloop.domain import ColorMode, ExecutionKind, ImageRef
 
 

@@ -10,7 +10,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Final
 
-from sketchloop.domain import BackendIdentity, Unavailable, is_count, require
+from sketchloop.domain import BackendIdentity, Unavailable, is_aware, is_count, require
 
 
 ORIGIN_NOT_RECORDED: Final = "not recorded before prompt origins were"
@@ -34,13 +34,6 @@ class PromptSuggestionStatus(StrEnum):
     """
     SHOWN = "shown"
     FAILED = "failed"
-
-
-def is_aware_time(moment: object) -> bool:
-    """
-    Recognize timezone-aware datetime values.
-    """
-    return isinstance(moment, datetime) and moment.utcoffset() is not None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -102,7 +95,7 @@ class PromptSuggestionRecord:
         status = self.status
         require(status in list(PromptSuggestionStatus), f"Prompt suggestion status must be shown or failed, got {status!r}.")
         object.__setattr__(self, "status", PromptSuggestionStatus(status))
-        require(is_aware_time(self.requested_at), f"Prompt suggestion {number} requested_at must be timezone-aware.")
+        require(is_aware(self.requested_at), f"Prompt suggestion {number} requested_at must be timezone-aware.")
         require(isinstance(self.suggester, BackendIdentity), f"Prompt suggestion {number} needs its suggester's identity.")
         capture = self.after_capture
         require(capture is None or is_count(capture, 1), f"Prompt suggestion {number} after_capture must be an int >= 1 or null.")
@@ -131,7 +124,7 @@ class PromptSuggestionRecord:
 
         require(isinstance(self.text, str) and bool(self.text.strip()), f"Shown prompt suggestion {number} needs its text.")
         require(is_count(self.list_position, 0), f"Prompt suggestion {number} list_position must be an int >= 0.")
-        valid_time = is_aware_time(self.shown_at) and self.shown_at >= self.requested_at
+        valid_time = is_aware(self.shown_at) and self.shown_at >= self.requested_at
         require(valid_time, f"Prompt suggestion {number} shown_at must be timezone-aware and not before requested_at.")
 
 

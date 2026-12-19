@@ -13,7 +13,7 @@ from typing import Final, TypeVar
 
 from sketchloop.candidate_pool import DropReason, JobKind
 from sketchloop.domain import (BackendIdentity, ColorMode, ControlValue, EffectiveSettings, ImageRef, Rotation, SketchSource,
-                               Unavailable, first_line, freeze_controls, is_count, require, require_duration)
+                               Unavailable, first_line, freeze_controls, is_aware, is_count, require, require_duration)
 from sketchloop.experiments.prompts import (ORIGIN_NOT_RECORDED, PromptOrigin, PromptSuggestionRecord, check_prompt_origin,
                                             check_prompt_suggestions)
 from sketchloop.experiments.provenance import redact_paths
@@ -116,13 +116,6 @@ class DrawingStudy:
         conditions = ", ".join(StudyCondition)
         require(self.condition in list(StudyCondition), f"Study condition must be one of {conditions}, got {self.condition!r}.")
         object.__setattr__(self, "condition", StudyCondition(self.condition))
-
-
-def is_aware(moment: object) -> bool:
-    """
-    Tell whether a value is a timezone-aware datetime.
-    """
-    return isinstance(moment, datetime) and moment.utcoffset() is not None
 
 
 def freeze_timings(timings_seconds: Mapping[str, float], label: str) -> Mapping[str, float]:

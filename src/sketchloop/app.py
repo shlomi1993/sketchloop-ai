@@ -419,14 +419,12 @@ class AppController:
         self._follow_sheet_setup(sketch, rotation, (drawing.record.canvas_width, drawing.record.canvas_height))
         return drawing
 
-    def set_canvas_orientation(self, orientation: str, guidance_prompt: str | None = None) -> DrawingView | None:
+    def set_canvas_orientation(self, orientation: str) -> DrawingView | None:
         """
         Reorder the canvas sides, and restart an open drawing in the new orientation, since a drawing keeps one canvas size.
 
         Args:
             orientation (str): Landscape for a wide canvas or Portrait for a tall canvas.
-            guidance_prompt (str | None, optional): Not used, since the drawing keeps its saved Guidance versions.
-                Defaults to None.
 
         Returns:
             DrawingView | None: The new drawing when an open drawing was restarted, else None.

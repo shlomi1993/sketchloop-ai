@@ -149,6 +149,13 @@ def is_count(value: object, minimum: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
 
 
+def is_aware(moment: object) -> bool:
+    """
+    Tell whether a value is a timezone-aware datetime.
+    """
+    return isinstance(moment, datetime) and moment.utcoffset() is not None
+
+
 def require_duration(value: object, label: str) -> None:
     """
     Refuse a duration that is not a finite number of seconds of at least 0.
