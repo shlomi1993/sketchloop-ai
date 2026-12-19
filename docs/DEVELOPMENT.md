@@ -34,6 +34,7 @@ Run these from the repository root in the activated environment. Without activat
 | `python scripts/check.py` | Privacy/publication guard, local Markdown target checks, Python syntax checks, Ruff lint, and the tests marked `sanity`, in 10 to 15 seconds |
 | `python scripts/check.py --all` | The same with every offline test, as CI runs it, in about a minute and a half |
 | `python scripts/privacy_check.py` | Scan publishable working files and staged blobs; reject private artifact paths and suspicious data patterns |
+| `python scripts/identity_check.py` | Refuse a next commit, or with `--pushed` pushed commits, whose author or committer email is not a GitHub noreply address |
 | `python -m pytest` | Run all offline tests only |
 
 The environment stays in `sketchloop-ai-venv` and uses the shell prompt name `sketchloop-ai`. Running the installer alone prepares it but cannot activate it in the calling terminal. If Conda shows `(base)`, run `conda deactivate` before activating the project environment to avoid stacked prompts. Check the selected interpreter with `python -c "import sys; print(sys.prefix)"`, which should point to this repository's `sketchloop-ai-venv`. Rerunning the installer refreshes the prompt name of an existing environment without removing its packages.
@@ -52,7 +53,7 @@ Default verification is deliberately lightweight. As application code grows, add
 - `CLAUDE.md`, `.claude/`: Claude Code entry point, skills, subagents, and shared permissions.
 - `runs/`, `data/`, `models/`, `private/`, `tmp/`: ignored local-only artifacts, created as needed.
 
-Two Git hooks in `.githooks/` refuse what fails. `pre-commit` runs the privacy guard and Ruff in about a second, so a private detail is caught before it enters the history, and `pre-push` runs `python scripts/check.py`. The installer turns the hooks on, or run `git config core.hooksPath .githooks` in an existing clone. Ruff and the push check read the files in the working folder, including uncommitted changes.
+Two Git hooks in `.githooks/` refuse what fails. `pre-commit` runs the identity check, the privacy guard, and Ruff in about a second, so a private detail is caught before it enters the history, and `pre-push` checks the pushed commits' emails, then runs `python scripts/check.py`. See [the commit identity rules](PRIVACY.md#commit-identity). The installer turns the hooks on, or run `git config core.hooksPath .githooks` in an existing clone. Ruff and the push check read the files in the working folder, including uncommitted changes.
 
 CI runs the installer, then runs the full offline checks with `scripts/check.py --all` using its prepared environment on pushes and pull requests. It uses read-only repository permissions, does not request secrets, and does not execute real inference. See the [official checkout action](https://github.com/actions/checkout), [Python setup action](https://github.com/actions/setup-python), and [PyPA packaging guide](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/) for the configuration conventions used here.
 

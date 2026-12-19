@@ -1,5 +1,6 @@
 #!/bin/sh
-# Run the sanity check before every push and refuse the push when it fails. install.py turns this hook on.
+# Check the pushed commits' email addresses and run the sanity check before every push, and refuse the push when one fails.
+# install.py turns this hook on.
 
 # Git's own variables would point the tests' temporary repositories at this one.
 unset $(git rev-parse --local-env-vars)
@@ -7,7 +8,13 @@ unset $(git rev-parse --local-env-vars)
 python=sketchloop-ai-venv/bin/python
 [ -x "$python" ] || python=sketchloop-ai-venv/Scripts/python.exe
 
-# Keep the list of pushed commits that Git sends on standard input away from the tests.
+# Refuse pushed commits whose author or committer email is not a GitHub noreply address.
+if ! "$python" scripts/identity_check.py --pushed; then
+    echo "Push refused: a pushed commit names an email that is not a GitHub noreply address." >&2
+    exit 1
+fi
+
+# Keep standard input, which Git has already given the identity check, away from the tests.
 if ! "$python" scripts/check.py </dev/null; then
     echo "Push refused: the sanity check did not pass. Fix the problem above, or run install.py if the environment is missing." >&2
     exit 1
