@@ -202,13 +202,6 @@ def build_sidebar_brand() -> str:
             f'data-sketchloop-sidebar="toggle" aria-label="Close sidebar" title="Close sidebar">{FOLD_ICON}</button></div>')
 
 
-def pick_rotation(choice: str, use_raw: bool) -> int:
-    """
-    Pick the rotation the page offers, 0 for the raw sketch, which skips preprocessing and so cannot be turned.
-    """
-    return Rotation.DEG_000 if use_raw else DEFAULT_ROTATION_BY_SOURCE[choice]
-
-
 def can_start_drawing(name: str | None, is_open: bool) -> bool:
     """
     Tell whether an experiment name was typed and no drawing is open, so a drawing can start.
@@ -687,11 +680,11 @@ class SketchPage:
             is_fresh = self.latest_frame is not None and frame_age_seconds <= max_age_seconds
             return (self.latest_frame, frame_age_seconds) if is_fresh else None
 
-    def toggle_source(self, choice: str, use_raw: bool = False) -> tuple[gr.Image, gr.Image, gr.Dropdown]:
+    def toggle_source(self, choice: str) -> tuple[gr.Image, gr.Image, gr.Dropdown]:
         """
         Show the input for the chosen source and reset the rotation to its default.
         """
-        rotation_choice = gr.Dropdown(value=pick_rotation(choice, use_raw), interactive=not use_raw)
+        rotation_choice = gr.Dropdown(value=DEFAULT_ROTATION_BY_SOURCE[choice])
         is_webcam = choice == SketchSource.WEBCAM
         return gr.Image(visible=is_webcam), gr.Image(visible=not is_webcam), rotation_choice
 
@@ -770,42 +763,6 @@ class SketchPage:
             with self.frame_lock:
                 self.latest_frame = bgr_frame
                 self.latest_frame_time = time.monotonic()
-
-    def pick_current_sketch(self, choice: str, upload_path: str | None) -> Path | np.ndarray | None:
-        """
-        Return the newest fresh webcam frame or the uploaded file, whichever source is chosen, or None when there is none.
-        """
-        if SketchSource(choice) == SketchSource.WEBCAM:
-            fresh_frame = self.take_fresh_frame()
-            return fresh_frame[0] if fresh_frame else None
-
-        return None if upload_path is None else Path(upload_path)
-
-    def show_sketch_preview(self, choice: str, upload_path: str | None, rotation_degrees: int,
-                            use_raw: bool) -> np.ndarray | dict | None:
-        """
-        Show the current sketch with the open drawing's suggestion, or as the generator would receive it otherwise.
-
-        Args:
-            choice (str): Chosen sketch source.
-            upload_path (str | None): Uploaded sketch file, if any.
-            rotation_degrees (int): Degrees to turn the sketch clockwise.
-            use_raw (bool): Whether to skip preprocessing and rotation.
-
-        Returns:
-            np.ndarray | dict | None: The preview in RGB order, a skip that keeps the last guided preview, or None when
-                there is no usable sketch yet.
-        """
-        sketch = self.pick_current_sketch(choice, upload_path)
-        rotation = int(rotation_degrees or 0)
-
-        # While a drawing is open, show the paper with the suggestion's overlay, keeping the last one when the paper is hidden.
-        guided = self.controller.preview_guided_sketch(sketch, rotation)
-        if guided is None and is_drawing_open(self.controller.latest_drawing()):
-            return gr.skip()
-
-        payload = guided or self.controller.preview_sketch(sketch, rotation, use_raw)
-        return None if payload is None else decode_preview(payload)
 
     def find_sketch(self, choice: str, upload_path: str | None) -> tuple[Path | np.ndarray | None, float | None]:
         """
@@ -1394,7 +1351,7 @@ class SketchPage:
         """
         Show the paper with the open suggestion's overlay, leaving the view as it is outside a drawing or without paper.
         """
-        payload = self.controller.preview_guided_sketch(self.pick_current_sketch(choice, upload_path), int(rotation_degrees or 0))
+        payload = self.controller.preview_guided_sketch(self.find_sketch(choice, upload_path)[0], int(rotation_degrees or 0))
         return gr.skip() if payload is None else decode_preview(payload)
 
     def find_study_problem(self, view: DrawingView | None, choice: str) -> str:

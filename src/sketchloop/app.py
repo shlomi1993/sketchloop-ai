@@ -328,28 +328,6 @@ class AppController:
         self.session = SketchSession(generator, store, evaluator, preprocessor=preprocessor,
                                      generator_setup_seconds=generator_setup_seconds)
 
-    def preview_sketch(self, sketch: Path | np.ndarray | None, rotation: int, use_raw: bool) -> bytes | None:
-        """
-        Return the encoded sketch a round would give the generator now, preprocessed unless raw, without saving anything.
-
-        Args:
-            sketch (Path | np.ndarray | None): Sketch file, camera frame in OpenCV channel order, or None when missing.
-            rotation (int): Degrees to turn the sketch clockwise before processing.
-            use_raw (bool): Show the raw sketch, which skips preprocessing.
-
-        Returns:
-            bytes | None: The sketch's encoded bytes, or None when there is no sketch or preprocessing finds no drawing.
-        """
-        if sketch is None:
-            return None
-
-        # Encode or load the sketch as a round would, and preprocess it with the session's preprocessor.
-        try:
-            _, payload = encode_frame(sketch) if isinstance(sketch, np.ndarray) else load_sketch_file(sketch)
-            return payload if use_raw else self.session.preprocessor.preprocess(payload, rotation).payload
-        except (SketchLoopError, OSError):
-            return None
-
     def _find_open_drawing(self) -> GuidedDrawing | None:
         """
         Return the latest drawing only while it is open.
