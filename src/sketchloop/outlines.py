@@ -11,7 +11,7 @@ from sketchloop.line_parts import LinePartParams, make_ellipse
 from sketchloop.preprocessing import find_skeleton
 
 
-OUTLINE_METHOD: Final = ("traced-outlines", "1")  # Name and version recorded with a drawing that shows outlines
+OUTLINE_METHOD: Final = ("traced-outlines", "2")  # Name and version recorded with a drawing that shows outlines
 
 # Finding the image's edges. Sizes are in pixels of a sketch this long, and a smaller sketch is enlarged to it at most so much.
 REFERENCE_SKETCH_PIXELS: Final = 400
@@ -36,6 +36,7 @@ MIN_OUTLINE_POINTS: Final = 24
 MAX_OUTLINES: Final = 8  # Most outlines shown in one lasso, the longest first
 OUTLINE_WIDTH_PIXELS: Final = 2
 NEIGHBORS: Final = ((1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1))  # Straight steps first
+RING: Final = ((0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1))  # The eight neighbors in turn around a pixel
 
 
 def erase_ground_lines(edges: np.ndarray, is_object: np.ndarray) -> None:
@@ -71,6 +72,23 @@ def find_edge_lines(image: np.ndarray) -> np.ndarray:
     return (find_skeleton(cv2.dilate(edges, make_ellipse(EDGE_JOIN_PIXELS))) > 0).astype(np.uint8)
 
 
+def count_branches(lines: np.ndarray) -> np.ndarray:
+    """
+    Count the separate runs of line pixels around each pixel, which is 1 at a line's end, 2 along it, and 3 or more at a junction.
+
+    Args:
+        lines (np.ndarray): Mask with 1 on the lines.
+
+    Returns:
+        np.ndarray: The count of each pixel, in plain integer arithmetic so every system gives the same counts.
+    """
+    # Walk the eight neighbors around each pixel and count each step from background onto a line.
+    padded = np.pad(lines > 0, 1)
+    height, width = lines.shape
+    ring = [padded[1 + y:1 + y + height, 1 + x:1 + x + width] for x, y in RING]
+    return sum((~ring[index] & ring[(index + 1) % len(ring)]).astype(np.int32) for index in range(len(ring)))
+
+
 def trace_pieces(lines: np.ndarray) -> list[np.ndarray]:
     """
     Cut one-pixel lines at their junctions, and follow each piece from an end.
@@ -81,16 +99,14 @@ def trace_pieces(lines: np.ndarray) -> list[np.ndarray]:
     Returns:
         list[np.ndarray]: The pieces, each an Nx2 array of x, y points in order.
     """
-    # A line pixel with more than two neighbors is a junction, which is cut out with its surroundings.
+    # A line pixel where three or more branches meet is a junction, which is cut out with its surroundings.
     square = np.ones((3, 3), np.uint8)
-    neighbor_counts = cv2.filter2D(lines, -1, square, borderType=cv2.BORDER_CONSTANT) - lines
-    junctions = ((lines > 0) & (neighbor_counts > 2)).astype(np.uint8)
+    junctions = ((lines > 0) & (count_branches(lines) > 2)).astype(np.uint8)
     lines = np.where(cv2.dilate(junctions, square) > 0, 0, lines).astype(np.uint8)
-    neighbor_counts = cv2.filter2D(lines, -1, square, borderType=cv2.BORDER_CONSTANT) - lines
 
     # Start at the line ends, then at any point of what is left, which is closed loops.
     rows, columns = np.nonzero(lines)
-    order = np.argsort(neighbor_counts[rows, columns] > 1, kind="stable")
+    order = np.argsort(count_branches(lines)[rows, columns] > 1, kind="stable")
     left = set(zip(columns.tolist(), rows.tolist(), strict=True))
     pieces = []
     for start in zip(columns[order].tolist(), rows[order].tolist(), strict=True):

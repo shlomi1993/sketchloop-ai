@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from sketchloop.line_parts import LinePartParams
-from sketchloop.outlines import draw_new_outlines, trace_outlines
+from sketchloop.outlines import count_branches, draw_new_outlines, trace_outlines
 
 
 BODY = ((100, 120), (400, 220))  # Corners of the object's body, which the sketch already has
@@ -73,3 +73,22 @@ def test_outlines_stay_inside_the_area_and_need_an_object() -> None:
     assert trace_outlines(np.full_like(picture, 255), sketch) == (), "A white picture has no outlines"
     assert trace_outlines(picture, blank) == (), "An empty sketch has no outlines to continue"
     assert not draw_new_outlines((), strokes, EVERYWHERE, LinePartParams()).any(), "No outlines must draw nothing"
+
+
+@pytest.mark.sanity
+def test_branches_are_counted_alike_on_a_wide_image_and_ignore_staircases() -> None:
+    """
+    A line's ends count one branch, its middle and staircase steps two, and a junction three, across a wide image.
+    """
+    lines = np.zeros((40, 640), dtype=np.uint8)
+    lines[20, 10:630] = 1
+    lines[21:35, 320] = 1
+    lines[5, 100:110] = 1
+    lines[6, 110:120] = 1
+    branches = count_branches(lines)
+
+    # Ends, the straight middle, a staircase step, and the junction where the stem meets the line.
+    assert branches[20, 10] == 1 and branches[20, 629] == 1, f"Ends must count one, got {branches[20, 10]}, {branches[20, 629]}"
+    middle, step = branches[20, 200], branches[5, 109]
+    assert middle == 2 and step == 2, f"A line and a step must count two, got {middle}, {step}"
+    assert branches[20, 320] == 3, f"The junction must count three, got {branches[20, 320]}"
