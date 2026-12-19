@@ -8,11 +8,15 @@ import time
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 from sketchloop.candidate_runner import LiveFrame
-from sketchloop.capture import CapturedSketch, encode_frame, encode_frame_jpeg, load_sketch_file
-from sketchloop.domain import ImageRef, SketchSource
+from sketchloop.capture import CapturedSketch, InvalidSketchError, encode_frame, encode_frame_jpeg, load_sketch_file
+from sketchloop.domain import ImageRef, Rotation, SketchLoopError, SketchSource
 from sketchloop.preprocessing import FocusArea, PaperCanvas, SheetStabilizer, make_paper_canvas
+
+
+NO_FRAME_MESSAGE: Final = "No sketch yet. Start the webcam or upload a PNG or JPEG, then try again."
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -101,6 +105,29 @@ class FrameHolder:
         if setup != self._setup:
             self._setup = setup
             self.stabilizer.reset()
+
+    def check(self, frame: FrameInput | None, canvas_size: tuple[int, int]) -> FrameInput:
+        """
+        Refuse a missing frame, a rotation preprocessing cannot apply, and a misplaced age, then follow the frame's setup.
+
+        Args:
+            frame (FrameInput | None): The sketch with its source, turn, and age, or None when the page has none.
+            canvas_size (tuple[int, int]): Canvas width and height of the open drawing.
+
+        Returns:
+            FrameInput: The checked frame.
+        """
+        if frame is None:
+            raise InvalidSketchError(NO_FRAME_MESSAGE)
+
+        if frame.rotation not in list(Rotation):
+            raise SketchLoopError(f"Rotation must be one of 0, 90, 180, or 270, got {frame.rotation}.")
+
+        if frame.frame_age_seconds is not None and frame.source != SketchSource.WEBCAM:
+            raise SketchLoopError(f"Only a streamed webcam frame has a frame age, got source {frame.source}. Pass no frame age.")
+
+        self.follow_setup(frame.sketch, frame.rotation, canvas_size)
+        return frame
 
     def remember(self, frame: FrameInput) -> None:
         """

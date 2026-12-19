@@ -195,7 +195,7 @@ def serve_drawing_page(settings: Settings, console: Console, settings_switch: Se
 
     # Start the candidate generator in the background, so its model loads while the page opens.
     controller = make_controller(settings, console)
-    controller.start_candidate_generator()
+    controller.generator_starter.start()
 
     # Tell the experimenter which stand-ins are in use before the page opens.
     announce_study_mode(controller, console)

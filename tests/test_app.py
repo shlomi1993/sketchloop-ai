@@ -14,8 +14,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_DRAWING_MESSAGE, NO_INITIAL_PROMPT_MESSAGE, AppController,
-                            GeneratorReadiness, RevealOutcome)
+from sketchloop.app import FAKE_CANDIDATES_WARNING, NO_DRAWING_MESSAGE, NO_INITIAL_PROMPT_MESSAGE, AppController
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidate_generators.fake import FakeCandidateGenerator
 from sketchloop.candidate_pool import DropReason, JobKind, PoolPolicy
@@ -23,12 +22,13 @@ from sketchloop.candidate_runner import RunnerState
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, encode_png
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import SketchLoopError
-from sketchloop.frames import FrameInput
 from sketchloop.experiments import (CandidateEventKind, DrawingEnd, DrawingRecord, ExperimentNameTakenError, FolderStore,
                                     LassoStatus, PromptOrigin, PromptOriginKind, RevealRequest, StoreError, StudyCondition,
                                     WindowEnd, load_session)
+from sketchloop.frames import FrameInput
 from sketchloop.preprocessing import decode_grayscale
 from sketchloop.reveal import LASSO_MESSAGE, InvalidLassoError, RevealParams
+from sketchloop.views import GeneratorReadiness, RevealOutcome
 
 
 LOWER_LASSO = [[170, 225], [330, 225], [330, 340], [170, 340]]  # Below the sheet's rectangle, where the fake adds a ring
@@ -283,9 +283,9 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
     generator = gated_candidate_generator
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=generator,
                                pool_policy=PoolPolicy(pool_size=2))
-    before_start = controller.generator_readiness
-    controller.start_candidate_generator()
-    ready = wait_until(lambda: controller.generator_readiness == GeneratorReadiness.READY)
+    before_start = controller.generator_starter.readiness
+    controller.generator_starter.start()
+    ready = wait_until(lambda: controller.generator_starter.readiness == GeneratorReadiness.READY)
     controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
     shown = {"experiment": "p1_car", "drawing_number": 1}
     with pytest.raises(SketchLoopError, match=re.escape("This drawing is no longer open. Reload the page.")):
@@ -302,7 +302,8 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
 
     # The generator was starting until started, then ready with no problem.
     assert before_start == GeneratorReadiness.STARTING, f"Expected starting before the start, got {before_start}"
-    assert ready and controller.generator_problem is None, f"Expected a ready generator, got {controller.generator_problem}"
+    problem = controller.generator_starter.problem
+    assert ready and problem is None, f"Expected no problem, got {problem}"
 
     # The lasso found nothing while the first Start batch candidate was still generating, then that candidate was revealed.
     assert (prepared.outcome, prepared.lasso, prepared.reveal) == (RevealOutcome.PREPARING, 1, None), f"Got {prepared}"
@@ -366,13 +367,13 @@ def test_app_reports_stopped_generation_and_still_reveals_from_the_pool(tmp_path
     """
     broken = StoppingCandidateGenerator(start_error=CandidateGenerationError("No model weights. Run scripts/download_models.py."))
     unstartable = AppController(FakeGenerator(), FolderStore(tmp_path / "unstartable"), candidate_generator=broken)
-    unstartable.start_candidate_generator()
-    unstartable.start_candidate_generator()
-    failed = wait_until(lambda: unstartable.generator_readiness == GeneratorReadiness.FAILED)
+    unstartable.generator_starter.start()
+    unstartable.generator_starter.start()
+    failed = wait_until(lambda: unstartable.generator_starter.readiness == GeneratorReadiness.FAILED)
 
     # The failed start is one line naming the cause and the next step, and a second request starts nothing.
     expected = "The candidate generator could not start: CandidateGenerationError: No model weights. Run scripts/download_models.py. Finish this drawing and restart SketchLoop."  # noqa: E501
-    assert failed and unstartable.generator_problem == expected, f"Unexpected problem {unstartable.generator_problem}"
+    assert failed and unstartable.generator_starter.problem == expected, f"Got {unstartable.generator_starter.problem}"
     assert broken.starts == 1, f"The generator must start once, got {broken.starts} starts"
 
     # Two Start batch candidates succeed and fill the first lasso, and the next failure, for the second lasso, stops the runner.

@@ -13,13 +13,13 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from sketchloop.app import (FAKE_CANDIDATES_WARNING, NO_INITIAL_PROMPT_MESSAGE, AppController, CandidateStatusView,
-                           DrawingView, RevealOutcome)
+from sketchloop.app import FAKE_CANDIDATES_WARNING, NO_INITIAL_PROMPT_MESSAGE, AppController
 from sketchloop.candidate_pool import JobKind
 from sketchloop.candidate_runner import RunnerState
 from sketchloop.domain import CanvasOrientation
 from sketchloop.experiments import StoreError, StudyCondition, load_session
 from sketchloop.reveal import LASSO_MESSAGE
+from sketchloop.views import CandidateStatusView, DrawingView, RevealOutcome
 
 
 def test_last_tab_disconnect_stops_server_after_reload_grace(controller: AppController,

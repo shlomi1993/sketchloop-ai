@@ -18,19 +18,19 @@ from html import escape
 from pathlib import Path
 from typing import Final, TypeAlias
 
-from sketchloop.app import (NO_FRAME_MESSAGE, STALE_DRAWING_MESSAGE, AppController, CandidateStatusView, DrawingView,
-                           GeneratorReadiness, RevealOutcome, RevealView)
+from sketchloop.app import STALE_DRAWING_MESSAGE, AppController
 from sketchloop.candidate_runner import RunnerState
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import CanvasOrientation, Rotation, SketchLoopError, SketchSource
 from sketchloop.experiments import StudyCondition
-from sketchloop.frames import FrameInput
+from sketchloop.frames import NO_FRAME_MESSAGE, FrameInput
 from sketchloop.page_errors import report_on_page
 from sketchloop.reveal import InvalidLassoError
 from sketchloop.settings import UiSettings
 from sketchloop.settings_menu import SettingsMenu
 from sketchloop.settings_switch import SettingsSwitch
 from sketchloop.tabs import RECONNECT_WAIT_SECONDS, TabTracker
+from sketchloop.views import CandidateStatusView, DrawingView, GeneratorReadiness, RevealOutcome, RevealView
 
 
 SOURCE_CHOICES: Final = [("Webcam", SketchSource.WEBCAM), ("File", SketchSource.UPLOAD)]
@@ -1322,8 +1322,8 @@ class SketchPage:
         if tab_count > 1:
             return EXTRA_TABS_NOTICE.format(count=tab_count)
 
-        if self.controller.generator_readiness == GeneratorReadiness.FAILED:
-            return self.controller.generator_problem or GENERATOR_FAILED_LINE
+        if self.controller.generator_starter.readiness == GeneratorReadiness.FAILED:
+            return self.controller.generator_starter.problem or GENERATOR_FAILED_LINE
 
         return self.controller.describe_candidates().problem or ""
 
