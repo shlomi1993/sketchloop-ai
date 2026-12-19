@@ -154,7 +154,7 @@ def read_form(values: Mapping[str, object]) -> SettingsForm:
         show_hidden_images=values.get("debug.show_hidden_images", defaults.show_hidden_images),
         show_sketching_light=values.get("debug.show_sketching_light", defaults.show_sketching_light),
         show_outlines=values.get("debug.show_outlines", defaults.show_outlines),
-        propose_areas=values.get("debug.propose_areas", defaults.propose_areas),
+        propose_areas=values.get("candidates.propose_areas", defaults.propose_areas),
         listed={key: values.get(key, default) for key, default in defaults.listed.items()},
     )
 
@@ -205,7 +205,7 @@ def list_form_values(form: SettingsForm) -> dict[str, object]:
         "debug.show_hidden_images": form.show_hidden_images or None,
         "debug.show_sketching_light": form.show_sketching_light or None,
         "debug.show_outlines": form.show_outlines or None if is_image else None,
-        "debug.propose_areas": form.propose_areas or None if is_image else None,
+        "candidates.propose_areas": form.propose_areas or None if is_image else None,
         "debug.guide": form.guide if is_guide else None,
         "debug.guide_model": form.guide_model if is_guide else None,
     }

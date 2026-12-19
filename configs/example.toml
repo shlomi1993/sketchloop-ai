@@ -44,6 +44,7 @@ experiment = "participant1_chair"  # fills the Experiment name field, never a re
 condition = "ai"  # ai or no_ai, fills the Condition choice
 initial_prompt = "a metal garden chair"  # fills the Initial prompt, and with experiment and condition opens the drawing at launch
 focus_area = [0.05, 0.05, 0.9, 0.9]  # x, y, width, height fractions of the picture to look in, and when omitted all of it
+sidebar_side = "right"  # left or right, the side of the page the controls sit on
 
 [candidates]  # hidden candidates revealed inside a lasso on the page
 generator = "sketch-to-image"  # sketch-to-image, full images, sketch-to-lines, line drawings, or fake, test shapes
@@ -54,7 +55,8 @@ settle_seconds = 1.0  # quiet time that counts as settled, at least ui.capture_i
 prompt_settle_seconds = 2.0  # time after the last Guidance edit before it is used
 lasso_wait_candidates = 3  # candidates made for a lasso with nothing usable before it gives up
 reset_change_share = 0.4  # share of the strokes changed between two pauses that replaces every hidden candidate, above 0 to 1
-proposal_pause_seconds = 5.0  # time without new strokes before debug.propose_areas circles the next part
+propose_areas = true  # circles and reveals the likeliest next part each time drawing pauses, without a lasso
+proposal_pause_seconds = 5.0  # time without new strokes before propose_areas circles the next part
 min_reveal_pixels = 60  # fewest new-line pixels inside a lasso that are shown, at least 1
 require_attachment = true  # show only new lines that connect to the sketch, or false for any lines inside the lasso
 
@@ -68,4 +70,3 @@ temporary_runs = true  # runs go to a temporary folder that is deleted when the 
 show_hidden_images = false  # true shows the hidden images below the experimenter controls
 show_sketching_light = false  # true shows a light under the help icon that turns green while sketching is detected
 show_outlines = false  # true shows suggestions as thin lines to draw over instead of pieces of the hidden images
-propose_areas = false  # true circles and reveals the likeliest next part each time drawing pauses, without a lasso

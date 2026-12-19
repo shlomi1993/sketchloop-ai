@@ -59,6 +59,8 @@ LISTED_SETTINGS: Final = (
                     note="Clockwise.",
                     choices=((None, "Automatic", "180° for the webcam, and 0° for a file."),
                              *((int(angle), f"{int(angle)}°", "") for angle in Rotation))),
+    ListedSetting(key="ui.sidebar_side", group="Page", title="Sidebar side", note="Where the controls sit beside the sketch.",
+                    choices=(("left", "Left", ""), ("right", "Right", ""))),
     ListedSetting(key="ui.autostart_record", group="Camera", title="Start the webcam by itself",
                     note="Off means pressing Record on the page."),
     ListedSetting(key="ui.capture_interval_seconds", group="Camera", title="Look at the webcam every",

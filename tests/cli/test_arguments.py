@@ -80,7 +80,7 @@ def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
     config = tmp_path / "page.toml"
     lines = ["[ui]", 'source = "file"', "autostart_record = false", 'orientation = "portrait"', "rotation = 90",
              'experiment = "p1_car"', 'condition = "no_ai"', 'initial_prompt = "a car"', "focus_area = [0.1, 0.2, 0.5, 0.6]",
-             "[debug]", "show_hidden_images = true", "show_outlines = true", "propose_areas = true", ""]
+             "[debug]", "show_hidden_images = true", "show_outlines = true", "[candidates]", "propose_areas = true", ""]
     config.write_text("\n".join(lines), encoding="utf-8")
     flags = ["--source", "webcam", "--autostart-record", "--orientation", "landscape", "--rotation", "0", "--experiment",
              "p2_chair", "--condition", "ai", "--initial-prompt", "a chair", "--focus-area", "0,0,0.5,0.5",
@@ -94,7 +94,7 @@ def test_cli_page_flags_override_the_settings_file(tmp_path: Path) -> None:
         page = settings.ui
         return (page.source, page.autostart_record, page.orientation, page.rotation, page.experiment, page.condition,
                 page.initial_prompt, page.focus_area, settings.debug.show_hidden_images, settings.debug.show_outlines,
-                settings.debug.propose_areas)
+                settings.candidates.propose_areas)
 
     # The file sets each key, each flag beats the file, and the defaults leave the start fields empty.
     file_keys = read_page_keys(["start", "--config", str(config)])

@@ -49,9 +49,10 @@ POSITIVE_KEYS: Final = (
 )
 MAX_POOL_SIZE: Final = 20
 
-# Page source and orientation choices, as the settings file and the start flags write them.
+# Page source, orientation, and sidebar side choices, as the settings file and the start flags write them.
 PAGE_SOURCES: Final = ("webcam", "file")
 ORIENTATIONS: Final = ("landscape", "portrait")
+SIDEBAR_SIDES: Final = ("left", "right")
 
 # Accepted values of each key that takes one of a fixed set.
 CHOICES: Final[dict[str, tuple[object, ...]]] = {
@@ -59,6 +60,7 @@ CHOICES: Final[dict[str, tuple[object, ...]]] = {
     "ui.rotation": tuple(Rotation),
     "ui.source": PAGE_SOURCES,
     "ui.orientation": ORIENTATIONS,
+    "ui.sidebar_side": SIDEBAR_SIDES,
     "ui.condition": tuple(StudyCondition),
 }
 
@@ -165,6 +167,7 @@ class UiSettings:
     condition: str | None = None  # Study condition the page starts with, ai or no_ai, None for no choice
     initial_prompt: str | None = None  # Initial prompt the page starts with, None for an empty field
     focus_area: tuple[float, float, float, float] | None = None  # Area x, y, width, height of the turned frame, None for all
+    sidebar_side: str = "left"  # Side of the page the sidebar sits on, left or right
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -176,7 +179,6 @@ class DebugSettings:
     show_hidden_images: bool = False  # Show the open drawing's hidden candidate images below the experimenter controls
     show_sketching_light: bool = False  # Show a light under the help icon that turns green while sketching is detected
     show_outlines: bool = False  # Show suggestions as thin lines to draw over instead of pieces of the hidden images
-    propose_areas: bool = False  # Circle and reveal the likeliest next part each time drawing pauses, without a lasso
     guide: str | None = None  # Key of the experimental guide in place of hidden candidates, None for hidden candidates
     guide_command: str | None = None  # Command that runs the guide's CLI, None for the guide's own default
     guide_model: str | None = None  # Model name or alias the guide's CLI accepts, None for the guide's own default
@@ -199,7 +201,8 @@ class CandidateSettings:
     prompt_settle_seconds: float = 1.5  # Time after the last Guidance edit before it is used, at least 0
     lasso_wait_candidates: int = 2  # Candidates made for a waiting lasso before it gives up
     reset_change_share: float = 0.5  # Share of the strokes changed between two pauses that replaces every candidate, up to 1
-    proposal_pause_seconds: float = 4.0  # Time without stroke changes before debug.propose_areas circles the next part
+    propose_areas: bool = False  # Circle and reveal the likeliest next part each time drawing pauses, without a lasso
+    proposal_pause_seconds: float = 4.0  # Time without stroke changes before propose_areas circles the next part
     min_reveal_pixels: int = 25  # Fewest new-line pixels inside a lasso that are shown, at least 1
     require_attachment: bool = False  # Show only new lines that connect to the sketch, or any lines inside the lasso
 

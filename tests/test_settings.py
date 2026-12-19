@@ -61,6 +61,7 @@ FILE_MISTAKES: Final = (
     ('[ui]\nsource = "camera"\n', 'ui.source must be one of webcam or file, got "camera".'),
     ("[ui]\nrotation = 45\n", "ui.rotation must be one of 0, 90, 180, or 270, got 45."),
     ('[ui]\ncondition = "no-ai"\n', 'ui.condition must be one of ai or no_ai, got "no-ai".'),
+    ('[ui]\nsidebar_side = "top"\n', 'ui.sidebar_side must be one of left or right, got "top".'),
     ('[ui]\nexperiment = "my car"\n', "ui.experiment is not a valid name. Experiment name must be 1 to 64 letters"),
     ('[ui]\ninitial_prompt = " "\n', "ui.initial_prompt must not be blank. Leave it out for an empty field."),
     ("[ui]\nfocus_area = [0, 0, 1]\n", "ui.focus_area must be four numbers x, y, width, and height, got [0, 0, 1]."),

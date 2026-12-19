@@ -74,7 +74,7 @@ FLAG_SETTINGS: Final[dict[str, dict[str, str]]] = {
         "show_hidden_images": "debug.show_hidden_images",
         "show_sketching_light": "debug.show_sketching_light",
         "show_outlines": "debug.show_outlines",
-        "propose_areas": "debug.propose_areas",
+        "propose_areas": "candidates.propose_areas",
         "temporary_runs": "debug.temporary_runs",
     },
     Command.RERUN: {"runs_dir": "storage.runs_dir"},

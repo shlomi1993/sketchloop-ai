@@ -4,6 +4,9 @@
 [generator]
 backend = "diffusers"
 
+[generator.diffusers]
+mode = "quality"  # 20 steps per image, fixed for every participant
+
 [capture]
 source = "camera"
 

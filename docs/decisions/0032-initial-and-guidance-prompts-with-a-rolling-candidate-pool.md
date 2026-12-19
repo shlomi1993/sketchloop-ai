@@ -67,7 +67,7 @@ The rolling pool kept candidates made from a sketch the person had since erased,
 
 Status: accepted on 2026-12-18 with the owner, as part of [the study readiness plan](../design/study-readiness.md).
 
-Pieces used to stay until a right click, so lassos piled up, and a right click ended the window, so a part drawn from memory after hiding counted for nothing. With `[debug] propose_areas`, the system also circles and reveals a part on its own once the strokes have been still for `[candidates] proposal_pause_seconds`, 4 s by default, and records the loop with `proposed` set.
+Pieces used to stay until a right click, so lassos piled up, and a right click ended the window, so a part drawn from memory after hiding counted for nothing. With `[candidates] propose_areas`, the system also circles and reveals a part on its own once the strokes have been still for `[candidates] proposal_pause_seconds`, 4 s by default, and records the loop with `proposed` set.
 
 - **Replacement:** the next system loop replaces the previous system loop, and the person's next lasso replaces the previous lasso piece, each ending the earlier window as `replaced`. At most one system loop and one lasso piece show at a time. Another suggestion still replaces the piece in its own lasso.
 - **Right click:** it hides the piece at once and records `hidden_at`, while the window goes on until the piece would have been replaced.

@@ -212,7 +212,10 @@ function imageSettings(form) {
         ${engine?.hasMode && setting("mode", "Speed", isFixed && "Line drawings are always made the fast way.",
             segments("mode", mode, modes, "Speed", isFixed), isFixed)}
         ${state.listed.filter(({group, engines}) => group === METHODS.image.title && (!engines || engines.includes(chosenEngine)))
-            .map(item => listedSetting(isFixed ? state.defaults : form, item, isFixed && "Line drawings always use Automatic."))}`;
+            .map(item => listedSetting(isFixed ? state.defaults : form, item, isFixed && "Line drawings always use Automatic."))}
+        ${setting("propose_areas", "Circle the next part",
+            "Each pause in drawing circles and reveals the part the hidden image adds next, without a lasso.",
+            toggle("propose_areas", form.propose_areas, "Circle the next part"))}`;
 }
 
 function guideSettings(form) {
@@ -267,10 +270,7 @@ function developerSettings(form) {
             toggle("show_sketching_light", form.show_sketching_light, "Sketching light"))}
         ${form.method === "image" && setting("show_outlines", "Suggestions as lines",
             "Circling an area shows thin lines to draw over, not a piece of the image.",
-            toggle("show_outlines", form.show_outlines, "Suggestions as lines"))}
-        ${form.method === "image" && setting("propose_areas", "Circle the next part",
-            "Each pause in drawing circles and reveals the part the hidden image adds next, without a lasso.",
-            toggle("propose_areas", form.propose_areas, "Circle the next part"))}`;
+            toggle("show_outlines", form.show_outlines, "Suggestions as lines"))}`;
 }
 
 // The listed settings the other choices use, which are the only ones shown.

@@ -11,7 +11,7 @@ scripts/restart_server.sh configs/debug.toml   # stops the server started with t
 
 | File | Use it for | Needs |
 | --- | --- | --- |
-| `study.toml` | The user study: hidden images from the real model, with runs kept | The models and a webcam |
+| `study.toml` | The user study: hidden images from the real model in quality mode, with runs kept | The models and a webcam |
 | `debug.toml` | Developing the page: the study's settings with a chair drawing already open, temporary runs, the hidden images in view, and the sketching light | The models and a webcam |
 | `example.toml` | Learning the settings: almost every one for hidden images, with its options and with values the other files do not use. Duplicate it to start your own | The models, without a webcam |
 
