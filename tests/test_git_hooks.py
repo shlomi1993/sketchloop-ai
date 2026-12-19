@@ -37,12 +37,14 @@ def repository(tmp_path: Path) -> Path:
     python = folder / "sketchloop-ai-venv/bin/python"
     python.parent.mkdir(parents=True)
 
-    # Only the identity check and the guard really run. Ruff and the check script pass, unless the check sees Git's variables.
+    # Only the identity check and the guard really run, the guard in place of the quick check, which runs it first. The full
+    # check passes unless it sees Git's own variables.
     python.write_text(f"""#!/bin/sh
 case "$*" in
     *"${{FAILING:-nothing}}"*) exit 1 ;;
-    scripts/privacy_check.py|scripts/identity_check.py*) exec "{sys.executable}" "$@" ;;
-    scripts/check.py) [ -z "$GIT_DIR" ] ;;
+    scripts/identity_check.py*) exec "{sys.executable}" "$@" ;;
+    "scripts/check.py --staged") exec "{sys.executable}" scripts/privacy_check.py ;;
+    "scripts/check.py --all") [ -z "$GIT_DIR" ] ;;
 esac
 """)
     python.chmod(0o755)
@@ -62,13 +64,12 @@ esac
 
 @pytest.mark.parametrize(("failing", "note"), [
     ("", "Another note."),
-    ("scripts/privacy_check.py", "Another note."),
-    ("ruff check", "Another note."),
+    ("scripts/check.py --staged", "Another note."),
     ("", "Write to someone" + "@example.com."),
 ])
-def test_commit_needs_the_privacy_guard_and_ruff(repository: Path, failing: str, note: str) -> None:
+def test_commit_needs_the_quick_check(repository: Path, failing: str, note: str) -> None:
     """
-    A commit of all changes is made only when Ruff passes and the guard finds nothing private in them.
+    A commit of all changes is made only when the quick check passes and the guard finds nothing private in them.
     """
     (repository / "notes.txt").write_text(note)
     commit = run_git(repository, "commit", "-a", "-m", "Next", FAILING=failing)
@@ -82,10 +83,10 @@ def test_commit_needs_the_privacy_guard_and_ruff(repository: Path, failing: str,
         assert "index notes.txt: email address" in commit.stdout + commit.stderr, f"Got {commit.stdout}{commit.stderr}"
 
 
-@pytest.mark.parametrize("failing", ["", "scripts/check.py"])
-def test_push_needs_the_check(repository: Path, tmp_path: Path, failing: str) -> None:
+@pytest.mark.parametrize("failing", ["", "scripts/check.py --all"])
+def test_push_needs_the_full_check(repository: Path, tmp_path: Path, failing: str) -> None:
     """
-    A push reaches the remote only when the check passes, and the check does not see Git's own variables.
+    A push reaches the remote only when the full check passes, and the check does not see Git's own variables.
     """
     remote = tmp_path / "remote.git"
     run_git(tmp_path, "init", "-q", "--bare", str(remote))

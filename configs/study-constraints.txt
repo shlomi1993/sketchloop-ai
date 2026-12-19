@@ -10,6 +10,7 @@ certifi==2026.10.23
 charset-normalizer==3.5.2
 click==8.5.1
 diffusers==0.40.0
+execnet==2.1.2
 fastapi==0.163.2
 filelock==4.2.12
 fsspec==2026.9.0
@@ -46,6 +47,7 @@ pydantic==2.14.3
 pydantic_core==2.50.4
 pydub==0.25.1
 Pygments==2.21.0
+pytest-xdist==3.9.0
 pytest==9.0.2
 python-dateutil==4.0.0
 python-multipart==0.0.34

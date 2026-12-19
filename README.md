@@ -133,7 +133,7 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [call graph](docs/call-graph
 
 ```sh
 python scripts/check.py        # privacy guard, lint, and the sanity tests
-python scripts/check.py --all  # the same with every offline test, as CI runs it
+python scripts/check.py --all  # the same with every offline test, as the pre-push hook and CI run it
 python -m pytest -m model      # real-model tests, after downloading the weights
 ```
 

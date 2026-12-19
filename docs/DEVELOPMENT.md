@@ -31,8 +31,9 @@ Run these from the repository root in the activated environment. Without activat
 | Command | Purpose |
 | --- | --- |
 | `python3 install.py` (`py -3 install.py` on Windows) | Create/reuse `sketchloop-ai-venv`, install development dependencies, and run a readiness test |
-| `python scripts/check.py` | Privacy/publication guard, local Markdown target checks, Python syntax checks, Ruff lint, and the tests marked `sanity`, in 10 to 15 seconds |
-| `python scripts/check.py --all` | The same with every offline test, as CI runs it, in about a minute and a half |
+| `python scripts/check.py` | Privacy/publication guard, local Markdown target checks, Python syntax checks, Ruff lint, and the tests marked `sanity` on every core, in about 10 seconds |
+| `python scripts/check.py --staged` | The same with the test files of the staged changes, as the pre-commit hook runs it |
+| `python scripts/check.py --all` | The same with every offline test, as the pre-push hook and CI run it, in about 30 seconds |
 | `python scripts/privacy_check.py` | Scan publishable working files and staged blobs; reject private artifact paths and suspicious data patterns |
 | `python scripts/identity_check.py` | Refuse a next commit, or with `--pushed` pushed commits, whose author or committer email is not a GitHub noreply address |
 | `python -m pytest` | Run all offline tests only |
@@ -53,9 +54,9 @@ Default verification is deliberately lightweight. As application code grows, add
 - `CLAUDE.md`, `.claude/`: Claude Code entry point, skills, subagents, and shared permissions.
 - `runs/`, `data/`, `models/`, `private/`, `tmp/`: ignored local-only artifacts, created as needed.
 
-Two Git hooks in `.githooks/` refuse what fails. `pre-commit` runs the identity check, the privacy guard, and Ruff in about a second, so a private detail is caught before it enters the history, and `pre-push` checks the pushed commits' emails, then runs `python scripts/check.py`. See [the commit identity rules](PRIVACY.md#commit-identity). The installer turns the hooks on, or run `git config core.hooksPath .githooks` in an existing clone. Ruff and the push check read the files in the working folder, including uncommitted changes.
+Two Git hooks in `.githooks/` refuse what fails. `pre-commit` runs the identity check and `python scripts/check.py --staged`, so a private detail is caught before it enters the history and each change runs its own tests, and `pre-push` checks the pushed commits' emails, then runs `python scripts/check.py --all`. A failing test on GitHub Actions prints an error annotation that names it, which the run's page and the public API show without a sign-in. Its message holds the assertion's values, so tests assert only on synthetic values, never on captures, environment variables, or ignored folders. See [the commit identity rules](PRIVACY.md#commit-identity). The installer turns the hooks on, or run `git config core.hooksPath .githooks` in an existing clone. Ruff and the push check read the files in the working folder, including uncommitted changes.
 
-CI runs the installer, then runs the full offline checks with `scripts/check.py --all` using its prepared environment on pushes and pull requests. It uses read-only repository permissions, does not request secrets, and does not execute real inference. See the [official checkout action](https://github.com/actions/checkout), [Python setup action](https://github.com/actions/setup-python), and [PyPA packaging guide](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/) for the configuration conventions used here.
+CI runs the installer, then runs the full offline checks with `scripts/check.py --all` using its prepared environment on pushes and pull requests, and lets every system finish when one fails. It uses read-only repository permissions, does not request secrets, and does not execute real inference. See the [official checkout action](https://github.com/actions/checkout), [Python setup action](https://github.com/actions/setup-python), and [PyPA packaging guide](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/) for the configuration conventions used here.
 
 ## Delivering a change
 

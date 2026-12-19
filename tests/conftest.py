@@ -6,6 +6,7 @@ import cv2
 import hashlib
 import json
 import numpy as np
+import os
 import pytest
 import threading
 import time
@@ -512,3 +513,48 @@ def study_runs(tmp_path: Path, sheet_capture: CapturedSketch) -> Path:
     Provide a runs folder holding saved study drawings.
     """
     return build_study_runs(tmp_path / "runs", sheet_capture)
+
+
+FAILED_REPORTS: list[pytest.TestReport] = []  # Failed test reports, kept to annotate them on GitHub Actions
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """
+    Add --quick, which keeps only the sanity tests and every test in the named files.
+    """
+    parser.addoption("--quick", default=None, help="run only the sanity tests and every test in these comma-separated files")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """
+    Deselect every test that is neither marked sanity nor in a file --quick names.
+    """
+    quick = config.getoption("--quick")
+    if quick is None:
+        return
+
+    files = {(config.rootpath / name).resolve() for name in quick.split(",") if name}
+    kept = [item for item in items if item.get_closest_marker("sanity") or item.path.resolve() in files]
+    config.hook.pytest_deselected(items=[item for item in items if item not in kept])
+    items[:] = kept
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """
+    Keep each failed test report on GitHub Actions, whose annotations show without a sign-in.
+    """
+    if report.failed and os.environ.get("GITHUB_ACTIONS") == "true":
+        FAILED_REPORTS.append(report)
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    """
+    Print a GitHub Actions error annotation for each failed test, naming the test, its line, and the failure.
+    """
+    for report in FAILED_REPORTS:
+        path, line, _ = report.location
+        crash = getattr(report.longrepr, "reprcrash", None)
+        message = crash.message if crash is not None else str(report.longrepr).strip().splitlines()[-1]
+        message = f"{report.when}: {message}"[:1000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        title = report.nodeid.replace("%", "%25").replace(":", "%3A").replace(",", "%2C")
+        terminalreporter.write_line(f"::error file={path},line={(line or 0) + 1},title={title}::{message}")

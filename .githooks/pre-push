@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check the pushed commits' email addresses and run the sanity check before every push, and refuse the push when one fails.
+# Check the pushed commits' email addresses and run every offline test before every push, and refuse the push when one fails.
 # install.py turns this hook on.
 
 # Git's own variables would point the tests' temporary repositories at this one.
@@ -15,7 +15,7 @@ if ! "$python" scripts/identity_check.py --pushed; then
 fi
 
 # Keep standard input, which Git has already given the identity check, away from the tests.
-if ! "$python" scripts/check.py </dev/null; then
-    echo "Push refused: the sanity check did not pass. Fix the problem above, or run install.py if the environment is missing." >&2
+if ! "$python" scripts/check.py --all </dev/null; then
+    echo "Push refused: the full check did not pass. Fix the problem above, or run install.py if the environment is missing." >&2
     exit 1
 fi

@@ -1,11 +1,12 @@
 #!/bin/sh
-# Run the identity check, the privacy guard, and Ruff before every commit and refuse the commit when one fails. install.py turns this hook on.
+# Before every commit, run the identity check and the quick check, which runs the privacy guard, Ruff, the sanity tests, and
+# the test files of the staged changes, and refuse the commit when one fails. install.py turns this hook on.
 
 python=sketchloop-ai-venv/bin/python
 [ -x "$python" ] || python=sketchloop-ai-venv/Scripts/python.exe
 
-# Keep Git's own variables, since they name the index that holds this commit.
-if ! "$python" scripts/identity_check.py || ! "$python" scripts/privacy_check.py || ! "$python" -m ruff check .; then
-    echo "Commit refused: the identity check, the privacy guard, or Ruff did not pass. Fix the problem above, or run install.py if the environment is missing." >&2
+# Keep Git's own variables, since they name the index that holds this commit. The check hides them from the tests.
+if ! "$python" scripts/identity_check.py || ! "$python" scripts/check.py --staged; then
+    echo "Commit refused: the identity check or the quick check did not pass. Fix the problem above, or run install.py if the environment is missing." >&2
     exit 1
 fi
