@@ -148,7 +148,7 @@ def test_app_records_interval_captures_when_due(tmp_path: Path, sheet_frame: np.
     clock.now += 0.1
     second = controller.record_drawing_capture(sheet_frame, "webcam", rotation=0)
     assert (first.drawing, first.number, early, second.number) == (1, 1, None, 2), f"Unexpected captures {first}, {early}"
-    assert first.follow is None and not first.canvas_failed, f"Expected a plain capture, got {first}"
+    assert not first.canvas_failed, f"Expected a plain capture, got {first}"
 
     # The interval frames are JPEG on disk, and the saved drawing loads with every file matching.
     saved = load_session(controller.session.folder)

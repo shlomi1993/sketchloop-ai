@@ -100,7 +100,7 @@ def make_drawing_view(*, is_open: bool, condition: StudyCondition | None = None)
     """
     Build a drawing view of experiment p1 with the given state and study condition.
     """
-    return DrawingView(number=1, experiment="p1", is_open=is_open, capture_count=1, suggestion_count=0, suggestion_lines=(),
+    return DrawingView(number=1, experiment="p1", is_open=is_open, capture_count=1,
                        condition=condition, suggestions_enabled=condition != StudyCondition.NO_AI,
                        started_at=datetime(2026, 11, 22, 10, 2), initial_prompt="a car", guidance_prompt="two wheels")
 
@@ -387,7 +387,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     assert name_box.value == "" and condition.value == "no_ai" and start.interactive is False, "Bad start inputs"
     assert initial.value == "a lamp" and initial.interactive is False and guidance.visible is False, "Bad prompts without AI"
     assert sketch_view.value is None and status.value == ui.DRAWING_STATUS, "Bad start"
-    assert shown == ("p1_car", 1, True, 0), f"A start must record what the tab shows, got {shown}"
+    assert shown == ("p1_car", 1, True), f"A start must record what the tab shows, got {shown}"
 
     # A reload restores the locked Initial prompt, and orientation stays changeable, since a change restarts the drawing.
     restored = page.restore_study_view()
@@ -428,7 +428,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     # An old tab's lasso is refused, and one from a tab showing no drawing or that cannot be read asks to circle again.
     lasso = json.dumps({"kind": "lasso", "points": LOWER_LASSO})
     with pytest.raises(gradio.Error, match="no longer open"):
-        page.handle_gesture(lasso, "webcam", None, 0, ("p1_car", 1, True, 0))
+        page.handle_gesture(lasso, "webcam", None, 0, ("p1_car", 1, True))
     retries = [page.handle_gesture(payload, "webcam", None, 0, tab)[0].value for payload, tab in ((lasso, None), ("{", shown))]
     assert all(line.startswith(ui.CIRCLE_AGAIN_STATUS) for line in retries), f"A lost gesture must not be silent, got {retries}"
 

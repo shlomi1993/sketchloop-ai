@@ -24,9 +24,9 @@ from sketchloop.domain import CanvasOrientation, ImageRef, Rotation, SketchLoopE
 from sketchloop.drawing import INTERVAL_JPEG_QUALITY, GuidedDrawing, choose_traced_candidate
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REASON, CandidateEvent, CaptureRecord, DrawingEnd,
-                                    DrawingStudy, ExperimentStore, LassoStatus, RevealRequest, StudyCondition, SuggestionRecord,
+                                    DrawingStudy, ExperimentStore, LassoStatus, RevealRequest, StudyCondition,
                                     check_experiment_name)
-from sketchloop.follow import AlignedStrokeFollowDetector, CaptureScores, FollowDetector
+from sketchloop.follow import AlignedStrokeFollowDetector, FollowDetector
 from sketchloop.generation import Generator
 from sketchloop.guide import Guide, GuideFactory
 from sketchloop.hands import HandDetector, find_hand_on_sheet
@@ -121,7 +121,6 @@ class CaptureView:
     drawing: int  # Drawing number in the current session
     number: int  # Capture number in the drawing
     canvas_failed: bool  # Whether the paper canvas could not be made, so the capture holds only the raw frame
-    follow: CaptureScores | None  # Alignment to the open suggestion's baseline, None without an open suggestion
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -133,14 +132,11 @@ class DrawingView:
     experiment: str | None  # Experiment name of the session, None for a time-named session
     is_open: bool  # Whether the drawing still takes captures and suggestions
     capture_count: int  # Captures saved so far
-    suggestion_count: int  # Suggestions so far, shown or failed
-    suggestion_lines: tuple[str, ...]  # One line per suggestion, such as "Suggestion 1: 2 parts"
     condition: StudyCondition | None = None  # Study condition, None outside study mode
     suggestions_enabled: bool = True  # Whether the page offers AI help, revealed and prompt suggestions, in this drawing
     started_at: datetime | None = None  # Local start time for the experimenter's status line, None only in page tests
     initial_prompt: str = ""  # Initial prompt fixed at Start
     guidance_prompt: str = ""  # Latest saved Guidance prompt, empty until edited
-    latest_suggestion_failed: bool = False  # Whether the latest suggestion failed, so the page can word it for the participant
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -171,24 +167,6 @@ def count_sketch_resets(sketch_change: tuple[int, float] | None) -> int:
     return 0 if sketch_change is None else sketch_change[0]
 
 
-def count_parts(count: int) -> str:
-    """
-    Say a count of colored parts in words, such as "1 colored part" or "3 colored parts".
-    """
-    return f"{count} colored part" if count == 1 else f"{count} colored parts"
-
-
-def describe_suggestion(suggestion: SuggestionRecord) -> str:
-    """
-    Summarize a suggestion in one line: its part count, no new strokes, or its failure.
-    """
-    if suggestion.failure is not None:
-        return f"Suggestion {suggestion.number}: failed during {suggestion.failure.stage}: {suggestion.failure.message}"
-
-    parts = len(suggestion.result.parts)
-    return f"Suggestion {suggestion.number}: {count_parts(parts) if parts else 'no new strokes'}"
-
-
 def build_drawing_view(drawing: GuidedDrawing, experiment: str | None) -> DrawingView:
     """
     Turn a drawing into the view the page reports.
@@ -202,20 +180,16 @@ def build_drawing_view(drawing: GuidedDrawing, experiment: str | None) -> Drawin
     """
     record = drawing.record
     return DrawingView(number=record.number, experiment=experiment, is_open=drawing.is_open, capture_count=len(record.captures),
-                       suggestion_count=len(record.suggestions),
-                       suggestion_lines=tuple(describe_suggestion(suggestion) for suggestion in record.suggestions),
                        condition=record.study.condition if record.study else None,
                        suggestions_enabled=record.suggestions_enabled, started_at=record.started_at.astimezone(),
-                       initial_prompt=record.initial_prompt or "", guidance_prompt=record.guidance_prompt,
-                       latest_suggestion_failed=bool(record.suggestions) and record.suggestions[-1].failure is not None)
+                       initial_prompt=record.initial_prompt or "", guidance_prompt=record.guidance_prompt)
 
 
 def build_capture_view(drawing_number: int, capture: CaptureRecord) -> CaptureView:
     """
     Turn a saved interval capture into the view the page may report.
     """
-    return CaptureView(drawing=drawing_number, number=capture.number, canvas_failed=capture.failure is not None,
-                       follow=capture.follow)
+    return CaptureView(drawing=drawing_number, number=capture.number, canvas_failed=capture.failure is not None)
 
 
 def encode_browser_frame(frame: np.ndarray, jpeg_quality: int | None) -> tuple[ImageRef, bytes]:
@@ -1255,8 +1229,7 @@ class AppController:
             return None
 
     def finish_drawing(self, sketch: Path | np.ndarray | None, source: SketchSource, *, rotation: int,
-                       frame_age_seconds: float | None = None, guidance_prompt: str | None = None,
-                       prompt_suggestion_id: str | None = None) -> DrawingView:
+                       frame_age_seconds: float | None = None, guidance_prompt: str | None = None) -> DrawingView:
         """
         Finish the open drawing, keeping the current sketch as its final capture when there is one, and the final guidance.
 
@@ -1267,8 +1240,6 @@ class AppController:
             frame_age_seconds (float | None, optional): Age of a streamed webcam frame. Defaults to None.
             guidance_prompt (str | None, optional): Guidance prompt text at finish, empty included, or None when the page
                 sent none. Defaults to None.
-            prompt_suggestion_id (str | None, optional): ID of the prompt suggestion the page wrote into its prompt box, or
-                None. Defaults to None.
 
         Returns:
             DrawingView: The finished drawing as the page shows it.
@@ -1286,9 +1257,9 @@ class AppController:
         dropped = self._list_runner_drops()
         if sketch is not None:
             drawing.finish(capture_browser_sketch(sketch), source=source, rotation=rotation, frame_age_seconds=frame_age_seconds,
-                           prompt=guidance_prompt, prompt_suggestion_id=prompt_suggestion_id, candidate_events=dropped)
+                           prompt=guidance_prompt, candidate_events=dropped)
         else:
-            drawing.finish(None, prompt=guidance_prompt, prompt_suggestion_id=prompt_suggestion_id, candidate_events=dropped)
+            drawing.finish(None, prompt=guidance_prompt, candidate_events=dropped)
         self._close_runner(None)
 
         # The next drawing gets a fresh sheet, so find it anew instead of holding this one's position.

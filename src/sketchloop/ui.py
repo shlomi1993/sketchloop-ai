@@ -146,8 +146,8 @@ HelpSignature: TypeAlias = tuple[str, bool, bool]
 # A lasso's points or a click's position in canvas pixels, as ui.js sends them.
 PointerGesture: TypeAlias = tuple[str, list[list[int]] | tuple[int, int]]
 
-# A drawing's experiment, number, open state, and suggestion count, or None before the first drawing.
-DrawingSignature: TypeAlias = tuple[str | None, int, bool, int] | None
+# A drawing's experiment, number, and open state, or None before the first drawing.
+DrawingSignature: TypeAlias = tuple[str | None, int, bool] | None
 
 
 # Ask before an orientation change restarts an open drawing, which the locked experiment name marks, and send Cancel if declined.
@@ -458,9 +458,8 @@ def describe_experimenter_status(view: DrawingView | None, problem: str | None =
         parts.append("suggestions paused")
     status = ", ".join(parts)
 
-    # Add the problem, or the latest failed suggestion's line, which the participant sees only in calm words.
-    detail = problem or (view.suggestion_lines[-1] if view.latest_suggestion_failed and view.suggestion_lines else None)
-    return f"{status}. {detail}" if detail else status
+    # Add the problem, which the participant sees only in calm words.
+    return f"{status}. {problem}" if problem else status
 
 
 def style_experimenter_panel(needs_check: bool) -> gr.Column:
@@ -477,7 +476,7 @@ def sign_drawing(view: DrawingView | None) -> DrawingSignature:
     if view is None:
         return None
 
-    return view.experiment, view.number, view.is_open, view.suggestion_count
+    return view.experiment, view.number, view.is_open
 
 
 def build_prompt_boxes(view: DrawingView | None) -> tuple[gr.Textbox, gr.Textbox]:
@@ -796,8 +795,8 @@ class SketchPage:
         with report_on_page():
             return self.controller.start_drawing(name or "", condition, initial_prompt=initial_prompt)
 
-    def close_drawing(self, choice: str, upload_path: str | None, rotation_degrees: int, guidance_prompt: str | None,
-                      prompt_suggestion_id: str | None) -> DrawingView:
+    def close_drawing(self, choice: str, upload_path: str | None, rotation_degrees: int,
+                      guidance_prompt: str | None) -> DrawingView:
         """
         Finish the open drawing, keeping the current sketch as its final capture and the Guidance prompt as its final one.
 
@@ -806,7 +805,6 @@ class SketchPage:
             upload_path (str | None): Uploaded sketch file, if any.
             rotation_degrees (int): Degrees to turn the sketch clockwise.
             guidance_prompt (str | None): Guidance prompt text at finish, or None when the page shows no Guidance prompt.
-            prompt_suggestion_id (str | None): ID of the prompt suggestion written into the prompt box, or None.
 
         Returns:
             DrawingView: The finished drawing.
@@ -818,8 +816,7 @@ class SketchPage:
 
         with report_on_page():
             return self.controller.finish_drawing(sketch, SketchSource(choice), rotation=int(rotation_degrees or 0),
-                                                  frame_age_seconds=frame_age_seconds, guidance_prompt=guidance_prompt,
-                                                  prompt_suggestion_id=prompt_suggestion_id)
+                                                  frame_age_seconds=frame_age_seconds, guidance_prompt=guidance_prompt)
 
     def record_capture_quietly(self, choice: str, upload_path: str | None, rotation_degrees: int,
                                upload_key: UploadCaptureKey | None) -> None:
@@ -1000,7 +997,7 @@ class SketchPage:
             final_guidance = guidance_prompt or ""
             if final_guidance != view.guidance_prompt:
                 self.submit_guidance(final_guidance, shown_drawing)
-        view = self.close_drawing(choice, upload_path, rotation_degrees, final_guidance, None)
+        view = self.close_drawing(choice, upload_path, rotation_degrees, final_guidance)
         return self.build_drawing_state(view, clear_sketch=True)
 
     def report_sketch_change(self, sketch_change: tuple[int, float] | None) -> None:
