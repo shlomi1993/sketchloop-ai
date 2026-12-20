@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from pathlib import Path
-from safetensors.torch import load_file
+from safetensors.torch import load
 
 from download_models import convert_pickled_weights
 from download_models import main as download_main
@@ -26,8 +26,9 @@ def test_convert_pickled_weights(tmp_path: Path) -> None:
     convert_pickled_weights(tmp_path)
     converted = tmp_path / "diffusion_pytorch_model.safetensors"
 
-    # The safetensors file holds the same tensors, and no temporary file is left behind.
-    loaded = load_file(converted)
+    # The safetensors file holds the same tensors, and no temporary file is left behind. Its bytes are read rather than
+    # mapped, since Windows refuses to rewrite a mapped file below.
+    loaded = load(converted.read_bytes())
     assert loaded.keys() == weights.keys(), f"Expected the same tensor names, got {sorted(loaded)}"
     assert all(torch.equal(loaded[name], tensor) for name, tensor in weights.items()), "Converted tensors must be equal"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["diffusion_pytorch_model.bin", converted.name], "Unexpected files"

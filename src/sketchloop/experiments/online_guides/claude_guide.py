@@ -7,6 +7,7 @@ import cv2
 import json
 import math
 import numpy as np
+import os
 import re
 import shlex
 import shutil
@@ -631,6 +632,16 @@ def describe_place(shapes: Sequence[GuideShape], raster: np.ndarray | None = Non
     return f"x {left}-{right}, y {top}-{bottom}"
 
 
+def split_command(text: str) -> list[str]:
+    """
+    Split a command line into its parts, keeping a Windows path's backslashes and dropping the quotes around a part.
+    """
+    if os.name != "nt":
+        return shlex.split(text)
+
+    return [part.strip('"') for part in shlex.split(text, posix=False)]
+
+
 def find_claude_command(configured: str | None) -> str | None:
     """
     Find the configured command, or else claude on the PATH or the newest one bundled with the VS Code extension.
@@ -698,6 +709,14 @@ class ClaudeProcess:
             self.close()
             raise GuideError(f"The claude command could not start: {error.strerror or error}.") from None
 
+    def _wait_for_exit(self) -> bool:
+        """
+        Give an ending process a moment to report its exit code, and say whether it has ended.
+        """
+        with suppress(subprocess.TimeoutExpired):
+            self._process.wait(timeout=EXIT_WAIT_SECONDS)
+        return self._process.poll() is not None
+
     def ask(self, content: list[dict[str, object]], timeout_seconds: float) -> dict[str, object]:
         """
         Send one user message and wait for the turn's result, stopping the process when it takes too long.
@@ -724,13 +743,14 @@ class ClaudeProcess:
 
                     return event
         except (OSError, ValueError) as error:
-            raise GuideError(f"The claude process failed: {error}.") from None
+            # A process that already ended breaks the pipe, as on Windows, and its exit code below says more than the error.
+            if not isinstance(error, OSError) or not self._wait_for_exit():
+                raise GuideError(f"The claude process failed: {error}.") from None
         finally:
             watchdog.cancel()
 
         # The output closes as the process exits, so give it a moment to report its exit code.
-        with suppress(subprocess.TimeoutExpired):
-            self._process.wait(timeout=EXIT_WAIT_SECONDS)
+        self._wait_for_exit()
         raise GuideError(f"The claude process ended with exit code {self._process.poll()}. Check that Claude Code is logged in.")
 
     def kill(self) -> None:
@@ -745,11 +765,13 @@ class ClaudeProcess:
         Stop the process and delete its empty folder.
         """
         process = getattr(self, "_process", None)
-        if process is not None and process.poll() is None:
-            try:
+        if process is not None:
+            # Close the input even after the process ended, since its unsent text would otherwise fail when collected.
+            with suppress(OSError):
                 process.stdin.close()
+            with suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
+            if process.poll() is None:
                 process.kill()
         if self._error_file is not None:
             self._error_file.close()
@@ -855,7 +877,7 @@ class ClaudeGuide(Guide):
             GuideFactory: Makes a guide from a drawing's Initial prompt, canvas size, and folder.
         """
         # A configured command may carry arguments after the executable, which must be found now, not at the first turn.
-        configured = shlex.split(settings.guide_command or "")
+        configured = split_command(settings.guide_command or "")
         executable = cls._find_command(configured[0] if configured else None)
         if executable is None:
             raise GuideError(f"The {cls.name} command was not found. Install its CLI or set debug.guide_command.")

@@ -10,11 +10,13 @@ import sys
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 
+from sketchloop.experiments.online_guides import claude_guide
 from sketchloop.experiments.online_guides.claude_guide import (CLAUDE_WARNING, ClaudeGuide, GuideReplyError, GuideShape,
                                                                GuideSketching, GuideSuggestion, draw_guide_overlay,
                                                                find_suggestion_at, make_stroke_map, parse_guide_reply,
-                                                               track_drawing, warp_shapes)
+                                                               split_command, track_drawing, warp_shapes)
 from sketchloop.preprocessing import make_paper_canvas
 
 
@@ -176,3 +178,17 @@ def test_claude_guide_replaces_hidden_candidates_in_the_app(fake_claude: Callabl
                            idle_seconds=60.0)
 
     check_guide_in_app(make_app_guide, CLAUDE_WARNING, received)
+
+
+@pytest.mark.sanity
+def test_configured_command_keeps_windows_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A configured command splits into its parts, and on Windows a quoted path keeps its backslashes without its quotes.
+    """
+    # Elsewhere the command splits as a shell would.
+    assert split_command("claude --debug") == ["claude", "--debug"], "Expected the command and its argument"
+
+    # On Windows the backslashes stay and the quotes go.
+    monkeypatch.setattr(claude_guide, "os", SimpleNamespace(name="nt"))
+    parts = split_command('"C:\\Program Files\\codex.exe" --debug')
+    assert parts == ["C:\\Program Files\\codex.exe", "--debug"], f"Expected the Windows path kept, got {parts}"

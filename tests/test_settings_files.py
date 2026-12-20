@@ -59,7 +59,7 @@ def open_folder(tmp_path: Path, text: str = FILE_TEXT) -> SettingsFolder:
     """
     Make a folder with one settings file named mine.
     """
-    (tmp_path / "mine.toml").write_text(text, encoding="utf-8")
+    (tmp_path / "mine.toml").write_text(text, encoding="utf-8", newline="\n")
     return SettingsFolder(tmp_path)
 
 
