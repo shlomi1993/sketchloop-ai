@@ -12,7 +12,7 @@ jobs:
       # Finish every system's run when one fails, so each failure shows.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v5
@@ -27,4 +27,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: echo "PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu" >> "$GITHUB_ENV"
       - run: python install.py
-      - run: sketchloop-ai-venv/bin/python scripts/check.py --all
+      - if: runner.os != 'Windows'
+        run: sketchloop-ai-venv/bin/python scripts/check.py --all
+      - if: runner.os == 'Windows'
+        run: sketchloop-ai-venv\Scripts\python.exe scripts/check.py --all
