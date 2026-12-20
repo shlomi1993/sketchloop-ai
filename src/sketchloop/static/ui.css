@@ -237,7 +237,7 @@ html.sidebar-folded #logo { width: 36px !important; height: 22px !important; top
 #orientation label:has(> input[type="radio"]) { justify-content: center; box-sizing: border-box; height: 40px; margin: 0;
                                                 padding-inline: 6px !important; }
 #rotation :is(.wrap, .wrap-inner) { box-sizing: border-box; height: 40px; min-height: 0; }
-#rotation input { text-align: center; }
+#rotation input { text-align: left; padding-left: 8px !important; }
 
 
 /* Reset and pause suggestions share one row, half each, even where the sidebar stacks its other content. */
