@@ -10,7 +10,7 @@ This guide explains how to run the user study. Five participants each draw four 
 4. Give each participant a code such as `p1`. Never type real names into the system.
 5. Alternate between participants which condition comes first.
 6. Connect an external mouse. Participants circle areas on the screen with it, which is hard on a trackpad.
-7. Run a pilot with one AI drawing and one no-AI drawing.
+7. Run a pilot with one AI drawing and one no-AI drawing. Then label its revealed pieces with `python scripts/label_reveals.py runs/<session>` and compare the sketching light, the reset, and the follow rule at other values with `python scripts/replay_drawing.py runs/<session>`.
 
 ## Start the page
 
