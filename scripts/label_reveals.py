@@ -156,23 +156,28 @@ def label_drawing(drawing_folder: Path, record: DrawingRecord, show: Callable[[n
         caption = f"Reveal {reveal.number}/{len(reveals)} {label}, {reveal.baseline_capture} to {later}, keys f n u s b q"
         key = show(compose_review(baseline, read_gray(drawing_folder / canvases[later].path), mask, reveal.color, caption))
 
-        # A label key saves and moves on, skip and back move, and quit stops after saving.
+        # A label key saves and moves on, skip and back move, quit stops after saving, and unknown keys stay on the reveal.
         if key == QUIT_KEY:
             return True
 
         if key in LABEL_KEYS:
             labels[reveal.number] = LABEL_KEYS[key]
             save_labels(drawing_folder, labels)
-        index = max(0, index - 1) if key == BACK_KEY else index + 1
+            index += 1
+        elif key == SKIP_KEY:
+            index += 1
+        elif key == BACK_KEY:
+            index = max(0, index - 1)
     return False
 
 
 def show_in_window(image: np.ndarray) -> str:
     """
-    Show the image in an OpenCV window and wait for a key.
+    Show the image in an OpenCV window and wait for a key, quitting cleanly if the window is closed.
     """
     cv2.imshow(WINDOW_TITLE, image)
-    return chr(cv2.waitKey(0) & 0xFF).lower()
+    code = cv2.waitKey(0)
+    return QUIT_KEY if code < 0 else chr(code & 0xFF).lower()
 
 
 def report(drawings: Iterable[tuple[Path, DrawingRecord]]) -> list[str]:

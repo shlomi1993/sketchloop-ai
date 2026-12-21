@@ -112,12 +112,11 @@ def test_labeling_saves_keys_moves_back_and_quits(tmp_path: Path) -> None:
     """
     reveals = [make_reveal(1, 1, 2, "followed"), make_reveal(2, 1, 2, "undetermined"), make_reveal(3, 1, 2)]
     record = write_drawing(tmp_path, [make_capture(1), make_capture(2)], reveals)
-    keys, shown = iter(["f", "n", "b", "u", "q"]), []
-
-    # Each key answers the piece on screen, and back makes the second piece show again.
+    # Each key answers the piece on screen, unknown keys stay on the reveal, skip advances, back returns, and quit stops.
+    keys, shown = iter(["x", "f", "s", "b", "n", "b", "u", "q"]), []
     quit_early = label_drawing(tmp_path, record, lambda image: shown.append(image.shape) or next(keys))
     assert quit_early, "Expected the quit key to stop labeling"
-    assert len(shown) == 5, f"Expected five review images, got {len(shown)}"
+    assert len(shown) == 8, f"Expected eight review images including the ignored key and skip, got {len(shown)}"
 
     # The second label overwrote the first press on reveal 2, and the third piece stays unlabeled.
     labels = load_labels(tmp_path)
