@@ -109,3 +109,22 @@ def test_a_palm_that_stays_at_its_spot_is_dropped_but_a_moving_one_is_kept() -> 
     detector.center = (50.0, 40.0)
     returned = len(still_filter.find_palms(frame))
     assert returned == 1, f"Expected a palm at a forgotten spot kept, got {returned}"
+
+
+@pytest.mark.sanity
+def test_is_on_sheet_maps_upright_point_into_tilted_cornerless_crop() -> None:
+    """
+    A palm on a tilted cornerless sheet is checked against the tilt-straightened crop rather than upright coordinates.
+    """
+    from sketchloop.hands import is_on_sheet
+    from sketchloop.preprocessing import SheetGeometry, build_tilt_matrix
+
+    matrix, _, _ = build_tilt_matrix(640, 480, 20.0)
+    cx = int(round(matrix[0, 0] * 320.0 + matrix[0, 1] * 190.0 + matrix[0, 2]))
+    cy = int(round(matrix[1, 0] * 320.0 + matrix[1, 1] * 190.0 + matrix[1, 2]))
+    geometry = SheetGeometry(frame_width=640, frame_height=480, rotation=0, corners=None, tilt_degrees=20.0,
+                             crop=(cx - 50, cy - 50, 100, 100))
+
+    # The point at the sheet center maps inside the tilted crop, while a far point stays outside.
+    assert is_on_sheet((320.0, 190.0), geometry), "Center of a tilted cornerless sheet must register on the sheet"
+    assert not is_on_sheet((20.0, 20.0), geometry), "A corner far off the sheet must stay outside"
