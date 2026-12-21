@@ -20,10 +20,11 @@ from typing import Any, Final
 from sketchloop.app import AppController
 from sketchloop.backends.diffusers import PipelineRunner
 from sketchloop.backends.fake import FakeGenerator
-from sketchloop.candidate_generators.fake import FakeCandidateGenerator
-from sketchloop.candidate_pool import JobKind, PooledCandidate
-from sketchloop.candidate_runner import CandidateRunner
 from sketchloop.candidates import CandidateRequest, GeneratedCandidate
+from sketchloop.candidates.generators.fake import FakeCandidateGenerator
+from sketchloop.candidates.pool import JobKind, PooledCandidate
+from sketchloop.candidates.reveal import decode_candidate
+from sketchloop.candidates.runner import CandidateRunner
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import (BackendIdentity, Candidate, ExecutionKind, GenerationRequest, ImageRef, SketchSource,
                                Unavailable)
@@ -33,7 +34,6 @@ from sketchloop.experiments import (SESSION_FILE, DrawingEnd, DrawingStudy, Fold
                                     PromptSuggestionStatus, StudyCondition)
 from sketchloop.generation import GenerationOutput
 from sketchloop.preprocessing import extract_canvas_strokes, make_paper_canvas
-from sketchloop.reveal import decode_candidate
 from sketchloop.session import SketchSession
 
 

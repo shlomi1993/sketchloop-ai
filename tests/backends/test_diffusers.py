@@ -16,7 +16,7 @@ from typing import Any
 from repository_paths import EXAMPLE_SKETCH, MODELS_DIR
 from sketchloop.backends.diffusers import (DiffusersRunner, DiffusersSketchGenerator, GenerationBackendError, PipelineRunner,
                                            TorchDevice, describe_torch_runtime, mask_surroundings, split_prompt)
-from sketchloop.candidate_generators.sketch_to_image import SketchToImageCandidateGenerator
+from sketchloop.candidates.generators.sketch_to_image import SketchToImageCandidateGenerator
 from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.preprocessing import preprocess_sketch
 

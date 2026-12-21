@@ -9,8 +9,8 @@ import pytest
 from dataclasses import replace
 
 from repository_paths import MODELS_DIR, REPOSITORY_ROOT
-from sketchloop.candidate_generators.sketch_to_image import SketchToImageCandidateGenerator
 from sketchloop.candidates import CandidateRequest, encode_png
+from sketchloop.candidates.generators.sketch_to_image import SketchToImageCandidateGenerator
 from sketchloop.experiments.hailo.hailo_image import HailoImageGenerator
 from sketchloop.settings import load_settings
 

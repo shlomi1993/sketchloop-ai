@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Final
 
 from label_reveals import compare_labels, describe_agreement, load_labels
-from sketchloop.candidate_pool import ACTIVITY_STROKE_PIXELS, CandidateScheduler, PoolPolicy
-from sketchloop.candidate_runner import count_moved_stroke_pixels, measure_sketch_change
+from sketchloop.candidates.pool import ACTIVITY_STROKE_PIXELS, CandidateScheduler, PoolPolicy
+from sketchloop.candidates.reveal import find_sketch_strokes
+from sketchloop.candidates.runner import count_moved_stroke_pixels, measure_sketch_change
 from sketchloop.experiments import DrawingRecord, load_drawings
 from sketchloop.experiments.drawings import decide_reveal
 from sketchloop.follow import PROVISIONAL_RULE, find_occluders
-from sketchloop.reveal import find_sketch_strokes
 
 
 ACTIVITY_THRESHOLDS: Final = (20, ACTIVITY_STROKE_PIXELS, 80, 160, 320)  # Stroke pixels a frame must change to count as drawing

@@ -12,8 +12,8 @@ from pathlib import Path
 from rich.console import Console
 
 from sketchloop.backends.fake import FakeGenerator
-from sketchloop.candidate_generators.fake import FakeCandidateGenerator
-from sketchloop.candidate_pool import PooledCandidate
+from sketchloop.candidates.generators.fake import FakeCandidateGenerator
+from sketchloop.candidates.pool import PooledCandidate
 from sketchloop.capture import CapturedSketch
 from sketchloop.cli import main
 from sketchloop.cli.study import GIT_MISSING_NOTE, HANDOVER_NOTE, OUTSIDE_GIT_NOTE, check_ignored_by_git

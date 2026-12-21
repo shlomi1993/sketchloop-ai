@@ -19,7 +19,7 @@ from typing import Final
 import sketchloop
 from sketchloop.app import AppController
 from sketchloop.backends.fake import FakeGenerator
-from sketchloop.candidate_generators.fake import FakeCandidateGenerator
+from sketchloop.candidates.generators.fake import FakeCandidateGenerator
 from sketchloop.capture import CapturedSketch, CaptureSource, encode_frame, raw_image_ref
 from sketchloop.domain import (Candidate, GenerationRequest, Guidance, InvalidRecordError, SketchLoopError, SketchSource,
                                Unavailable, UnsupportedConfigurationError, record_no_selection, select_candidates)
@@ -51,30 +51,32 @@ def list_imported_names(module_path: Path) -> set[str]:
 
 # Orchestration may import only protocols, records, and default components, never implementations it should receive.
 ORCHESTRATION_FORBIDDEN: Final = ("FolderStore", "MemoryStore", "write_json_atomic", "preprocess_sketch", "sketchloop.backends",
-                                  "sketchloop.components", "sketchloop.settings", "sketchloop.ui", "gradio")
+                                  "sketchloop.components", "sketchloop.settings", "sketchloop.page", "gradio")
 
 
 @pytest.mark.parametrize(("module", "forbidden"), [
     ("session", (*ORCHESTRATION_FORBIDDEN, "write_files", "load_sketch_file", "capture_from_camera", "cv2")),
     ("drawing", ORCHESTRATION_FORBIDDEN),
     ("app", ORCHESTRATION_FORBIDDEN),
+    ("candidates", ("sketchloop.components", "sketchloop.page", "gradio")),
+    ("settings", ("sketchloop.page", "gradio")),
     ("cli", ())
 ])
 def test_import_boundaries(module: str, forbidden: tuple[str, ...]) -> None:
     """
-    Session and controller import no store, preprocessing, capture, factory, or UI code, and no module loads gradio on import.
+    Core packages keep their import boundaries and import without Gradio or the drawing page.
     """
     imported = list_imported_names(Path(sketchloop.__file__).parent / module)
     found = sorted(name for name in imported if any(name == banned or name.startswith(f"{banned}.") for banned in forbidden))
     code = "; ".join(["import sys", "sys.modules['gradio'] = None", f"import sketchloop.{module}",
-                      "assert 'sketchloop.ui' not in sys.modules"])
+                      "assert 'sketchloop.page.ui' not in sys.modules"])
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
 
     # The module's source imports nothing orchestration must receive by injection.
     assert found == [], f"sketchloop.{module} imports {found}, which must be injected instead"
 
     # A subprocess imports the module without touching gradio or the UI module.
-    assert result.returncode == 0, f"sketchloop.{module} imported gradio or sketchloop.ui: {result.stderr}"
+    assert result.returncode == 0, f"sketchloop.{module} imported gradio or sketchloop.page.ui: {result.stderr}"
 
 
 class StillCamera(CaptureSource):

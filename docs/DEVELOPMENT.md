@@ -46,7 +46,7 @@ Default verification is deliberately lightweight. As application code grows, add
 
 ## Repository layout
 
-- `src/sketchloop/`: Python library; implement modules as their slices begin.
+- `src/sketchloop/`: Python library, with `app/`, `candidates/`, `settings/`, and `page/` grouping related modules, alongside `backends/`, `cli/`, `evaluators/`, and `experiments/`. See [ADR 0040](decisions/0040-group-source-modules-by-responsibility.md).
 - `tests/`: synthetic, offline tests; never use copied private documents as fixtures.
 - `docs/`: durable project knowledge, decisions, and handoff.
 - `scripts/`: repository maintenance checks.

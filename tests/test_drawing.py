@@ -14,9 +14,10 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Final
 
-from sketchloop.candidate_generators.fake import FakeCandidateGenerator
-from sketchloop.candidate_pool import PooledCandidate
 from sketchloop.candidates import encode_png
+from sketchloop.candidates.generators.fake import FakeCandidateGenerator
+from sketchloop.candidates.pool import PooledCandidate
+from sketchloop.candidates.reveal import RevealParams, trace_candidate
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import InvalidRecordError, SketchLoopError, SketchSource, Unavailable
 from sketchloop.drawing import GuidedDrawing
@@ -26,7 +27,6 @@ from sketchloop.experiments import (FINAL_PROMPT_NOT_RECORDED, ORIGIN_NOT_RECORD
                                     decide_suggestion, drawing_from_dict, drawing_to_dict)
 from sketchloop.follow import PROVISIONAL_RULE, FollowResult, FollowRule
 from sketchloop.preprocessing import decode_grayscale, make_paper_canvas
-from sketchloop.reveal import RevealParams, trace_candidate
 
 
 SESSION_ID: Final = "session"

@@ -11,7 +11,7 @@ The page is the instrument of a user study ([ADR 0021](../../docs/decisions/0021
 
 ## When invoked
 
-1. Determine the scope with `git diff`, `git diff --cached`, and untracked files from `git status --short`. Focus on `src/sketchloop/ui.py`, `src/sketchloop/static/`, and the `AppController` methods the page calls.
+1. Determine the scope with `git diff`, `git diff --cached`, and untracked files from `git status --short`. Focus on `src/sketchloop/page/ui.py`, `src/sketchloop/page/static/`, and the `AppController` methods the page calls.
 2. Read the changed files in full, the task or plan they implement, and [the T06 design](../../docs/design/t06-ui.md).
 3. Picture the page from the code: what appears on first load, what each control does, and what the person sees while waiting and after an error. When useful, start it with the fake backend, `sketchloop-ai-venv/bin/sketchloop ui --backend fake`, and stop it when done.
 4. Walk through the change twice, once as a participant drawing one task and once as an experimenter setting up the next one.

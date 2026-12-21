@@ -9,15 +9,15 @@ from pathlib import Path
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
-from sketchloop.candidate_generators.fake import FakeCandidateGenerator
-from sketchloop.candidate_generators.sketch_to_lines import SketchToLinesCandidateGenerator
-from sketchloop.candidate_pool import PoolPolicy
+from sketchloop.candidates.generators.fake import FakeCandidateGenerator
+from sketchloop.candidates.generators.sketch_to_lines import SketchToLinesCandidateGenerator
+from sketchloop.candidates.pool import PoolPolicy
+from sketchloop.candidates.reveal import RevealParams
 from sketchloop.components import (EVALUATOR_MODELS, RERUNNABLE_BACKENDS, check_component_names,
                                    find_recorded_evaluator, make_candidate_generator, make_evaluator, make_generator,
                                    make_pool_policy, make_preprocessor, make_reveal_params)
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvaluator
 from sketchloop.preprocessing import MinimalPreprocessor
-from sketchloop.reveal import RevealParams
 from sketchloop.settings import (CandidateSettings, DiffusersSettings, EvaluatorSettings, GeneratorSettings, ModelsSettings,
                                  PreprocessingSettings, Settings, SettingsError)
 

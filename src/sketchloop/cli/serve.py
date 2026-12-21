@@ -27,10 +27,10 @@ from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import FolderStore, StudyCondition
 from sketchloop.guide import GuideFactory, find_guide_class
 from sketchloop.hands import HandDetector, PalmDetector, StillPalmFilter
+from sketchloop.page.settings import SettingsServer
 from sketchloop.settings import Settings, UiSettings
-from sketchloop.settings_files import SettingsFolder
-from sketchloop.settings_page import SettingsServer
-from sketchloop.settings_switch import SettingsSwitch
+from sketchloop.settings.files import SettingsFolder
+from sketchloop.settings.switch import SettingsSwitch
 
 
 def make_hand_detector(settings: Settings, console: Console) -> HandDetector | None:
@@ -185,7 +185,7 @@ def serve_drawing_page(settings: Settings, console: Console, settings_switch: Se
         settings_switch (SettingsSwitch | None): Loads other settings from the page, or None to offer none.
     """
     # Import Gradio only for this command, so the other commands start without loading it.
-    from sketchloop.page_server import launch_app
+    from sketchloop.page.server import launch_app
 
     # With temporary runs, keep every record in a folder deleted at exit, so trying the page never adds to the runs folder.
     temporary_dir = Path(tempfile.mkdtemp(prefix="sketchloop-runs-")) if settings.debug.temporary_runs else None

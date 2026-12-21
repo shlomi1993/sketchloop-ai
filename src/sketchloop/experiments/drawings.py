@@ -11,7 +11,8 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final, TypeVar
 
-from sketchloop.candidate_pool import DropReason, JobKind
+from sketchloop.candidates.pool import DropReason, JobKind
+from sketchloop.candidates.reveal import CandidateFit
 from sketchloop.domain import (BackendIdentity, ColorMode, ControlValue, EffectiveSettings, ImageRef, Rotation, SketchSource,
                                Unavailable, first_line, freeze_controls, is_aware, is_count, require, require_duration)
 from sketchloop.experiments.prompts import (ORIGIN_NOT_RECORDED, PromptOrigin, PromptSuggestionRecord, check_prompt_origin,
@@ -24,7 +25,6 @@ from sketchloop.experiments.serialization import (backend_from_dict, backend_to_
 from sketchloop.follow import (ALIGNED_ON_NOT_RECORDED, FILLED_SHARE_NOT_RECORDED, Alignment, CaptureScores, FollowDecision,
                                FollowMethod, FollowRule, PartDecision, PartScores, decide_follow)
 from sketchloop.preprocessing import PreprocessingStep
-from sketchloop.reveal import CandidateFit
 
 
 DRAWING_FILE: Final = "drawing.json"

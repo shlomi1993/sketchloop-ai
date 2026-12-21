@@ -14,13 +14,13 @@ from pathlib import Path
 from typing import Final
 
 from sketchloop.app import AppController
+from sketchloop.app.frames import FrameInput
+from sketchloop.app.suggestions import GUIDE_LASSO_MESSAGE
 from sketchloop.backends.fake import FakeGenerator
+from sketchloop.candidates.reveal import InvalidLassoError
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import FolderStore, StudyCondition
-from sketchloop.frames import FrameInput
 from sketchloop.guide import GuideFactory
-from sketchloop.reveal import InvalidLassoError
-from sketchloop.suggestions import GUIDE_LASSO_MESSAGE
 
 
 LOWER_LASSO: Final = ((170, 225), (330, 225), (330, 340), (170, 340))  # Below the sheet's rectangle

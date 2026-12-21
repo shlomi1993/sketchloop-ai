@@ -13,8 +13,8 @@ from typing import Final
 
 from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.fake import FakeGenerator
-from sketchloop.candidate_generators.fake import FakeCandidateGenerator
-from sketchloop.candidate_pool import DropReason, JobKind, PooledCandidate
+from sketchloop.candidates.generators.fake import FakeCandidateGenerator
+from sketchloop.candidates.pool import DropReason, JobKind, PooledCandidate
 from sketchloop.capture import CapturedSketch, encode_frame, load_sketch_file
 from sketchloop.cli import main
 from sketchloop.cli.show import CANDIDATES_NOT_RECORDED

@@ -37,8 +37,8 @@ def find_test_file(name: str) -> str | None:
     path = PurePosixPath(name)
     if path.parts[0] == "tests":
         candidate = path if path.name.startswith("test_") and path.suffix == ".py" else None
-    elif path.parts[:3] == ("src", "sketchloop", "static"):
-        candidate = PurePosixPath("tests", "test_settings_page.py" if path.stem == "settings" else "test_ui.py")
+    elif path.parts[:4] == ("src", "sketchloop", "page", "static"):
+        candidate = PurePosixPath("tests", "page", "test_settings.py" if path.stem == "settings" else "test_ui.py")
     elif path.parts[:2] == ("src", "sketchloop") and path.suffix == ".py":
         candidate = PurePosixPath("tests", *path.parts[2:-1], f"test_{path.stem}.py")
     elif path.parts[0] == "scripts" and path.suffix == ".py":

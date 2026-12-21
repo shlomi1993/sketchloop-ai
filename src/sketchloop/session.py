@@ -11,8 +11,9 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
-from sketchloop.candidate_pool import PoolPolicy
 from sketchloop.candidates import CandidateGenerator
+from sketchloop.candidates.pool import PoolPolicy
+from sketchloop.candidates.reveal import RevealParams
 from sketchloop.domain import (SCHEMA_VERSION, GenerationRequest, Guidance, ImageRef, InvalidSelectionError, Iteration,
                                Rotation, SelectionEvent, SketchLoopError, SketchSource, Unavailable, require, require_duration)
 from sketchloop.drawing import GuidedDrawing
@@ -26,7 +27,6 @@ from sketchloop.follow import FollowDetector
 from sketchloop.generation import GenerationOutput, Generator
 from sketchloop.preprocessing import (FocusArea, PreprocessedSketch, PreprocessingStep, Preprocessor, SheetStabilizer,
                                       StrokePreprocessor)
-from sketchloop.reveal import RevealParams
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

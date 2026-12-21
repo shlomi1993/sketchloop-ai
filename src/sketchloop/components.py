@@ -10,11 +10,12 @@ from typing import ClassVar, Final, TypeAlias
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, GenerationMode, ModelSource, TorchPrecision
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
-from sketchloop.candidate_generators.fake import FakeCandidateGenerator
-from sketchloop.candidate_generators.sketch_to_image import SketchToImageCandidateGenerator
-from sketchloop.candidate_generators.sketch_to_lines import SketchToLinesCandidateGenerator
-from sketchloop.candidate_pool import PoolPolicy
 from sketchloop.candidates import CandidateGenerator
+from sketchloop.candidates.generators.fake import FakeCandidateGenerator
+from sketchloop.candidates.generators.sketch_to_image import SketchToImageCandidateGenerator
+from sketchloop.candidates.generators.sketch_to_lines import SketchToLinesCandidateGenerator
+from sketchloop.candidates.pool import PoolPolicy
+from sketchloop.candidates.reveal import RevealParams
 from sketchloop.capture import CameraCapture, CaptureSource, FileCapture
 from sketchloop.evaluation import Evaluator, NoOpEvaluator
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvaluator
@@ -22,7 +23,6 @@ from sketchloop.experiments.approaches import Approach, list_approaches
 from sketchloop.generation import Generator
 from sketchloop.guide import Guide
 from sketchloop.preprocessing import MinimalPreprocessor, Preprocessor, StrokePreprocessor
-from sketchloop.reveal import RevealParams
 from sketchloop.settings import (CandidateSettings, CaptureSettings, PreprocessingSettings, Settings, SettingsError,
                                  join_choices)
 

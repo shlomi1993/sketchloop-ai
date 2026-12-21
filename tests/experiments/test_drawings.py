@@ -11,7 +11,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Final
 
-from sketchloop.candidate_pool import DropReason, JobKind
+from sketchloop.candidates.pool import DropReason, JobKind
+from sketchloop.candidates.reveal import CandidateFit
 from sketchloop.domain import (BackendIdentity, ColorMode, EffectiveSettings, ExecutionKind, ImageRef, InvalidRecordError,
                                SketchSource, Unavailable)
 from sketchloop.experiments import (CandidateEvent, CandidateEventKind, CandidateRecord, CaptureRecord, CaptureTrigger,
@@ -20,7 +21,6 @@ from sketchloop.experiments import (CandidateEvent, CandidateEventKind, Candidat
                                     list_drawing_images)
 from sketchloop.follow import (NO_USABLE_CAPTURE_REASON, PROVISIONAL_RULE, Alignment, CaptureScores, FollowMethod,
                                FollowResult, FollowRule, PartScores, decide_follow)
-from sketchloop.reveal import CandidateFit
 
 
 START: Final = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)

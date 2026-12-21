@@ -7,8 +7,8 @@ import webbrowser
 
 from rich.console import Console
 
-from sketchloop.settings_files import SettingsFolder
-from sketchloop.settings_page import SettingsServer
+from sketchloop.page.settings import SettingsServer
+from sketchloop.settings.files import SettingsFolder
 
 
 def serve_settings_page(args: argparse.Namespace, console: Console) -> None:

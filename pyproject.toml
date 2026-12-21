@@ -47,7 +47,7 @@ markers = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-sketchloop = ["static/*.css", "static/*.html", "static/*.js", "static/*.svg"]
+"sketchloop.page" = ["static/*.css", "static/*.html", "static/*.js", "static/*.svg"]
 
 [tool.ruff]
 line-length = 130

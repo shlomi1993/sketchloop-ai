@@ -14,8 +14,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import Final, TypeVar
 
-from sketchloop.candidate_pool import ACTIVITY_REACH_PIXELS, ACTIVITY_STROKE_PIXELS, PooledCandidate, PoolPolicy
 from sketchloop.candidates import CandidateGenerator
+from sketchloop.candidates.pool import ACTIVITY_REACH_PIXELS, ACTIVITY_STROKE_PIXELS, PoolPolicy, PooledCandidate
+from sketchloop.candidates.reveal import (CandidateFit, RevealParams, RevealedLines, describe_reveal_params, fill_lasso,
+                                          find_dismissed, find_hidden_area, find_sketch_strokes, fit_to_sketch,
+                                          keep_thin_strokes, place_candidate, propose_area, rank_reveals, reveal_lines,
+                                          score_revealed_mask)
 from sketchloop.capture import CapturedSketch, encode_frame_jpeg
 from sketchloop.domain import SCHEMA_VERSION, Rotation, SketchLoopError, SketchSource, Unavailable
 from sketchloop.experiments import (OUTSIDE_DRAWING_REASON, CandidateEvent, CandidateRecord, CaptureRecord, CaptureTrigger,
@@ -30,9 +34,6 @@ from sketchloop.line_parts import count_skeleton_pixels
 from sketchloop.outlines import draw_new_outlines
 from sketchloop.preprocessing import (FocusArea, PaperCanvas, SheetStabilizer, decode_grayscale, encode_grayscale_png,
                                       flatten_shading, make_paper_canvas)
-from sketchloop.reveal import (CandidateFit, RevealedLines, RevealParams, describe_reveal_params, fill_lasso, find_dismissed,
-                               find_hidden_area, find_sketch_strokes, fit_to_sketch, keep_thin_strokes, place_candidate,
-                               propose_area, rank_reveals, reveal_lines, score_revealed_mask)
 
 
 CAPTURE_TIMING: Final = "capture"  # Timing key of the time taken to receive and encode the frame
