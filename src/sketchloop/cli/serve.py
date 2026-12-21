@@ -10,7 +10,7 @@ import signal
 import tempfile
 import threading
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -139,7 +139,7 @@ def open_configured_drawing(controller: AppController, page_settings: UiSettings
 
 
 @contextmanager
-def serve_settings_switch(args: argparse.Namespace) -> Iterator[SettingsSwitch | None]:
+def serve_settings_switch(args: argparse.Namespace) -> Generator[SettingsSwitch | None, None, None]:
     """
     Serve the settings page beside the drawing page, and provide what loads one of its files into the drawing page.
 
@@ -147,7 +147,7 @@ def serve_settings_switch(args: argparse.Namespace) -> Iterator[SettingsSwitch |
         args (argparse.Namespace): Parsed ui options, whose settings a loaded file replaces while given flags still win.
 
     Returns:
-        Iterator[SettingsSwitch | None]: The switch while the settings page is served, or None without a settings folder.
+        Generator[SettingsSwitch | None, None, None]: The switch while serving settings, or None without a settings folder.
     """
     folder = args.settings_file.parent if args.settings_file is not None else Path("configs")
     if not folder.is_dir():

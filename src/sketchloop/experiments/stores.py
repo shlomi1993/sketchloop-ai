@@ -6,7 +6,7 @@ import json
 import os
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -200,7 +200,7 @@ class FolderStore(ExperimentStore):
         return self.runs_dir / session_id / f"drawing-{number}"
 
     @contextmanager
-    def _report_failure(self, target: Path) -> Iterator[None]:
+    def _report_failure(self, target: Path) -> Generator[None, None, None]:
         """
         Wrap a storage failure in a recoverable error without exposing absolute paths.
 
@@ -208,7 +208,7 @@ class FolderStore(ExperimentStore):
             target (Path): Record or artifact path being written.
 
         Returns:
-            Iterator[None]: Context yielding no value and translating storage failures.
+            Generator[None, None, None]: Context yielding no value and translating storage failures.
         """
         # Name the file relative to the runs folder, which keeps user names out of the message.
         try:

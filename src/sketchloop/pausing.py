@@ -4,7 +4,7 @@ A gate between a model's denoising steps, so a paused hidden image waits mid-way
 
 import time
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -42,11 +42,11 @@ class StepGate:
 
 
 # The gate of the image being made on this thread, None when nothing may pause it.
-_STEP_GATE: ContextVar[StepGate | None] = ContextVar("step_gate", default=None)
+STEP_GATE: ContextVar[StepGate | None] = ContextVar("step_gate", default=None)
 
 
 @contextmanager
-def gate_steps(wait: Callable[[], None]) -> Iterator[StepGate]:
+def gate_steps(wait: Callable[[], None]) -> Generator[StepGate, None, None]:
     """
     Let a model called inside the block wait between its steps with the given wait.
 
@@ -54,21 +54,21 @@ def gate_steps(wait: Callable[[], None]) -> Iterator[StepGate]:
         wait (Callable[[], None]): Returns to go on, blocks while paused, and raises GenerationCancelled to stop.
 
     Returns:
-        Iterator[StepGate]: The gate, whose held_seconds says how long the block waited.
+        Generator[StepGate, None, None]: The gate, whose held_seconds says how long the block waited.
     """
     gate = StepGate(wait)
-    token = _STEP_GATE.set(gate)
+    token = STEP_GATE.set(gate)
     try:
         yield gate
     finally:
-        _STEP_GATE.reset(token)
+        STEP_GATE.reset(token)
 
 
 def find_step_gate() -> StepGate | None:
     """
     Return the gate of the image being made on this thread, or None when nothing may pause it.
     """
-    return _STEP_GATE.get()
+    return STEP_GATE.get()
 
 
 def pass_step() -> None:
@@ -78,7 +78,7 @@ def pass_step() -> None:
     Returns:
         None: No return value.
     """
-    gate = _STEP_GATE.get()
+    gate = STEP_GATE.get()
     if gate is not None:
         gate.pass_step()
 
@@ -87,5 +87,5 @@ def count_held_seconds() -> float:
     """
     Return the seconds this thread's gate has waited so far, or 0 without one.
     """
-    gate = _STEP_GATE.get()
+    gate = STEP_GATE.get()
     return 0.0 if gate is None else gate.held_seconds
