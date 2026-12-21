@@ -44,6 +44,9 @@ def erase_ground_lines(edges: np.ndarray, is_object: np.ndarray) -> None:
     Erase long level lines at the object's foot, in place, since they are the ground or a shadow rather than the object.
     """
     rows, columns = np.where(is_object)
+    if not rows.size:
+        return
+
     foot = rows.max() - GROUND_HEIGHT_SHARE * (rows.max() - rows.min())
     min_length = max(20, round(GROUND_LENGTH_SHARE * (columns.max() - columns.min())))
     grown = cv2.dilate(edges, make_ellipse(3))

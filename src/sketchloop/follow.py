@@ -587,6 +587,9 @@ def grow_box(mask: np.ndarray, reach_pixels: int) -> np.ndarray:
     # Mark the mask's bounding box grown by the reach on every side, clipped to the canvas.
     left, top, width, height = cv2.boundingRect(mask.astype(np.uint8))
     box = np.zeros_like(mask)
+    if width == 0 or height == 0:
+        return box
+
     box[max(0, top - reach_pixels):top + height + reach_pixels, max(0, left - reach_pixels):left + width + reach_pixels] = True
     return box
 
