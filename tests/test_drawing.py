@@ -462,6 +462,18 @@ def test_guidance_edits_coalesce_and_failed_saves_leave_no_trace(sheet_capture: 
                              candidates=pool)
     assert (retried.number, retried.candidate, drawing.visible_reveal_count) == (1, 1, 1), f"Unexpected retry {retried}"
 
+    # A dismiss whose save fails rolls back the dismiss capture and pending files, so a retry saves cleanly.
+    rows, columns = np.nonzero(decode_grayscale(store.drawing_files[(SESSION_ID, 1, retried.mask.path)]))
+    captures_before = len(drawing.record.captures)
+    store.failures_left = 1
+    with pytest.raises(StoreError, match="No space left"):
+        drawing.dismiss(sheet_capture, source=SketchSource.UPLOAD, rotation=0, x=int(columns[0]), y=int(rows[0]))
+    rolled_back = (len(drawing.record.captures), drawing.record.reveals[0].hidden_at)
+    assert rolled_back == (captures_before, None), f"Failed dismiss must roll back, got {rolled_back}"
+    dismissed = drawing.dismiss(sheet_capture, source=SketchSource.UPLOAD, rotation=0, x=int(columns[0]), y=int(rows[0]))
+    assert dismissed is not None and dismissed.hidden_at is not None, f"Retry must save dismissal, got {dismissed}"
+    assert len(drawing.record.captures) == captures_before + 1, "Retry must add exactly one dismiss capture"
+
 
 def test_system_loops_and_lassos_replace_only_their_own_kind(sheet_capture: CapturedSketch, make_pool: PoolMaker) -> None:
     """

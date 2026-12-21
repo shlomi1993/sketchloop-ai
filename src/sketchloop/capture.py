@@ -176,6 +176,13 @@ def raw_image_ref(pixels: np.ndarray, payload: bytes, extension: str, media_type
     )
 
 
+def is_valid_frame(frame: np.ndarray) -> bool:
+    """
+    Tell whether an array is a non-empty 8-bit grayscale, BGR, or BGRA image OpenCV can encode.
+    """
+    return frame.ndim in (2, 3) and frame.size > 0 and frame.dtype == np.uint8 and count_channels(frame) in MODE_BY_CHANNELS
+
+
 def encode_frame(frame: np.ndarray) -> tuple[ImageRef, bytes]:
     """
     Encode an 8-bit BGR or grayscale camera frame losslessly as the PNG raw sketch.
@@ -186,9 +193,12 @@ def encode_frame(frame: np.ndarray) -> tuple[ImageRef, bytes]:
     Returns:
         tuple[ImageRef, bytes]: The image reference and the frame's PNG bytes.
     """
-    # Encode losslessly, since the frame is the raw sketch kept for the run.
+    # Validate shape and dtype before calling OpenCV, so bad frames raise InvalidSketchError instead of cv2.error.
+    if not is_valid_frame(frame):
+        raise InvalidSketchError("Camera frame cannot be saved as PNG. Try another camera.")
+
     encoded, buffer = cv2.imencode(".png", frame)
-    if not encoded or count_channels(frame) not in MODE_BY_CHANNELS or frame.dtype != np.uint8:
+    if not encoded:
         raise InvalidSketchError("Camera frame cannot be saved as PNG. Try another camera.")
 
     payload = buffer.tobytes()
@@ -210,7 +220,7 @@ def encode_frame_jpeg(frame: np.ndarray, quality: int) -> tuple[ImageRef, bytes]
         raise ValueError(f"JPEG quality must be from 1 to 100, got {quality}.")
 
     # JPEG holds no alpha, so keep the color channels of a BGRA frame.
-    if frame.dtype != np.uint8 or count_channels(frame) not in MODE_BY_CHANNELS:
+    if not is_valid_frame(frame):
         raise InvalidSketchError("Camera frame cannot be saved as JPEG. Try another camera.")
 
     pixels = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR) if count_channels(frame) == 4 else frame
