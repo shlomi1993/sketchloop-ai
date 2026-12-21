@@ -115,7 +115,7 @@ def test_cli_ui_warns_about_stand_ins(capsys: pytest.CaptureFixture[str],
     assert "fake candidate generator" in output and "fixed style templates" not in output, f"Unexpected warnings in {output}"
 
 
-def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path,
+def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                             launches: list[tuple[AppController, dict[str, object]]]) -> None:
     """
     A full set of page settings opens the drawing at launch in a temporary folder deleted at stop, and a partial set opens none.
@@ -153,6 +153,20 @@ def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path,
 
     # Stopping the server removes the temporary folder with every file of the drawing.
     assert not root.exists(), f"The temporary folder must be deleted when the server stops, found {root}"
+
+    # A failure during controller creation also deletes the temporary folder before exiting.
+    created_dirs: list[Path] = []
+
+    def fail_controller(settings: Settings, console: Console) -> AppController:
+        """
+        Record the temporary runs folder and simulate a startup failure.
+        """
+        created_dirs.append(settings.storage.runs_dir)
+        raise SketchLoopError("Simulated startup failure.")
+
+    monkeypatch.setattr("sketchloop.cli.serve.make_controller", fail_controller)
+    assert main(["start", "--backend", "fake", "--config", str(config), "--temporary-runs"]) == 1, "Expected failure exit 1"
+    assert len(created_dirs) == 1 and not created_dirs[0].exists(), f"Leaked temp folder after failure: {created_dirs}"
 
     # Without an Initial prompt, the name and condition only fill the page, so no drawing opens.
     assert partial_exit == 0 and partial_view is None, f"A partial set must not open a drawing, got {partial_view}"
