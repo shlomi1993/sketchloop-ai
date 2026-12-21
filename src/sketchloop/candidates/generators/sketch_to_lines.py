@@ -131,6 +131,7 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
         self._count_tokens = count_tokens
         self._runtime: dict[str, ControlValue] = {}
         self._call_lock = threading.Lock()
+        self._started = False  # Whether the start warm-up already ran since creation or close
 
     @property
     def identity(self) -> BackendIdentity:
@@ -163,9 +164,13 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
 
         # Import the heavy libraries only when the real model is needed.
         try:
-            import diffusers
+            import diffusers.utils.logging
             import torch
             import transformers
+
+            from diffusers.models.controlnets.controlnet import ControlNetModel
+            from diffusers.pipelines.controlnet.pipeline_controlnet_img2img import StableDiffusionControlNetImg2ImgPipeline
+            from diffusers.schedulers.scheduling_lcm import LCMScheduler
         except ImportError as error:
             raise CandidateGenerationError(MISSING_LIBRARY_MESSAGE) from error
 
@@ -176,8 +181,8 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
         # Build an img2img pipeline, switch to the LCM scheduler, and fuse the LCM-LoRA, as the research note did.
         dtype = getattr(torch, self.precision)
         try:
-            controlnet = diffusers.ControlNetModel.from_pretrained(str(self._models_dir / CONTROLNET_MODEL.folder), dtype=dtype)
-            pipeline = diffusers.StableDiffusionControlNetImg2ImgPipeline.from_pretrained(
+            controlnet = ControlNetModel.from_pretrained(str(self._models_dir / CONTROLNET_MODEL.folder), dtype=dtype)
+            pipeline = StableDiffusionControlNetImg2ImgPipeline.from_pretrained(
                 pretrained_model_name_or_path=str(self._models_dir / BASE_MODEL.folder),
                 controlnet=controlnet,
                 dtype=dtype,
@@ -185,7 +190,7 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
                 feature_extractor=None,
                 requires_safety_checker=False
             )
-            pipeline.scheduler = diffusers.LCMScheduler.from_config(pipeline.scheduler.config)
+            pipeline.scheduler = LCMScheduler.from_config(pipeline.scheduler.config)
             fuse_lcm_lora(pipeline, self._models_dir)
             slice_attention_on_apple_gpu(pipeline, self.device)
             pipeline.to(self.device)
@@ -233,8 +238,10 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
         """
         Run the pipeline with a seed, reporting any failure as a candidate generation error.
         """
+        runner = self._runner
+        assert runner is not None, "ControlNet pipeline runner must be loaded before running."
         try:
-            return self._runner(seed, **pipeline_kwargs)
+            return runner(seed, **pipeline_kwargs)
         except Exception as error:
             raise CandidateGenerationError(f"ControlNet candidate generation failed: {first_line(error).rstrip('.')}. Free memory and retry.") from error  # noqa: E501
 
@@ -245,18 +252,23 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
         Returns:
             None: No return value.
         """
-        # Load at server start, and run once per canvas size, since the first call at a new size on MPS took 2 to 12 s longer.
+        # Load at server start, and warm up once per start/close cycle so repeated start calls do not redo warm-ups.
         with self._call_lock:
+            if self._started:
+                return
+
             self._ensure_loaded()
             for width, height in self._warm_up_sizes:
                 blank = pad_to_latent_grid(np.full((height, width), 255, dtype=np.uint8))
                 self._run_pipeline(0, self._build_pipeline_kwargs(blank, build_line_drawing_prompt("")))
+            self._started = True
 
     def close(self) -> None:
         """
         Release the pipeline once it has finished loading or drawing.
         """
         with self._call_lock:
+            self._started = False
             self._runner = self._count_tokens = None
 
     def _describe_prompt(self, prompt: str) -> dict[str, ControlValue | Unavailable]:
@@ -270,9 +282,11 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
             dict[str, ControlValue | Unavailable]: Token and part counts, the tokens unavailable without a tokenizer.
         """
         # Count tokens with the pipeline's tokenizer, and record the count as unavailable when none was loaded.
+        runner = self._runner
+        assert runner is not None, "ControlNet pipeline runner must be loaded before describing prompts."
         missing = Unavailable("no tokenizer was loaded with the injected pipeline")
         tokens = missing if self._count_tokens is None else self._count_tokens(prompt)
-        return {"prompt_tokens": tokens, "prompt_parts": self._runner.count_prompt_parts(prompt)}
+        return {"prompt_tokens": tokens, "prompt_parts": runner.count_prompt_parts(prompt)}
 
     def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
         """
@@ -295,6 +309,7 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
             started, held_before = time.perf_counter(), count_held_seconds()
             line_drawing = self._run_pipeline(request.seed, pipeline_kwargs)
             generation_seconds = time.perf_counter() - started - (count_held_seconds() - held_before)
+            prompt_info = self._describe_prompt(prompt)
 
         # A drawing of another size would not lie over the canvas.
         if line_drawing.shape[:2] != strokes.shape:
@@ -321,7 +336,7 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
             "dtype": self.precision.value,
             "scheduler": SCHEDULER,
             "lcm_lora_fused": True,
-            **self._describe_prompt(prompt),
+            **prompt_info,
             **self._runtime,
         }
         effective = EffectiveSettings(prompt=prompt, negative_prompt=NEGATIVE_PROMPT, controls=controls)
