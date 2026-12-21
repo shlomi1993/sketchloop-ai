@@ -11,8 +11,6 @@ from sketchloop.generation import ControlSpec, GeneratorCapabilities, control_is
 
 
 SKETCH = ImageRef(path="sketches/s1.png", width=8, height=8, mode="L", media_type="image/png", sha256="a" * 64)
-
-
 SKETCH_BYTES = b"unused by the fake"
 
 
