@@ -31,9 +31,9 @@ Run these from the repository root in the activated environment. Without activat
 | Command | Purpose |
 | --- | --- |
 | `python3 install.py` (`py -3 install.py` on Windows) | Create/reuse `sketchloop-ai-venv`, install development dependencies, and run a readiness test |
-| `python scripts/check.py` | Privacy/publication guard, local Markdown target checks, Python syntax checks, Ruff lint, and the tests marked `sanity` on every core, in about 10 seconds |
-| `python scripts/check.py --staged` | The same with the test files of the staged changes, as the pre-commit hook runs it |
-| `python scripts/check.py --all` | The same with every offline test, as the pre-push hook and CI run it, in about 30 seconds |
+| `python scripts/check.py` | Privacy/publication guard, local Markdown target checks, Python syntax checks, Ruff lint, and the tests marked `sanity` |
+| `python scripts/check.py --staged` | Core smoke tests and the non-slow tests of staged changes, in about 2 to 5 seconds, as the pre-commit hook runs it |
+| `python scripts/check.py --all` | Every offline test including `@pytest.mark.slow`, in about 25 seconds, as the pre-push hook and CI run it |
 | `python scripts/privacy_check.py` | Scan publishable working files and staged blobs; reject private artifact paths and suspicious data patterns |
 | `python scripts/identity_check.py` | Refuse a next commit, or with `--pushed` pushed commits, whose author or committer email is not a GitHub noreply address |
 | `python scripts/label_reveals.py runs/<session>` | Show each revealed piece beside a later capture and save a hand label for it in the drawing's `labels.json`, or with `--report` compare the labels with the recorded decisions |

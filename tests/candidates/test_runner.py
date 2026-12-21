@@ -99,6 +99,7 @@ def list_events(drawing: GuidedDrawing) -> list[tuple[CandidateEventKind, JobKin
     return [(event.kind, event.job, event.reason) for event in drawing.record.candidate_events]
 
 
+@pytest.mark.slow
 def test_runner_keeps_the_pool_full_and_replaces_stale_candidates(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
                                                                   blank_capture: CapturedSketch) -> None:
     """
@@ -375,6 +376,7 @@ def redraw_sheet(sheet_frame: np.ndarray, draw: Callable[[np.ndarray], None]) ->
     return CapturedSketch(image=image, payload=payload, capture_seconds=0.01)
 
 
+@pytest.mark.slow
 def test_a_much_changed_sketch_replaces_every_candidate_but_a_moved_drawing_does_not(sheet_frame: np.ndarray,
                                                                                      sheet_capture: CapturedSketch) -> None:
     """

@@ -333,6 +333,7 @@ def test_generated_reference_refuses_missing_or_ambiguous_native_artifacts() -> 
         guide.close()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("valid_image", [True, False])
 def test_quick_concept_stays_visible_during_refinement_and_tracks_a_moved_paper(tmp_path: Path, sheet_frame: np.ndarray,
                                                                             fake_codex: Callable, wait_until: Callable,

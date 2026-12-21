@@ -41,6 +41,7 @@ addopts = "--import-mode=importlib --strict-markers -m \"not model\""
 markers = [
     "model: runs a real generative model, needs downloaded weights",
     "sanity: takes under about 0.3 s with its setup, so scripts/check.py runs it locally, while CI runs every offline test",
+    "slow: takes over about 2 s, skipped on pre-commit (--staged) and always run on pre-push (--all) and CI",
 ]
 
 # Match pytest's helper path so Pylance and Pyright resolve script imports in tests.

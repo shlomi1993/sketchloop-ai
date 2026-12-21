@@ -30,6 +30,7 @@ from sketchloop.page.status import (ANOTHER_LABEL, CAMERA_STOPPED_NOTICE, CHOOSE
                                     describe_participant_status, label_generation_button, label_start_button)
 
 
+@pytest.mark.slow
 def test_last_tab_disconnect_stops_server_after_reload_grace(controller: AppController,
                                                             monkeypatch: pytest.MonkeyPatch) -> None:
     """

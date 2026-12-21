@@ -306,6 +306,7 @@ def compose_preview_of(drawing: GuidedDrawing, frame: np.ndarray) -> np.ndarray:
     return cv2.imdecode(np.frombuffer(drawing.compose_preview(canvas), np.uint8), cv2.IMREAD_COLOR)
 
 
+@pytest.mark.slow
 def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
                                                             draw_part_on_sheet: PartDrawer, make_pool: PoolMaker) -> None:
     """
@@ -463,6 +464,7 @@ def test_guidance_edits_coalesce_and_failed_saves_leave_no_trace(sheet_capture: 
     assert (retried.number, retried.candidate, drawing.visible_reveal_count) == (1, 1, 1), f"Unexpected retry {retried}"
 
 
+@pytest.mark.slow
 def test_system_loops_and_lassos_replace_only_their_own_kind(sheet_capture: CapturedSketch, make_pool: PoolMaker) -> None:
     """
     A system loop replaces only the previous system loop and a lasso only the previous lasso piece, and a changed sketch

@@ -22,6 +22,13 @@ from repository_paths import REPOSITORY_ROOT
 # Each test process takes about 4 s to import the tests, and more processes slow the tests that wait on threads.
 MAX_TEST_WORKERS = 6
 
+# Core smoke tests run on every pre-commit even when only docs or configs changed, keeping pre-commit around 5 s.
+SMOKE_TEST_FILES = (
+    "tests/test_environment.py",
+    "tests/test_domain.py",
+    "tests/scripts/test_check.py",
+)
+
 
 def find_test_file(name: str) -> str | None:
     """
@@ -33,14 +40,20 @@ def find_test_file(name: str) -> str | None:
     Returns:
         str | None: Repository-relative path of an existing test file, or None when no test file covers it.
     """
-    # Tests cover themselves, the page's static files have page tests, and other files have the mirrored test file.
+    # Tests cover themselves, page files fall back to page UI tests, and other files have the mirrored test file.
     path = PurePosixPath(name)
     if path.parts[0] == "tests":
         candidate = path if path.name.startswith("test_") and path.suffix == ".py" else None
     elif path.parts[:4] == ("src", "sketchloop", "page", "static"):
         candidate = PurePosixPath("tests", "page", "test_settings.py" if path.stem == "settings" else "test_ui.py")
     elif path.parts[:2] == ("src", "sketchloop") and path.suffix == ".py":
-        candidate = PurePosixPath("tests", *path.parts[2:-1], f"test_{path.stem}.py")
+        mirrored = PurePosixPath("tests", *path.parts[2:-1], f"test_{path.stem}.py")
+        if (REPOSITORY_ROOT / mirrored).is_file():
+            candidate = mirrored
+        elif path.parts[:3] == ("src", "sketchloop", "page"):
+            candidate = PurePosixPath("tests", "page", "test_ui.py")
+        else:
+            candidate = None
     elif path.parts[0] == "scripts" and path.suffix == ".py":
         candidate = PurePosixPath("tests", "scripts", f"test_{path.stem}.py")
     elif path.parts[0] == ".githooks":
@@ -67,6 +80,34 @@ def make_test_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
 
 
+def build_pytest_command(*, mode: str, staged_test_files: list[str]) -> tuple[list[str], str]:
+    """
+    Build the pytest command and summary note for the requested check tier.
+
+    Args:
+        mode (str): One of "all", "staged", or "sanity".
+        staged_test_files (list[str]): Test files covering staged changes.
+
+    Returns:
+        tuple[list[str], str]: The pytest argv and a one-line summary printed after running.
+    """
+    workers = str(min(MAX_TEST_WORKERS, os.cpu_count() or 1))
+    if mode == "all":
+        return [sys.executable, "-m", "pytest", "-n", workers], ""
+
+    if mode == "staged":
+        # Run core smoke tests plus staged test files directly, skipping slow tests and avoiding xdist startup on small sets.
+        selected = sorted({*SMOKE_TEST_FILES, *staged_test_files})
+        parallel = ["-n", str(min(4, len(selected), os.cpu_count() or 1))] if len(selected) > 6 else []
+        argv = [sys.executable, "-m", "pytest", *parallel, "-m", "not model and not slow", *selected]
+        summary = (f"Ran core smoke tests and {len(staged_test_files)} staged test file(s) (non-slow). "
+                   "Pre-push and CI run every offline test with --all.")
+        return argv, summary
+
+    argv = [sys.executable, "-m", "pytest", "-n", workers, "--quick", ""]
+    return argv, "Ran the sanity tests. Pre-push and CI run every offline test with --all."
+
+
 def main() -> int:
     """
     Run the privacy guard, file checks, Ruff lint, and pytest in order, stopping at the first failure.
@@ -76,11 +117,11 @@ def main() -> int:
     """
     parser = argparse.ArgumentParser(description=__doc__)
     tests = parser.add_mutually_exclusive_group()
-    tests.add_argument("--all", action="store_true", help="run every offline test, as CI and the pre-push hook do, not only the sanity tests")  # noqa: E501
-    tests.add_argument("--staged", action="store_true", help="also run the test files of the staged changes, as the pre-commit hook does")  # noqa: E501
+    tests.add_argument("--all", action="store_true", help="run every offline test, as pre-push and CI do")  # noqa: E501
+    tests.add_argument("--staged", action="store_true", help="run core smoke tests and staged test files (~5 s, as pre-commit does)")  # noqa: E501
     arguments = parser.parse_args()
 
-    # Read the staged changes while Git's variables still name the index of the commit being made.
+    # Read the staged file list while Git's variables still name the commit index.
     staged_test_files = find_staged_test_files() if arguments.staged else []
 
     # Stop before any other check if publishable content leaks private data.
@@ -133,12 +174,12 @@ def main() -> int:
     if subprocess.run([sys.executable, "-m", "ruff", "check", "."], cwd=REPOSITORY_ROOT).returncode:
         return 1
 
-    # Run the tests last in parallel and pass their exit code through. The sanity tests and the named files run unless --all.
-    test_selection = [] if arguments.all else ["--quick", ",".join(staged_test_files)]
-    command = [sys.executable, "-m", "pytest", "-n", str(min(MAX_TEST_WORKERS, os.cpu_count() or 1)), *test_selection]
+    # Run the selected test tier and pass its exit code through.
+    mode = "all" if arguments.all else ("staged" if arguments.staged else "sanity")
+    command, summary = build_pytest_command(mode=mode, staged_test_files=staged_test_files)
     result = subprocess.run(command, cwd=REPOSITORY_ROOT, env=make_test_environment())
-    if not arguments.all:
-        print(f"Ran the sanity tests and {len(staged_test_files)} test files of staged changes. CI and --all run every test.")
+    if summary:
+        print(summary)
 
     return result.returncode
 

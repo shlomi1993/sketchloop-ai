@@ -200,8 +200,9 @@ def check(root: Path = REPOSITORY_ROOT) -> list[str]:
     ignored = find_ignored_paths(relative_paths, root)
     staged_ignored = find_staged_ignored_paths(relative_paths, root)
 
-    # Scan worktree files that a commit could publish.
+    # Scan worktree files that a commit could publish, keeping bytes and findings to avoid rescanning unchanged index blobs.
     findings = []
+    worktree_cache: dict[str, tuple[bytes, list[str]]] = {}
     for relative_path in relative_paths:
         path = root / relative_path
         issues = path_findings(relative_path)
@@ -212,7 +213,10 @@ def check(root: Path = REPOSITORY_ROOT) -> list[str]:
         if path.is_symlink():
             issues.append("symlink requires explicit publication review")
         elif path.is_file() and not is_public_article(relative_path):
-            issues += content_findings(path.read_bytes())
+            data = path.read_bytes()
+            file_findings = content_findings(data)
+            worktree_cache[relative_path] = (data, file_findings)
+            issues += file_findings
         findings.extend(f"worktree {relative_path}: {issue}" for issue in issues)
 
     # Scan index blobs too: a cleaned worktree must not hide an older staged secret.
@@ -238,7 +242,9 @@ def check(root: Path = REPOSITORY_ROOT) -> list[str]:
         if mode in {"120000", "160000"}:
             issues.append("symlink/submodule requires explicit publication review")
         elif not is_public_article(relative_path):
-            issues += content_findings(blobs[object_id])
+            blob = blobs[object_id]
+            cached = worktree_cache.get(relative_path)
+            issues += cached[1] if cached is not None and cached[0] == blob else content_findings(blob)
         findings.extend(f"index {relative_path}: {issue}" for issue in issues)
     return findings
 

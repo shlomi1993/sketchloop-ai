@@ -273,6 +273,7 @@ def list_finish_drops(record: DrawingRecord) -> list[str]:
             if event.kind == CandidateEventKind.DROPPED and event.reason == DropReason.FINISHED]
 
 
+@pytest.mark.slow
 def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, sheet_frame: np.ndarray,
                                                                 gated_candidate_generator: FakeCandidateGenerator,
                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
@@ -361,6 +362,7 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
     assert generator.closed, "close must close the candidate generator"
 
 
+@pytest.mark.slow
 def test_app_reports_stopped_generation_and_still_reveals_from_the_pool(tmp_path: Path, sheet_frame: np.ndarray) -> None:
     """
     A generator that cannot start is reported once with a next step, and a stopped runner still reveals pooled candidates.
@@ -410,6 +412,7 @@ def test_app_reports_stopped_generation_and_still_reveals_from_the_pool(tmp_path
     assert len(drops) == pool_count > 0, f"Expected {pool_count} drops saved at close, got {len(drops)}"
 
 
+@pytest.mark.slow
 def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame: np.ndarray) -> None:
     """
     Pause keeps a reset pool empty until Resume and ends with the drawing, Reset ends the shown pieces, and the hidden
@@ -510,6 +513,7 @@ def test_app_no_ai_drawing_keeps_the_prompt_and_refuses_reveals(tmp_path: Path, 
     assert (drawing.candidate_method, drawing.lassos, drawing.candidate_events) == (None, (), ()), "No candidate records"
 
 
+@pytest.mark.slow
 def test_app_pause_circles_and_reveals_the_next_part_once(tmp_path: Path, sheet_frame: np.ndarray) -> None:
     """
     With proposals on, a pause circles the hidden image's wheel and reveals it, once per pause, recorded as proposed.
