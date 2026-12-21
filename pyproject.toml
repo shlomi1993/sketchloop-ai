@@ -43,6 +43,10 @@ markers = [
     "sanity: takes under about 0.3 s with its setup, so scripts/check.py runs it locally, while CI runs every offline test",
 ]
 
+# Match pytest's helper path so Pylance and Pyright resolve script imports in tests.
+[tool.pyright]
+extraPaths = ["scripts"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
