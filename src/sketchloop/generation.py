@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
 
-from sketchloop.domain import (ControlValue, GenerationRequest, GenerationResult, InvalidRecordError, IssueCode,
-                               UnsupportedConfigurationError, ValidationIssue, require, require_duration)
+from sketchloop.domain import (BackendIdentity, ControlValue, GenerationRequest, GenerationResult, InvalidRecordError,
+                               IssueCode, UnsupportedConfigurationError, ValidationIssue, require, require_duration)
 
 
 class ControlKind(StrEnum):
@@ -25,7 +25,7 @@ class ControlKind(StrEnum):
 
 
 # Python types each control kind accepts, where float controls also take ints.
-_ACCEPTED_TYPES_BY_KIND: dict[ControlKind, tuple[type, ...]] = {
+ACCEPTED_TYPES_BY_KIND: dict[ControlKind, tuple[type, ...]] = {
     ControlKind.INT: (int,),
     ControlKind.FLOAT: (int, float),
     ControlKind.BOOL: (bool,),
@@ -126,6 +126,14 @@ class Generator(ABC):
 
     @property
     @abstractmethod
+    def identity(self) -> BackendIdentity:
+        """
+        Return the adapter and model identity recorded with outputs from this generator.
+        """
+        ...
+
+    @property
+    @abstractmethod
     def capabilities(self) -> GeneratorCapabilities:
         """
         Return the controls, candidate limit, and optional features the backend supports.
@@ -172,7 +180,7 @@ def _control_problem(spec: ControlSpec, value: ControlValue) -> tuple[IssueCode,
         tuple[IssueCode, str] | None: Issue code and reason, or None for a supported value.
     """
     # Bools pass isinstance checks for int and float, so reject them unless the control is a bool.
-    if not isinstance(value, _ACCEPTED_TYPES_BY_KIND[spec.kind]) or (isinstance(value, bool) and spec.kind != ControlKind.BOOL):
+    if not isinstance(value, ACCEPTED_TYPES_BY_KIND[spec.kind]) or (isinstance(value, bool) and spec.kind != ControlKind.BOOL):
         return IssueCode.WRONG_TYPE, f"Expected {spec.kind}, got {type(value).__name__}."
 
     # Choice values must be one of the listed options.
@@ -180,10 +188,11 @@ def _control_problem(spec: ControlSpec, value: ControlValue) -> tuple[IssueCode,
         return IssueCode.INVALID_CHOICE, f"Use one of {', '.join(spec.choices)}."
 
     # Numeric values must fall within the declared bounds.
-    if spec.minimum is not None and value < spec.minimum:
-        return IssueCode.OUT_OF_RANGE, f"{value} is below the minimum {spec.minimum}."
-    if spec.maximum is not None and value > spec.maximum:
-        return IssueCode.OUT_OF_RANGE, f"{value} is above the maximum {spec.maximum}."
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        if spec.minimum is not None and value < spec.minimum:
+            return IssueCode.OUT_OF_RANGE, f"{value} is below the minimum {spec.minimum}."
+        if spec.maximum is not None and value > spec.maximum:
+            return IssueCode.OUT_OF_RANGE, f"{value} is above the maximum {spec.maximum}."
 
     return None
 

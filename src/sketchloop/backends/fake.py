@@ -42,6 +42,14 @@ class FakeGenerator(Generator):
         self._size = size
 
     @property
+    def identity(self) -> BackendIdentity:
+        """
+        Label the backend as fake so its output is never mistaken for a real model run.
+        """
+        return BackendIdentity(adapter=self.ADAPTER_NAME, adapter_version="1", execution=ExecutionKind.FAKE,
+                               model_id=Unavailable("fake backend has no model"))
+
+    @property
     def capabilities(self) -> GeneratorCapabilities:
         """
         Return the fake backend's capabilities.
@@ -82,12 +90,9 @@ class FakeGenerator(Generator):
             candidates.append(Candidate(id=candidate_id, index=index, image=image, seed=seed))
             payloads[image.path] = payload
 
-        # Label the backend as fake so its output is never mistaken for a real model run.
-        backend = BackendIdentity(adapter=self.ADAPTER_NAME, adapter_version="1", execution=ExecutionKind.FAKE,
-                                  model_id=Unavailable("fake backend has no model"))
         prompt, negative_prompt = request.guidance.prompt, request.guidance.negative_prompt
         effective = EffectiveSettings(prompt=prompt, negative_prompt=negative_prompt, controls=controls)
-        result = GenerationResult(candidates=tuple(candidates), backend=backend, effective=effective)
+        result = GenerationResult(candidates=tuple(candidates), backend=self.identity, effective=effective)
         return GenerationOutput(result=result, payloads=payloads)
 
     def _render(self, request: GenerationRequest, controls: Mapping[str, ControlValue], index: int, seed: int) -> bytes:

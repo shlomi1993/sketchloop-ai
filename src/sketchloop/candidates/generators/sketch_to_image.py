@@ -70,8 +70,7 @@ class SketchToImageCandidateGenerator(CandidateGenerator):
         """
         Return the image backend's identity with its adapter, models, and local revisions.
         """
-        # The image backend names its adapter and models, with their local revisions.
-        return self._generator._identify_backend()
+        return self._generator.identity
 
     def describe(self) -> str:
         """
