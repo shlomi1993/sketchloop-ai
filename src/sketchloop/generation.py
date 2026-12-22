@@ -3,6 +3,7 @@ Generator interface, its capabilities, and the validation of requested controls.
 """
 
 import hashlib
+import math
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
@@ -55,6 +56,9 @@ class ControlSpec:
         numeric = self.kind in (ControlKind.INT, ControlKind.FLOAT)
         has_bounds = self.minimum is not None or self.maximum is not None
         require(numeric or not has_bounds, f"Control {self.name} may have bounds only if it is an int or float.")
+        for label, bound in (("minimum", self.minimum), ("maximum", self.maximum)):
+            if bound is not None:
+                require(not isinstance(bound, bool) and math.isfinite(bound), f"Control {self.name} {label} must be finite.")
         bounds_ordered = self.minimum is None or self.maximum is None or self.minimum <= self.maximum
         require(bounds_ordered, f"Control {self.name} minimum must not exceed its maximum.")
 
@@ -187,8 +191,10 @@ def _control_problem(spec: ControlSpec, value: ControlValue) -> tuple[IssueCode,
     if spec.kind == ControlKind.CHOICE and value not in spec.choices:
         return IssueCode.INVALID_CHOICE, f"Use one of {', '.join(spec.choices)}."
 
-    # Numeric values must fall within the declared bounds.
+    # Numeric values must be finite and fall within the declared bounds.
     if isinstance(value, int | float) and not isinstance(value, bool):
+        if isinstance(value, float) and not math.isfinite(value):
+            return IssueCode.OUT_OF_RANGE, f"{value} must be a finite number."
         if spec.minimum is not None and value < spec.minimum:
             return IssueCode.OUT_OF_RANGE, f"{value} is below the minimum {spec.minimum}."
         if spec.maximum is not None and value > spec.maximum:

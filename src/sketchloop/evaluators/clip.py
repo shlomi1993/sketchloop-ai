@@ -87,16 +87,20 @@ class ClipEvaluator(Evaluator):
             raise EvaluationError(message)
 
         # Import the heavy libraries only when the model is needed.
-        import torch
+        try:
+            import torch
 
-        from PIL import Image
-        from transformers import CLIPModel, CLIPProcessor
+            from PIL import Image
+            from transformers import CLIPModel, CLIPProcessor
+        except ImportError as error:
+            raise EvaluationError("The CLIP evaluator cannot import torch or transformers. Run pip install -e . and retry.") from error  # noqa: E501
 
         # Load only safetensors weights, in float32 on the generator's device, from the local folder with no network.
         device = select_device()
         try:
-            processor = CLIPProcessor.from_pretrained(str(self.model_folder))
-            model = CLIPModel.from_pretrained(str(self.model_folder), dtype=torch.float32, use_safetensors=True).to(device).eval()
+            processor: Any = CLIPProcessor.from_pretrained(str(self.model_folder))
+            model: Any = CLIPModel.from_pretrained(str(self.model_folder), dtype=torch.float32, use_safetensors=True)
+            model = model.to(device).eval()
         except Exception as error:
             message = f"Cannot load the CLIP model: {first_line(error).rstrip('.')}. Rerun scripts/download_models.py."
             raise EvaluationError(message) from error
@@ -144,8 +148,10 @@ class ClipEvaluator(Evaluator):
         """
         # Load the model on first use when load was not called first.
         self.load()
+        embedder = self._embedder
+        assert embedder is not None, "CLIP embedder must be loaded before evaluating candidates."
         image_payloads = [payloads[candidate.image.path] for candidate in candidates]
-        image_embeddings, text_embedding = self._embedder(image_payloads, request.guidance.prompt)
+        image_embeddings, text_embedding = embedder(image_payloads, request.guidance.prompt)
         similarities = compute_cosine_similarities(image_embeddings, text_embedding)
 
         # Refuse an undefined similarity here, since a round record accepts only finite scores.

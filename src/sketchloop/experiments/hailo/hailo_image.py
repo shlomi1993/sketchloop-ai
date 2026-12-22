@@ -176,7 +176,8 @@ class HailoImageGenerator(ExperimentalGenerator):
         """
         if self._worker is not None:
             self._worker.close()
-            self._worker, self._host = None, {}
+            self._worker = None
+        self._host = {}
 
     @property
     def identity(self) -> BackendIdentity:

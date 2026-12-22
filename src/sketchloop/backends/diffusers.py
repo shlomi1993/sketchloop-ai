@@ -23,7 +23,7 @@ from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import (BackendIdentity, Candidate, ColorMode, ControlValue, EffectiveSettings, ExecutionKind,
                                GenerationRequest, GenerationResult, ImageRef, SketchLoopError, first_line)
 from sketchloop.generation import ControlKind, ControlSpec, GenerationOutput, Generator, GeneratorCapabilities, validate_request
-from sketchloop.pausing import find_step_gate, pass_step
+from sketchloop.pausing import GenerationCancelled, find_step_gate, pass_step
 from sketchloop.preprocessing import STROKE_CONTRAST
 
 
@@ -698,6 +698,8 @@ class DiffusersSketchGenerator(Generator):
             seed = base_seed + index
             try:
                 image = runner(seed, **pipeline_kwargs)
+            except GenerationCancelled:
+                raise
             except Exception as error:
                 message = f"Diffusers generation failed: {first_line(error).rstrip('.')}. Free memory and retry."
                 raise GenerationBackendError(message) from error

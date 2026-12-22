@@ -6,11 +6,11 @@ import pytest
 
 
 from sketchloop.backends.fake import FakeGenerator
-from sketchloop.domain import GenerationRequest, Guidance, ImageRef, UnsupportedConfigurationError
-from sketchloop.generation import ControlSpec, GeneratorCapabilities, control_issues
+from sketchloop.domain import ColorMode, GenerationRequest, Guidance, ImageRef, UnsupportedConfigurationError
+from sketchloop.generation import ControlKind, ControlSpec, GeneratorCapabilities, control_issues
 
 
-SKETCH = ImageRef(path="sketches/s1.png", width=8, height=8, mode="L", media_type="image/png", sha256="a" * 64)
+SKETCH = ImageRef(path="sketches/s1.png", width=8, height=8, mode=ColorMode.L, media_type="image/png", sha256="a" * 64)
 SKETCH_BYTES = b"unused by the fake"
 
 
@@ -21,9 +21,9 @@ def test_every_unsupported_setting_is_reported_together() -> None:
     """
     # Build a restrictive backend and a request that breaks every rule it has.
     controls = (
-        ControlSpec(name="steps", kind="int", minimum=1, maximum=50),
-        ControlSpec(name="scale", kind="float", minimum=0, maximum=20),
-        ControlSpec(name="sampler", kind="choice", choices=("euler", "ddim"))
+        ControlSpec(name="steps", kind=ControlKind.INT, minimum=1, maximum=50),
+        ControlSpec(name="scale", kind=ControlKind.FLOAT, minimum=0, maximum=20),
+        ControlSpec(name="sampler", kind=ControlKind.CHOICE, choices=("euler", "ddim"))
     )
     capabilities = GeneratorCapabilities(controls=controls, max_candidates=8, supports_negative_prompt=False, supports_seed=False)
     invalid = {"steps": 51, "scale": True, "sampler": "x", "eta": 1}
@@ -51,3 +51,18 @@ def test_every_unsupported_setting_is_reported_together() -> None:
     assert control_fields == [(field.replace("guidance.", ""), code) for field, code in expected[3:]], f"Got {control_fields}"
     assert [issue.message for issue in from_controls] == [issue.message for issue in raised.value.issues[3:]], "Bad messages"
     assert control_issues({"steps": 4}, controls, "controls") == (), "Valid controls must give no issues"
+
+
+@pytest.mark.sanity
+def test_non_finite_float_controls_are_rejected() -> None:
+    """
+    NaN and infinite values are rejected in both ControlSpec bounds and requested controls.
+    """
+    from sketchloop.domain import InvalidRecordError, IssueCode
+    from sketchloop.generation import ControlKind, ControlSpec, control_issues
+
+    spec = ControlSpec(name="scale", kind=ControlKind.FLOAT, minimum=0.0, maximum=1.0, default=0.5)
+    issues = control_issues({"scale": float("nan")}, (spec,), "controls")
+    assert len(issues) == 1 and issues[0].code == IssueCode.OUT_OF_RANGE, f"Expected NaN rejected, got {issues}"
+    with pytest.raises(InvalidRecordError, match="must be finite"):
+        ControlSpec(name="scale", kind=ControlKind.FLOAT, minimum=float("nan"), maximum=1.0)
