@@ -339,12 +339,15 @@ class CandidateRunner:
         self._thread = threading.Thread(target=self._run, name="candidate-runner", daemon=True)
         self._thread.start()
 
-    def wait_until_stopped(self) -> None:
+    def wait_until_stopped(self, timeout_seconds: float = STOP_TIMEOUT_SECONDS) -> bool:
         """
-        Wait for a closed runner's thread to let go of the generator, giving up after a while on an image that cannot stop.
+        Wait for a closed runner's thread to let go of the generator, returning whether it stopped before the timeout.
         """
-        if self._thread is not None:
-            self._thread.join(STOP_TIMEOUT_SECONDS)
+        if self._thread is None:
+            return True
+
+        self._thread.join(timeout_seconds)
+        return not self._thread.is_alive()
 
     def _run(self) -> None:
         """

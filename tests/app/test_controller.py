@@ -7,6 +7,7 @@ import json
 import numpy as np
 import pytest
 import re
+import threading
 import time
 
 from collections.abc import Callable
@@ -554,3 +555,64 @@ def test_app_pause_circles_and_reveals_the_next_part_once(tmp_path: Path, sheet_
     saved = load_session(controller.session.folder)
     assert saved.problems == () and saved.drawings[0].lassos[0].proposed, f"Expected the proposal saved, got {saved.problems}"
     controller.close()
+
+
+def test_close_waits_for_finished_and_reset_workers_before_releasing_generator(tmp_path: Path, sheet_frame: np.ndarray) -> None:
+    """
+    Finishing or resetting a drawing while generation is active retains worker ownership so close() releases the generator
+    only after every worker has exited, and returns False without unsafe teardown on timeout.
+    """
+    entered, release = threading.Event(), threading.Event()
+    events: list[str] = []
+
+    class BlockingCandidateGenerator(FakeCandidateGenerator):
+        """
+        Fake candidate generator that pauses its first generate() call until released and logs close order.
+        """
+
+        def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
+            """
+            Hold the first generation call until released, recording start and end order.
+            """
+            if not entered.is_set():
+                events.append("generate-start")
+                entered.set()
+                release.wait(5.0)
+                events.append("generate-end")
+            return super().generate(request, strokes_payload)
+
+        def close(self) -> None:
+            """
+            Record when the shared generator is released.
+            """
+            events.append("generator-close")
+
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=BlockingCandidateGenerator())
+    close_results: list[bool] = []
+    close_thread: threading.Thread | None = None
+    try:
+        # Hold a worker inside generate(), reset suggestions, finish drawing 1, and open drawing 2.
+        controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
+        controller.preview_guided_sketch(sheet_frame, rotation=0)
+        assert entered.wait(3.0), "Candidate worker did not enter generate()"
+        controller.reset_suggestions(experiment="p1_car", drawing_number=1)
+        controller.finish_drawing(None)
+        controller.start_drawing("p1_chair", StudyCondition.AI, initial_prompt="a chair")
+
+        # A timed-out close refuses to release the shared generator while the finished drawing's worker is still running.
+        assert not controller.close(timeout_seconds=0.05), "Timed-out close must return False"
+        assert "generator-close" not in events, f"Generator closed while worker was still alive: {events}"
+
+        # Once a full close waits and the worker finishes, generator teardown happens strictly after generate-end.
+        close_thread = threading.Thread(target=lambda: close_results.append(controller.close(timeout_seconds=5.0)))
+        close_thread.start()
+        time.sleep(0.05)
+        assert "generator-close" not in events, f"Generator closed before worker finished: {events}"
+        release.set()
+        close_thread.join(timeout=5.0)
+        assert close_results == [True], f"Expected clean close after release, got {close_results}"
+        assert events == ["generate-start", "generate-end", "generator-close"], f"Bad teardown order: {events}"
+    finally:
+        release.set()
+        if close_thread is not None and close_thread.is_alive():
+            close_thread.join(timeout=2.0)
