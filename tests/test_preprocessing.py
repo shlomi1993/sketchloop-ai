@@ -539,3 +539,19 @@ def test_paper_canvas_ignores_a_hand_from_the_frame_edge_when_leveling() -> None
     # Generation preprocessing keeps its own leveling, which records no tilt outline, so generation sketches stay unchanged.
     generation_paper = preprocess_sketch(photograph_full_frame_sheet(with_hand=True)).steps[2].params
     assert "tilt_outline" not in generation_paper, f"Unexpected tilt outline in {dict(generation_paper)}"
+
+
+@pytest.mark.sanity
+def test_order_corners_handles_strong_foreshortening_and_tiny_contours() -> None:
+    """
+    Strongly foreshortened quads keep four distinct ordered corners, and tiny contours return no sides without warning.
+    """
+    from sketchloop.preprocessing import fit_sheet_sides, order_corners
+
+    quad = np.array([[220, 140], [420, 140], [560, 260], [80, 260]], dtype=np.float32)
+    ordered, _ = order_corners(quad)
+    expected = [[220.0, 140.0], [420.0, 140.0], [560.0, 260.0], [80.0, 260.0]]
+    assert ordered.tolist() == expected, f"Expected four distinct clockwise corners, got {ordered.tolist()}"
+
+    tiny = np.array([[[10, 10]], [[11, 10]], [[11, 11]]], dtype=np.int32)
+    assert fit_sheet_sides(tiny, tolerance=10.0) == [], "A tiny collapsed contour must return no sides"

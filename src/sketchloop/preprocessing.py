@@ -246,9 +246,12 @@ def order_corners(points: np.ndarray) -> tuple[np.ndarray, float]:
     level = np.column_stack([offsets[:, 0] * np.cos(radians) + offsets[:, 1] * np.sin(radians),
                              -offsets[:, 0] * np.sin(radians) + offsets[:, 1] * np.cos(radians)])
 
-    # Pick each corner on the level points and return the original points in that order.
-    sums, differences = level.sum(axis=1), np.diff(level, axis=1).ravel()
-    order = [np.argmin(sums), np.argmin(differences), np.argmax(sums), np.argmax(differences)]
+    # Partition the leveled corners into top and bottom pairs, then sort each left to right, so strong foreshortening
+    # cannot pick the same corner twice.
+    top, bottom = np.argsort(level[:, 1]).reshape(2, 2)
+    top_left, top_right = top[np.argsort(level[top, 0])]
+    bottom_left, bottom_right = bottom[np.argsort(level[bottom, 0])]
+    order = [top_left, top_right, bottom_right, bottom_left]
     return points[order].astype(np.float32), tilt
 
 
@@ -350,8 +353,16 @@ def fit_sheet_sides(outline: np.ndarray, tolerance: float) -> list[np.ndarray]:
     """
     # Every straight piece of the outline is a candidate for a side.
     starts = cv2.approxPolyDP(outline, tolerance, True).reshape(-1, 2).astype(np.float64)
+    if len(starts) < 2:
+        return []
+
     directions = list_outline_edges(starts)
-    directions /= np.hypot(directions[:, 0], directions[:, 1])[:, None]
+    lengths = np.hypot(directions[:, 0], directions[:, 1])
+    nonzero = lengths > 0
+    if not np.any(nonzero):
+        return []
+
+    starts, directions = starts[nonzero], directions[nonzero] / lengths[nonzero, None]
     points = outline.reshape(-1, 2).astype(np.float64)
     sides = []
 
@@ -490,6 +501,25 @@ def measure_sheet_tilt(gray: np.ndarray, scale: float, tilt_from_hull: bool, pap
     return tilt if abs(tilt) >= MIN_TILT_DEGREES else 0.0
 
 
+def build_tilt_matrix(width: int, height: int, tilt: float) -> tuple[np.ndarray, int, int]:
+    """
+    Build the affine rotation matrix and enlarged canvas size that remove a clockwise tilt from a frame.
+
+    Args:
+        width (int): Upright frame width in pixels.
+        height (int): Upright frame height in pixels.
+        tilt (float): Clockwise tilt in degrees to remove.
+
+    Returns:
+        tuple[np.ndarray, int, int]: The 2x3 affine matrix and the enlarged width and height.
+    """
+    rotation = cv2.getRotationMatrix2D((width / 2, height / 2), tilt, 1.0)
+    cos, sin = abs(rotation[0, 0]), abs(rotation[0, 1])
+    new_width, new_height = round(width * cos + height * sin), round(width * sin + height * cos)
+    rotation[:, 2] += [(new_width - width) / 2, (new_height - height) / 2]
+    return rotation, new_width, new_height
+
+
 def turn_by_tilt(gray: np.ndarray, tilt: float) -> np.ndarray:
     """
     Turn the image back by the tilt on a canvas large enough to keep every pixel, filling new corners dark.
@@ -506,10 +536,7 @@ def turn_by_tilt(gray: np.ndarray, tilt: float) -> np.ndarray:
 
     # Turn back by the tilt on a canvas large enough for the turned image, filling new corners dark like a table.
     height, width = gray.shape
-    rotation = cv2.getRotationMatrix2D((width / 2, height / 2), tilt, 1.0)
-    cos, sin = abs(rotation[0, 0]), abs(rotation[0, 1])
-    new_width, new_height = round(width * cos + height * sin), round(width * sin + height * cos)
-    rotation[:, 2] += [(new_width - width) / 2, (new_height - height) / 2]
+    rotation, new_width, new_height = build_tilt_matrix(width, height, tilt)
     return cv2.warpAffine(gray, rotation, (new_width, new_height), flags=cv2.INTER_LINEAR, borderValue=0)
 
 

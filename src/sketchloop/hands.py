@@ -17,7 +17,7 @@ from typing import Final
 
 from sketchloop.backends.diffusers import ModelSource
 from sketchloop.domain import SketchLoopError
-from sketchloop.preprocessing import FocusArea, SheetGeometry, crop_to_focus_area, rotate_image
+from sketchloop.preprocessing import FocusArea, SheetGeometry, build_tilt_matrix, crop_to_focus_area, rotate_image
 
 
 # MediaPipe's palm detector as the OpenCV model zoo publishes it in ONNX (Apache 2.0), with only the model and its license.
@@ -215,8 +215,14 @@ def is_on_sheet(point: tuple[float, float], geometry: SheetGeometry) -> bool:
     if geometry.corners is not None:
         return cv2.pointPolygonTest(np.array(geometry.corners, dtype=np.float32), point, False) >= 0
 
+    # A cornerless tilted sheet stores its crop in the tilt-straightened frame, so map the upright point into it.
+    x, y = point
+    if geometry.crop is not None and geometry.tilt_degrees != 0.0:
+        matrix, _, _ = build_tilt_matrix(geometry.frame_width, geometry.frame_height, geometry.tilt_degrees)
+        x = float(matrix[0, 0] * point[0] + matrix[0, 1] * point[1] + matrix[0, 2])
+        y = float(matrix[1, 0] * point[0] + matrix[1, 1] * point[1] + matrix[1, 2])
     left, top, width, height = geometry.crop or (0, 0, geometry.frame_width, geometry.frame_height)
-    return left <= point[0] <= left + width and top <= point[1] <= top + height
+    return left <= x <= left + width and top <= y <= top + height
 
 
 def find_hand_on_sheet(detector: HandDetector, frame: np.ndarray, rotation: int, focus_area: FocusArea | None,
