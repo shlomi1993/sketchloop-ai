@@ -8,11 +8,12 @@ import pytest
 
 from typing import Any, Final
 
-from sketchloop.backends.diffusers import DiffusersSketchGenerator, PipelineRunner
+from sketchloop.backends.diffusers import DiffusersSketchGenerator, GenerationMode, PipelineRunner, TorchDevice
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, encode_png
 from sketchloop.candidates.generators.sketch_to_image import (OBJECT_NEGATIVE_PROMPT, OBJECT_STYLE, PROMPT_TEMPLATE,
                                                               SketchToImageCandidateGenerator, build_image_prompt,
                                                               size_model_input)
+from tests.conftest import RecordingRunner
 
 
 CANVAS_SIZE: Final = (640, 448)  # Larger than the model's 512 px, so the paper is scaled down and back up
@@ -25,12 +26,13 @@ def generate_from(runner: PipelineRunner, guidance: str = "two wheels") -> Gener
     strokes = np.full(CANVAS_SIZE[::-1], 255, dtype=np.uint8)
     cv2.rectangle(strokes, (100, 80), (299, 199), 0, 1)
     strokes_ref, payload = encode_png(strokes, "strokes.png")
-    generator = SketchToImageCandidateGenerator(DiffusersSketchGenerator(mode="quality", device="cpu", runner=runner))
+    generator = SketchToImageCandidateGenerator(DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU,
+                                                                         runner=runner))
     return generator.generate(CandidateRequest(strokes=strokes_ref, prompt="a car", seed=7, guidance=guidance), payload)
 
 
 @pytest.mark.sanity
-def test_generator_draws_the_whole_paper(recording_runner: type[PipelineRunner]) -> None:
+def test_generator_draws_the_whole_paper(recording_runner: type[RecordingRunner]) -> None:
     """
     The backend gets the whole paper scaled to 512 px with both prompts, and the image covers the whole paper.
     """
@@ -49,10 +51,12 @@ def test_generator_draws_the_whole_paper(recording_runner: type[PipelineRunner])
     white_mask = call["white_mask"]
     assert (white_mask[-1, -1], white_mask[120, 160]) == (1, 0), "Only the paper around the drawing must start white"
     model_input = cv2.imdecode(np.frombuffer(candidate.payloads["input.png"], np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert model_input is not None, "Expected the model input PNG to decode"
     assert model_input.shape == (360, 512), f"The model input must be the scaled paper, got {model_input.shape}"
 
     # The gray image covers the whole paper at its own size, with no white paper left around the drawing.
     output = cv2.imdecode(np.frombuffer(candidate.payloads["output.png"], np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert output is not None, "Expected the output PNG to decode"
     assert output.shape == CANVAS_SIZE[::-1], f"The image must have the paper's size, got {output.shape}"
     assert abs(int(output.min()) - 128) <= 1 and abs(int(output.max()) - 128) <= 1, "The image must cover the whole paper"
 
@@ -69,7 +73,7 @@ def test_generator_draws_the_whole_paper(recording_runner: type[PipelineRunner])
 
 
 @pytest.mark.sanity
-def test_generator_failures_name_the_cause(recording_runner: type[PipelineRunner]) -> None:
+def test_generator_failures_name_the_cause() -> None:
     """
     A backend error and an image of another size both fail the candidate with a typed error, never a stand-in image.
     """
@@ -85,7 +89,7 @@ def test_generator_failures_name_the_cause(recording_runner: type[PipelineRunner
             """
             raise RuntimeError("synthetic out of memory")
 
-    class SquareRunner(recording_runner):
+    class SquareRunner(RecordingRunner):
         """
         Test-only pipeline stand-in that always returns a 64 px square, whatever size it is asked for.
         """
@@ -106,11 +110,14 @@ def test_generator_failures_name_the_cause(recording_runner: type[PipelineRunner
 
 
 @pytest.mark.sanity
-def test_start_makes_one_short_warm_up_image(recording_runner: type[PipelineRunner]) -> None:
+def test_start_makes_one_short_warm_up_image(recording_runner: type[RecordingRunner]) -> None:
     """
-    Starting the generator makes one blank 512 px image with two steps, so the first hidden image waits for no setup.
+    Starting the generator makes one blank 512 px image with two steps once per start/close cycle.
     """
     runner = recording_runner()
-    SketchToImageCandidateGenerator(DiffusersSketchGenerator(mode="quality", device="cpu", runner=runner)).start()
+    generator = SketchToImageCandidateGenerator(DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU,
+                                                                         runner=runner))
+    generator.start()
+    generator.start()
     warm_up = [(call["width"], call["height"], call["num_inference_steps"]) for call in runner.calls]
-    assert warm_up == [(512, 512, 2)], f"Expected one 2-step 512 px image, got {warm_up}"
+    assert warm_up == [(512, 512, 2)], f"Expected one 2-step 512 px image across repeated starts, got {warm_up}"

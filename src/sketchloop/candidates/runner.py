@@ -189,7 +189,7 @@ def shift_mask(mask: np.ndarray, shift: tuple[float, float]) -> np.ndarray:
     """
     Move a mask by a shift in pixels, x then y, filling uncovered pixels with zero.
     """
-    transform = np.float32([[1, 0, shift[0]], [0, 1, shift[1]]])
+    transform = np.array([[1.0, 0.0, shift[0]], [0.0, 1.0, shift[1]]], dtype=np.float32)
     return cv2.warpAffine(mask.astype(np.uint8), transform, (mask.shape[1], mask.shape[0]), flags=cv2.INTER_NEAREST)
 
 
@@ -285,7 +285,9 @@ class CandidateRunner:
         self._draw_seed = draw_seed
         self._take_frame = take_frame  # Newest frame for a deferred piece's baseline, None when there is none
         self._seconds_offset = drawing.seconds_since_start - clock()  # Turns clock readings into seconds since the start
-        latest = drawing.record.prompt_versions[-1]
+        versions = drawing.record.prompt_versions
+        assert versions is not None and len(versions) > 0, "Candidate runner requires an open drawing with prompt versions."
+        latest = versions[-1]
         self._initial_prompt = drawing.record.initial_prompt or ""  # Subject of every candidate, fixed for the drawing
         self._prompts = {latest.number: latest.text}  # Guidance prompt text by version
         self._scheduler = CandidateScheduler(policy, prompt_version=latest.number)
@@ -706,10 +708,15 @@ class CandidateRunner:
         """
         # An unavailable runner fails the waiting lasso, and a lasso whose own jobs ran out has no candidate.
         if self._scheduler.is_unavailable and self._scheduler.waiting_lasso is not None:
-            return self._scheduler.cancel_lasso(), LassoStatus.FAILED
+            cancelled = self._scheduler.cancel_lasso()
+            if cancelled is not None:
+                return cancelled, LassoStatus.FAILED
 
-        gave_up = job is not None and job.kind == JobKind.LASSO and not resolved and self._scheduler.waiting_lasso != job.lasso
-        return (job.lasso, LassoStatus.NO_CANDIDATE) if gave_up else None
+        if job is not None and job.kind == JobKind.LASSO and job.lasso is not None and not resolved:
+            if self._scheduler.waiting_lasso != job.lasso:
+                return job.lasso, LassoStatus.NO_CANDIDATE
+
+        return None
 
     def _set_lasso_status(self, change: tuple[int, LassoStatus] | None) -> None:
         """
@@ -735,8 +742,10 @@ class CandidateRunner:
         """
         Return the seconds the running job has worked, without the time a pause held it.
         """
+        started = self._job_started
+        assert started is not None, "Job start time must be recorded before measuring duration."
         holding = at - self._held_since if self._held_since is not None else 0.0
-        return at - self._job_started - self._job_held_seconds - holding
+        return at - started - self._job_held_seconds - holding
 
     def _hold_while_paused(self) -> None:
         """
@@ -770,8 +779,16 @@ class CandidateRunner:
                 return False
 
             at = self._clock()
-            # Generate only once a frame with strokes arrived, so no candidate comes from a blank page and the prompt alone.
-            waiting = self._paused or self._latest is None or not self._latest.strokes.any()
+            # Generate only once strokes exist in the live preview or in a waiting lasso's own canvas.
+            latest_has_strokes = self._latest is not None and bool(self._latest.strokes.any())
+            waiting_lasso = self._lasso if self._lasso is not None and self._scheduler.waiting_lasso == self._lasso[0] else None
+            lasso_has_strokes = waiting_lasso is not None and bool(waiting_lasso[2].strokes.any())
+            has_strokes = latest_has_strokes or lasso_has_strokes
+            waiting = self._paused or not has_strokes
+            refit = False
+            pool: tuple[PooledCandidate, ...] = ()
+            settled: Observation | None = None
+            change: tuple[int, LassoStatus] | None = None
             job = None if waiting else self._scheduler.take_job(at, pool_count=len(self._pool), stale_count=self._count_stale())
             if job is None:
                 refit = self._settled is not None and self._fitted_to is not self._settled and bool(self._pool)
@@ -784,7 +801,7 @@ class CandidateRunner:
         if job is not None:
             return self._run_job(job)
 
-        if refit:
+        if refit and settled is not None:
             self._refit(pool, settled)
         self._set_lasso_status(change)
         return refit or change is not None
@@ -863,14 +880,17 @@ class CandidateRunner:
             source = self._choose_source(job)
             guidance = self._prompts[job.prompt_version]
             epoch = self._sketch_epoch
+            started = self._generator_started
 
-        # Start the generator if needed and generate one candidate, recording any failure as the job's failure.
+        # Start the generator once if needed and generate one candidate, recording any failure as the job's failure.
         try:
             strokes_image, strokes_payload = draw_model_strokes(source.canvas, self._params)
             seed = self._draw_seed()
             request = CandidateRequest(strokes=strokes_image, prompt=self._initial_prompt, guidance=guidance, seed=seed)
-            self._generator.start()
-            self._generator_started = True
+            if not started:
+                self._generator.start()
+                with self._lock:
+                    self._generator_started = True
             with gate_steps(self._hold_while_paused):
                 result = self._generator.generate(request, strokes_payload)
             check_candidate_fits_request(result, request)
@@ -946,6 +966,7 @@ class CandidateRunner:
 
             # A candidate made from a sketch that has since changed too much is dropped as soon as it is generated.
             outdated = epoch != self._sketch_epoch
+            change: tuple[int, LassoStatus] | None = None
             if outdated:
                 events.append(self._make_drop_event(pooled, DropReason.SKETCH_CHANGED, seconds))
                 self._running = None
@@ -961,22 +982,37 @@ class CandidateRunner:
 
         # Fit the pool with the new candidate with no lock held, keeping the fits unless a newer frame settled meanwhile.
         fits = self._fit_pool(pool, settled, reuse)
+        lasso: tuple[int, int, Observation] | None = None
+        waiting: int | None = None
         with self._lock:
             if self._closed:
                 self._running = None
                 return True
 
-            if self._settled is settled:
-                self._keep_fits(pool[:-1], settled, fits)
-                pooled = replace(pooled, fit=fits.get(pooled.id)) if fits is not None else pooled
+            # Drop the candidate if a sketch-change reset happened while fitting without the lock.
+            outdated = epoch != self._sketch_epoch
+            if outdated:
+                events.append(self._make_drop_event(pooled, DropReason.SKETCH_CHANGED, seconds))
+                self._running = None
+                self._scheduler.finish_job(job, self._clock(), succeeded=True)
+                change = self._settle_lasso(job, False)
+            else:
+                if self._settled is settled:
+                    self._keep_fits(pool[:-1], settled, fits)
+                    pooled = replace(pooled, fit=fits.get(pooled.id)) if fits is not None else pooled
 
-            # The candidate joins the pool, and a full pool replaces its most stale candidate, recorded as dropped.
-            kept, dropped = add_to_pool(self._pool, pooled, prompt_version=self._scheduler.prompt_version, fits=self._fits,
-                                        max_cost=self._params.max_alignment_cost_pixels, pool_size=self._policy.pool_size)
-            self._pool = kept
-            events += [self._make_drop_event(candidate, reason, seconds) for candidate, reason in dropped]
-            self._fault = None
-            lasso, pool, waiting = self._lasso, self._pool, self._scheduler.waiting_lasso
+                # The candidate joins the pool, and a full pool replaces its most stale candidate, recorded as dropped.
+                kept, dropped = add_to_pool(self._pool, pooled, prompt_version=self._scheduler.prompt_version, fits=self._fits,
+                                            max_cost=self._params.max_alignment_cost_pixels, pool_size=self._policy.pool_size)
+                self._pool = kept
+                events += [self._make_drop_event(candidate, reason, seconds) for candidate, reason in dropped]
+                self._fault = None
+                lasso, pool, waiting = self._lasso, self._pool, self._scheduler.waiting_lasso
+        if outdated:
+            self._log(events)
+            self._set_lasso_status(change)
+            return True
+
         self._log(events)
 
         # A waiting lasso tries the pool again now, with no runner lock held, since the drawing takes its own lock.

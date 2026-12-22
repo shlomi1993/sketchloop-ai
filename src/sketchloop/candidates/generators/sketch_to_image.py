@@ -64,6 +64,7 @@ class SketchToImageCandidateGenerator(CandidateGenerator):
         """
         self._generator = generator
         self._lock = threading.Lock()  # One image at a time, since a reset can briefly leave two runners asking
+        self._started = False  # Whether the start warm-up already ran since creation or close
 
     @property
     def identity(self) -> BackendIdentity:
@@ -82,19 +83,24 @@ class SketchToImageCandidateGenerator(CandidateGenerator):
         """
         Load the image model at server start and make one short throwaway image, so the first hidden image waits for neither.
         """
-        # A blank square at the model's full side, with few steps where the backend takes a step count.
-        blank = np.full((TARGET_LONG_SIDE_PIXELS, TARGET_LONG_SIDE_PIXELS), 255, dtype=np.uint8)
-        sketch_ref, payload = encode_png(blank, MODEL_INPUT_FILE)
-        takes_steps = any(spec.name == "steps" for spec in self._generator.capabilities.controls)
-        guidance = Guidance(prompt="a pencil sketch", controls={"steps": WARM_UP_STEPS} if takes_steps else {})
+        # Warm up once per start/close cycle so repeated start calls never run throwaway generations.
         with self._lock:
+            if self._started:
+                return
+
+            blank = np.full((TARGET_LONG_SIDE_PIXELS, TARGET_LONG_SIDE_PIXELS), 255, dtype=np.uint8)
+            sketch_ref, payload = encode_png(blank, MODEL_INPUT_FILE)
+            takes_steps = any(spec.name == "steps" for spec in self._generator.capabilities.controls)
+            guidance = Guidance(prompt="a pencil sketch", controls={"steps": WARM_UP_STEPS} if takes_steps else {})
             self._generator.generate(GenerationRequest(sketch=sketch_ref, guidance=guidance, seed=0), payload)
+            self._started = True
 
     def close(self) -> None:
         """
         Release the image backend's model once it has finished loading or making an image.
         """
         with self._lock:
+            self._started = False
             self._generator.close()
 
     def _build_guidance(self, prompt: str) -> Guidance:
