@@ -541,7 +541,8 @@ class SketchPage:
             return self.controller.start_drawing(name or "", condition, initial_prompt=initial_prompt)
 
     def close_drawing(self, choice: str, upload_path: str | None, rotation_degrees: int,
-                      guidance_prompt: str | None) -> DrawingView:
+                      guidance_prompt: str | None, *, experiment: str | None = None,
+                      drawing_number: int | None = None) -> DrawingView:
         """
         Finish the open drawing, keeping the current sketch as its final capture and the Guidance prompt as its final one.
 
@@ -550,6 +551,10 @@ class SketchPage:
             upload_path (str | None): Uploaded sketch file, if any.
             rotation_degrees (int): Degrees to turn the sketch clockwise.
             guidance_prompt (str | None): Guidance prompt text at finish, or None when the page shows no Guidance prompt.
+            experiment (str | None, optional): Experiment shown on this tab, checked when drawing_number is supplied.
+                Defaults to None.
+            drawing_number (int | None, optional): Drawing number shown on this tab, checked against the open drawing.
+                Defaults to None.
 
         Returns:
             DrawingView: The finished drawing.
@@ -561,7 +566,8 @@ class SketchPage:
 
         with report_on_page():
             return self.controller.finish_drawing(make_frame(sketch, frame_age_seconds, choice, rotation_degrees),
-                                                  guidance_prompt=guidance_prompt)
+                                                  guidance_prompt=guidance_prompt, experiment=experiment,
+                                                  drawing_number=drawing_number)
 
     def record_capture_quietly(self, choice: str, upload_path: str | None, rotation_degrees: int,
                                upload_key: UploadCaptureKey | None) -> None:
@@ -730,18 +736,22 @@ class SketchPage:
         Returns:
             tuple[object, ...]: Finished drawing controls, both prompts, and the sketch update.
         """
-        # A tab that shows no open drawing cannot finish one.
+        # A tab that shows no open drawing, or shows a stale drawing from before a restart, cannot finish another one.
         if shown_drawing is None or not shown_drawing[2]:
             raise gr.Error(STALE_DRAWING_MESSAGE)
 
         # Only a drawing with AI shows the Guidance prompt, so save an unsaved edit and send it, and send none without AI.
         view = self.controller.latest_drawing()
+        if view is None or not view.is_open or (view.experiment, view.number) != shown_drawing[:2]:
+            raise gr.Error(STALE_DRAWING_MESSAGE)
+
         final_guidance = None
         if offers_ai_help(view):
             final_guidance = guidance_prompt or ""
             if final_guidance != view.guidance_prompt:
                 self.submit_guidance(final_guidance, shown_drawing)
-        view = self.close_drawing(choice, upload_path, rotation_degrees, final_guidance)
+        view = self.close_drawing(choice, upload_path, rotation_degrees, final_guidance,
+                                  experiment=shown_drawing[0], drawing_number=shown_drawing[1])
         return self.build_drawing_state(view, clear_sketch=True)
 
     def report_sketch_change(self, sketch_change: tuple[int, float] | None) -> None:
@@ -1149,10 +1159,22 @@ class SketchPage:
             tuple[object, ...]: The image, its position, and the newest ID, or skips when nothing is new.
         """
         newest = self.controller.find_newest_hidden_id()
-        if newest is None or newest == shown_id:
+        if newest == shown_id:
             return gr.skip(), gr.skip(), gr.skip()
 
+        if newest is None:
+            return None, 0, None
+
         return (*self.controller.show_hidden_image(0), newest)
+
+    def forget_tab(self, request: gr.Request | None = None) -> None:
+        """
+        Forget a disconnected tab from both the tab tracker and the streaming-tab map.
+        """
+        self.tabs.forget(request)
+        session = getattr(request, "session_hash", None)
+        if session:
+            self.streaming_tabs.pop(session, None)
 
     def show_generation_button(self) -> gr.Button:
         """
@@ -1303,8 +1325,9 @@ class SketchPage:
                                          focus_area=focus_area, sketching_light=sketching_light)
 
         # A focus area dragged on the camera view, or cleared, arrives from ui.js, which asks first during a drawing.
-        send_focus.click(self.change_focus_area, focus_change, [focus_area, focus_change], concurrency_id="session",
-                         concurrency_limit=1, show_progress="hidden")
+        focusing = send_focus.click(self.change_focus_area, focus_change, [focus_area, focus_change], concurrency_id="session",
+                                    concurrency_limit=1, show_progress="hidden")
+        focusing.then(self.show_generation_button, None, [experimenter.pause], show_progress="hidden")
         return participant, experimenter
 
     def _wire_study_events(self, app: gr.Blocks, participant: ParticipantArea, experimenter: ExperimenterPanel) -> None:
@@ -1329,9 +1352,10 @@ class SketchPage:
                                    concurrency_id="webcam-stream", concurrency_limit=None)
 
         # Apply only user-triggered orientation changes, with Start and Finish sharing the same mutation queue.
-        experimenter.orientation.input(self.change_canvas_orientation, [experimenter.orientation], [experimenter.orientation],
-                                        concurrency_id="session", concurrency_limit=1, show_progress="hidden",
-                                        js=CONFIRM_ORIENTATION_SCRIPT)
+        orienting = experimenter.orientation.input(self.change_canvas_orientation, [experimenter.orientation],
+                                                   [experimenter.orientation], concurrency_id="session", concurrency_limit=1,
+                                                   show_progress="hidden", js=CONFIRM_ORIENTATION_SCRIPT)
+        orienting.then(self.show_generation_button, None, [experimenter.pause], show_progress="hidden")
 
         # Keep drawing state and both prompts together on Start, Finish, reload, and cross-tab drawing changes.
         drawing_outputs = [participant.status, participant.another, participant.sketch_view, experimenter.name,
@@ -1406,7 +1430,7 @@ class SketchPage:
         app.load(self.restore_study_view, None, state_outputs)
         app.load(self.show_generation_button, None, [experimenter.pause])
         app.load(self.refresh_progress, [participant.shown_progress], progress_outputs)
-        app.unload(self.tabs.forget)
+        app.unload(self.forget_tab)
 
     def _build_study_page(self, app: gr.Blocks) -> None:
         """

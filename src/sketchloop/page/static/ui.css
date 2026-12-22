@@ -110,7 +110,7 @@
 body:has(#experiment-name.locked-field) #problem-popup button { display: none; }
 
 /* The hidden status, problem, progress, and gesture fields take no room, so no empty gap shows. ui.js still reads them. */
-:is(#participant-status, #capture-notice, #candidate-progress, #lasso-send), #experimenter .form:has(> #lasso-gesture) { display: none !important; }
+:is(#participant-status, #capture-notice, #candidate-progress, #lasso-send), #sketch-column .form:has(> #lasso-gesture) { display: none !important; }
 
 /* The sidebar's inner edge turns red while a problem needs a check, and on the folded rail its open button turns solid red
    too. ui.py sets the class. */

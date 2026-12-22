@@ -445,10 +445,19 @@ function attachCamera() {
     const video = find("#focus_area video");
     if (!video || !state.camera) return;
 
+    const draft = currentFile().draft;
+    const configured = draft.listed?.["ui.rotation"];
+    const rotation = configured === "" || configured == null ? (draft.source === "webcam" ? 180 : 0) : Number(configured);
     video.srcObject = state.camera;
     video.hidden = false;
-    video.classList.toggle("turned", currentFile().draft.source === "webcam");
-    video.onloadedmetadata = () => find("#focus_area").style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+    video.classList.toggle("turned", rotation === 180);
+    video.style.transform = rotation && rotation !== 180 ? `rotate(${rotation}deg)` : "";
+    video.onloadedmetadata = () => {
+        const swapped = rotation === 90 || rotation === 270;
+        const width = swapped ? video.videoHeight : video.videoWidth;
+        const height = swapped ? video.videoWidth : video.videoHeight;
+        find("#focus_area").style.aspectRatio = `${width} / ${height}`;
+    };
     video.play().catch(() => {});
 }
 
