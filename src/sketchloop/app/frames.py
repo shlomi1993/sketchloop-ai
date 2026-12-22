@@ -148,12 +148,9 @@ class FrameHolder:
         """
         return None if self._newest is None else self._newest.frame
 
-    def take_newest(self) -> LiveFrame | None:
+    def take_newest_with_input(self) -> tuple[FrameInput, LiveFrame] | None:
         """
-        Encode the newest frame as PNG, as a lasso's frame is, aging a webcam frame by the time since it arrived.
-
-        Returns:
-            LiveFrame | None: The newest frame, or None before any arrived in this drawing.
+        Snapshot the newest frame once and return both the raw FrameInput and its PNG-encoded LiveFrame.
         """
         newest = self._newest
         if newest is None:
@@ -161,8 +158,19 @@ class FrameHolder:
 
         frame, age = newest.frame, newest.frame.frame_age_seconds
         age = age + time.monotonic() - newest.arrived_seconds if age is not None else None
-        return LiveFrame(captured=capture_browser_sketch(frame.sketch), source=frame.source, rotation=frame.rotation,
+        live = LiveFrame(captured=capture_browser_sketch(frame.sketch), source=frame.source, rotation=frame.rotation,
                          frame_age_seconds=age)
+        return frame, live
+
+    def take_newest(self) -> LiveFrame | None:
+        """
+        Encode the newest frame as PNG, as a lasso's frame is, aging a webcam frame by the time since it arrived.
+
+        Returns:
+            LiveFrame | None: The newest frame, or None before any arrived in this drawing.
+        """
+        snapshot = self.take_newest_with_input()
+        return None if snapshot is None else snapshot[1]
 
     def make_canvas(self, sketch: Path | np.ndarray, rotation: int, canvas_size: tuple[int, int],
                     focus_area: FocusArea | None) -> PaperCanvas:
@@ -179,8 +187,8 @@ class FrameHolder:
             PaperCanvas: The frame's canvas, made now or earlier for the same frame and settings.
         """
         # A webcam frame is a new array each time, so the same array is the same frame, while an upload is named by its path.
-        settings = (rotation, canvas_size, focus_area, self.stabilizer.resets)
         with self._canvas_lock:
+            settings = (rotation, canvas_size, focus_area, self.stabilizer.resets)
             latest = self._latest_canvas
             same_frame = latest is not None and (latest[0] is sketch or isinstance(sketch, Path) and latest[0] == sketch)
             if same_frame and latest[1] == settings:

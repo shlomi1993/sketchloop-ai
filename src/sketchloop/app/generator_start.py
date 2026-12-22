@@ -63,6 +63,15 @@ class GeneratorStarter:
             self._thread = threading.Thread(target=self._start, name="generator-start", daemon=True)
         self._thread.start()
 
+    def wait(self, timeout_seconds: float = 30.0) -> None:
+        """
+        Wait until any background startup finishes, so closing cannot race with loading or warming up the model.
+        """
+        with self._lock:
+            thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout_seconds)
+
     @property
     def readiness(self) -> GeneratorReadiness:
         """

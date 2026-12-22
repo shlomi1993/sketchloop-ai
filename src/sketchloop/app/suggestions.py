@@ -168,6 +168,7 @@ class GuideSuggestions(SuggestionSource):
         """
         super().__init__(drawing)
         self.guide = guide  # The AI guide that watches the paper and suggests
+        self._just_hidden: tuple[int, int] | None = None  # Position just dismissed by hide_piece_at before dismiss_at runs
 
     def start(self) -> None:
         """
@@ -216,15 +217,22 @@ class GuideSuggestions(SuggestionSource):
 
     def hide_piece_at(self, x: int, y: int) -> int | None:
         """
-        Hide the guide's suggestion under the click.
+        Hide the guide's suggestion under the click, noting the spot so the follow-up dismiss_at does not hit a second one.
         """
-        return 1 if self.guide.dismiss_at(x, y) is not None else None
+        hit = self.guide.dismiss_at(x, y) is not None
+        self._just_hidden = (x, y) if hit else None
+        return 1 if hit else None
 
     def dismiss_at(self, frame: FrameInput | None, x: int, y: int) -> int | None:
         """
-        Hide the guide's suggestion under the click, which hide_piece_at may already have done.
+        Hide the guide's suggestion under the click, without dismissing a second overlapping piece if hide_piece_at already did.
         """
-        return self.hide_piece_at(x, y)
+        if self._just_hidden == (x, y):
+            self._just_hidden = None
+            return 1
+
+        self._just_hidden = None
+        return 1 if self.guide.dismiss_at(x, y) is not None else None
 
     def compose_preview(self, canvas: PaperCanvas) -> bytes:
         """
@@ -293,6 +301,7 @@ class HiddenImageSuggestions(SuggestionSource):
         self.frames = frames  # The page's frames, the newest one, and their canvases
         self.hand_detector = hand_detector  # Palm detector for the sketching light, or None
         self._runner: CandidateRunner | None = None  # The runner, replaced on each reset
+        self._retired: list[CandidateRunner] = []  # Previous runners from resets, kept so close waits for all of them
         self._latest_reveal: tuple[int, RevealOutcome] | None = None  # Latest lasso and what the page was told about it
         self._proposal_due = True  # Whether the current pause in drawing may still circle a part, renewed by drawing
 
@@ -336,6 +345,8 @@ class HiddenImageSuggestions(SuggestionSource):
         self._resets += 1 + count_sketch_resets(runner.describe().sketch_change)
         self.drawing.clear_reveals()
         self.drawing.log_candidate_events(runner.close(DropReason.RESET))
+        self._retired = [old for old in self._retired if old._thread is not None and old._thread.is_alive()]
+        self._retired.append(runner)
         self._latest_reveal = None
         self.start()
 
@@ -512,13 +523,14 @@ class HiddenImageSuggestions(SuggestionSource):
             return False
 
         points = drawing.propose_lasso(canvas, candidate)
-        frame = self.frames.take_newest()
-        if points is None or frame is None:
+        snapshot = self.frames.take_newest_with_input()
+        if points is None or snapshot is None:
             return True
 
-        # Capture the newest frame and reveal in the loop as in a person's lasso, so the page and the record treat it alike.
+        # Capture the newest frame and reveal in the loop from the same snapshot, so raw bytes and canvas always match.
+        received_now, frame = snapshot
         try:
-            live_canvas = self._reuse_live_canvas(received.sketch, received.rotation)
+            live_canvas = self._reuse_live_canvas(received_now.sketch, received_now.rotation)
             capture, reveal_canvas = drawing.take_reveal_capture(frame.captured, source=frame.source, rotation=frame.rotation,
                                                                  frame_age_seconds=frame.frame_age_seconds, canvas=live_canvas)
             lasso = drawing.record_lasso(points, capture.number, proposed=True).number
@@ -636,6 +648,8 @@ class HiddenImageSuggestions(SuggestionSource):
 
     def wait_until_stopped(self) -> None:
         """
-        Wait until the runner's thread ends, so it cannot use the generator again.
+        Wait until the current and any reset runners' threads end, so none can use the generator again.
         """
-        self.runner.wait_until_stopped()
+        for runner in (*self._retired, self.runner):
+            runner.wait_until_stopped()
+        self._retired.clear()

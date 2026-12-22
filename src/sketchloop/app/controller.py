@@ -533,9 +533,10 @@ class AppController:
             if drawing is not None:
                 drawing.save()
         finally:
-            # The runner's thread must not use the generator again, since that would load its model anew.
+            # Wait for both the runner and background starter so nothing uses the generator after close releases it.
             if suggestions is not None:
                 suggestions.wait_until_stopped()
+            self.generator_starter.wait()
             self.candidate_generator.close()
 
     def record_drawing_capture(self, frame: FrameInput | None) -> CaptureView | None:
@@ -621,7 +622,8 @@ class AppController:
         except (SketchLoopError, OSError, ValueError):
             return None
 
-    def finish_drawing(self, frame: FrameInput | None, *, guidance_prompt: str | None = None) -> DrawingView:
+    def finish_drawing(self, frame: FrameInput | None, *, guidance_prompt: str | None = None,
+                       experiment: str | None = None, drawing_number: int | None = None) -> DrawingView:
         """
         Finish the open drawing, keeping the current sketch as its final capture when there is one, and the final guidance.
 
@@ -629,14 +631,21 @@ class AppController:
             frame (FrameInput | None): The sketch with its source, turn, and age, or None to finish without a capture.
             guidance_prompt (str | None, optional): Guidance prompt text at finish, empty included, or None when the page
                 sent none. Defaults to None.
+            experiment (str | None, optional): Experiment name shown on the tab, checked when drawing_number is supplied.
+                Defaults to None.
+            drawing_number (int | None, optional): Drawing number shown on the tab, checked against the open drawing so a
+                stale tab cannot finish a newer drawing. Defaults to None.
 
         Returns:
             DrawingView: The finished drawing as the page shows it.
         """
-        # Check any frame before anything changes.
-        drawing = self._find_open_drawing()
-        if drawing is None:
-            raise SketchLoopError(NO_DRAWING_MESSAGE)
+        # Refuse a stale tab before checking the frame or mutating state.
+        if drawing_number is not None:
+            drawing = self._find_shown_drawing(experiment, drawing_number)
+        else:
+            drawing = self._find_open_drawing()
+            if drawing is None:
+                raise SketchLoopError(NO_DRAWING_MESSAGE)
 
         if frame is not None:
             frame = self._check_drawing_inputs(frame)

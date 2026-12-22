@@ -54,10 +54,13 @@ def test_guide_suggestions_route_page_actions_to_the_guide() -> None:
     with pytest.raises(SketchLoopError, match=SUGGESTIONS_OFF_MESSAGE):
         suggestions.reveal_another(None, 1)
 
-    # A right click on a suggestion hides it, and one off every suggestion hides nothing.
-    guide.dismiss_at.side_effect = ["suggestion-1", None]
-    hits = (suggestions.dismiss_at(None, 5, 5), suggestions.hide_piece_at(90, 90))
-    assert hits == (1, None), f"Expected a hit then a miss, got {hits}"
+    # A right click on a suggestion hides it, and a follow-up dismiss_at at the same spot does not dismiss a second one.
+    guide.dismiss_at.side_effect = ["suggestion-1", "suggestion-2", None]
+    hits = (suggestions.hide_piece_at(5, 5), suggestions.dismiss_at(None, 5, 5), suggestions.dismiss_at(None, 5, 5),
+            suggestions.hide_piece_at(90, 90))
+    assert hits == (1, 1, 1, None), f"Expected one dismissal per click then a miss, got {hits}"
+    calls = guide.dismiss_at.call_count
+    assert calls == 3, f"Expected 3 guide calls across 2 clicks and a miss, got {calls}"
 
     # Pause, Guidance, and Reset reach the guide, and the status counts the reset.
     suggestions.set_paused(True)
