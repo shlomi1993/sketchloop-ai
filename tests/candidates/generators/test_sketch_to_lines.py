@@ -16,6 +16,7 @@ from sketchloop.candidates.pool import JobKind, PooledCandidate
 from sketchloop.candidates.reveal import RevealParams, decode_candidate, fill_lasso
 from sketchloop.capture import CapturedSketch
 from sketchloop.domain import SketchSource
+from sketchloop.pausing import GenerationCancelled
 from sketchloop.drawing import GuidedDrawing
 from sketchloop.experiments import MemoryStore, RevealRequest
 from sketchloop.preprocessing import PaperCanvas, decode_grayscale, extract_canvas_strokes, make_paper_canvas
@@ -116,9 +117,22 @@ def test_generator_failures_name_the_cause(sheet_capture: CapturedSketch) -> Non
             """
             raise RuntimeError("MPS backend out of memory.\nDetails")
 
-    # The library's first line is kept with a recovery action.
+    class CancellingRunner(PipelineRunner):
+        """
+        Test-only stand-in for a cancelled pipeline step.
+        """
+
+        def __call__(self, seed: int, **pipeline_kwargs: Any) -> np.ndarray:
+            """
+            Raise GenerationCancelled as a stopped step does.
+            """
+            raise GenerationCancelled("synthetic stop")
+
+    # The library's first line is kept with a recovery action, while cancellation propagates unwrapped.
     with pytest.raises(CandidateGenerationError, match=r"failed: MPS backend out of memory\. Free memory and retry\.$"):
         generate_from(sheet_capture, make_generator(FailingRunner()))
+    with pytest.raises(GenerationCancelled, match="synthetic stop"):
+        generate_from(sheet_capture, make_generator(CancellingRunner()))
 
     # An output of another size would not lie over the canvas.
     with pytest.raises(CandidateGenerationError, match="not the requested 512x360"):

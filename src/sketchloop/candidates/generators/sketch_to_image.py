@@ -15,7 +15,7 @@ from sketchloop.candidates import (MODEL_INPUT_FILE, OUTPUT_FILE, CandidateGener
 from sketchloop.domain import (BackendIdentity, ColorMode, EffectiveSettings, GenerationRequest, Guidance, ImageRef,
                                Unavailable)
 from sketchloop.generation import Generator
-from sketchloop.pausing import count_held_seconds
+from sketchloop.pausing import GenerationCancelled, count_held_seconds
 from sketchloop.preprocessing import TARGET_LONG_SIDE_PIXELS
 
 
@@ -143,6 +143,8 @@ class SketchToImageCandidateGenerator(CandidateGenerator):
         try:
             with self._lock:
                 output = self._generator.generate(generation_request, input_payload)
+        except GenerationCancelled:
+            raise
         except Exception as error:
             raise CandidateGenerationError(f"The image backend failed: {error}") from error
 
