@@ -690,12 +690,14 @@ class DiffusersSketchGenerator(Generator):
                 relative path.
         """
         # Generate candidates one at a time to keep peak memory low on CPU.
+        runner = self._runner
+        assert runner is not None, "Diffusers runner must be loaded before generating candidates."
         candidates = []
         payloads = {}
         for index in range(n_candidates):
             seed = base_seed + index
             try:
-                image = self._runner(seed, **pipeline_kwargs)
+                image = runner(seed, **pipeline_kwargs)
             except Exception as error:
                 message = f"Diffusers generation failed: {first_line(error).rstrip('.')}. Free memory and retry."
                 raise GenerationBackendError(message) from error
@@ -708,6 +710,13 @@ class DiffusersSketchGenerator(Generator):
             payloads[image_ref.path] = payload
 
         return candidates, payloads
+
+    @property
+    def identity(self) -> BackendIdentity:
+        """
+        Return the backend identity with its local model revisions.
+        """
+        return self._identify_backend()
 
     def _identify_backend(self) -> BackendIdentity:
         """
@@ -728,6 +737,8 @@ class DiffusersSketchGenerator(Generator):
         Record the controls, runtime settings, and seeds actually used.
         """
         # Combine the controls with the mode, device, scheduler, and seeds actually used. session.json records library versions.
+        runner = self._runner
+        assert runner is not None, "Diffusers runner must be loaded before collecting effective settings."
         settings: dict[str, ControlValue] = {
             "mode": self.mode.value,
             "device": self.device.value,
@@ -736,7 +747,7 @@ class DiffusersSketchGenerator(Generator):
             "resolution": resolution,
             "seeds": " ".join(str(candidate.seed) for candidate in candidates),
             "safety_checker": False,
-            "prompt_parts": self._runner.count_prompt_parts(request.guidance.prompt),
+            "prompt_parts": runner.count_prompt_parts(request.guidance.prompt),
         }
         return EffectiveSettings(prompt=request.guidance.prompt, negative_prompt=request.guidance.negative_prompt,
                                  controls=controls | settings | self._runtime)
@@ -758,7 +769,8 @@ class DiffusersSketchGenerator(Generator):
 
         # Validate before the slow model load, then apply the mode defaults to unset controls.
         validate_request(request, self._capabilities)
-        controls = {spec.name: spec.default for spec in self._capabilities.controls} | dict(request.guidance.controls)
+        defaults = {spec.name: spec.default for spec in self._capabilities.controls if spec.default is not None}
+        controls: dict[str, ControlValue] = defaults | dict(request.guidance.controls)
         pipeline_kwargs = self._build_pipeline_kwargs(request, controls, sketch_payload)
 
         # Load the models on first use and time it, so creating the backend stays fast and the round records the load.

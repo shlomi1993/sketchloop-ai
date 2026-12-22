@@ -25,8 +25,8 @@ from typing import Any, Final
 from sketchloop.backends.diffusers import BASE_MODEL, GenerationBackendError, local_revision
 from sketchloop.capture import InvalidSketchError
 from sketchloop.components import ExperimentalGenerator
-from sketchloop.domain import (BackendIdentity, Candidate, ColorMode, EffectiveSettings, ExecutionKind, GenerationRequest,
-                               GenerationResult, ImageRef)
+from sketchloop.domain import (BackendIdentity, Candidate, ColorMode, ControlValue, EffectiveSettings, ExecutionKind,
+                               GenerationRequest, GenerationResult, ImageRef)
 from sketchloop.generation import ControlKind, ControlSpec, GenerationOutput, GeneratorCapabilities, validate_request
 from sketchloop.pausing import pass_step
 from sketchloop.settings import HailoSettings, Settings
@@ -80,18 +80,21 @@ class HailoWorker:
         except OSError as error:
             raise GenerationBackendError(f"The Hailo worker could not start with {python.name}: {error.strerror or error}. Set generator.hailo.worker_python.") from None  # noqa: E501
 
+        assert self._process.stdin is not None and self._process.stdout is not None, "Hailo worker must open stdin and stdout pipes."  # noqa: E501
+        self._stdin = self._process.stdin
+        self._stdout = self._process.stdout
         self.load_seconds = float(self._read()["load_seconds"])  # Seconds the device took to configure both models
 
     def _read(self) -> dict[str, np.ndarray]:
         """
         Read one reply, explaining a worker that stopped.
         """
-        header = self._process.stdout.read(8)
+        header = self._stdout.read(8)
         if len(header) < 8:
             raise GenerationBackendError(f"The Hailo worker stopped with exit code {self._process.wait()}. Check the device and its terminal output.")  # noqa: E501
 
         (length,) = struct.unpack("<Q", header)
-        with np.load(io.BytesIO(self._process.stdout.read(length)), allow_pickle=False) as data:
+        with np.load(io.BytesIO(self._stdout.read(length)), allow_pickle=False) as data:
             return {key: data[key] for key in data.files}
 
     def run(self, kind: str, **inputs: np.ndarray) -> np.ndarray:
@@ -99,10 +102,12 @@ class HailoWorker:
         Run the UNet or the decoder on frames stacked on the first axis, and return their stacked outputs.
         """
         buffer = io.BytesIO()
-        np.savez(buffer, kind=np.array(kind), **{name: value.astype(np.float32) for name, value in inputs.items()})
+        arrays: dict[str, Any] = {"kind": np.array(kind),
+                                  **{name: value.astype(np.float32) for name, value in inputs.items()}}
+        np.savez(buffer, **arrays)
         try:
-            self._process.stdin.write(struct.pack("<Q", buffer.tell()) + buffer.getvalue())
-            self._process.stdin.flush()
+            self._stdin.write(struct.pack("<Q", buffer.tell()) + buffer.getvalue())
+            self._stdin.flush()
         except OSError:
             raise GenerationBackendError("The Hailo worker stopped. Check the device and its terminal output.") from None
 
@@ -113,7 +118,7 @@ class HailoWorker:
         End the worker, which leaves once its input closes, so the device is free for the next one.
         """
         with suppress(OSError):
-            self._process.stdin.close()
+            self._stdin.close()
         try:
             self._process.wait(CLOSE_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
@@ -173,6 +178,13 @@ class HailoImageGenerator(ExperimentalGenerator):
             self._worker.close()
             self._worker, self._host = None, {}
 
+    @property
+    def identity(self) -> BackendIdentity:
+        """
+        Return the backend identity with the host model's local revision and the Hailo device package.
+        """
+        return self._identify_backend()
+
     def _identify_backend(self) -> BackendIdentity:
         """
         Identify the backend with the host model's local revision and the device package.
@@ -188,7 +200,8 @@ class HailoImageGenerator(ExperimentalGenerator):
         # Import the libraries only when the backend first runs, so choosing another backend never loads them.
         import torch
 
-        from diffusers import AutoencoderKL, EulerDiscreteScheduler
+        from diffusers.models.autoencoders.autoencoder_kl import AutoencoderKL
+        from diffusers.schedulers.scheduling_euler_discrete import EulerDiscreteScheduler
         from transformers import CLIPTextModel, CLIPTokenizer
 
         started = time.perf_counter()
@@ -227,13 +240,14 @@ class HailoImageGenerator(ExperimentalGenerator):
         Run the schedule's steps from start_index on the device UNet with classifier-free guidance, waiting at each step
         while generation is paused.
         """
-        torch, scheduler = self._host["torch"], self._host["scheduler"]
+        torch, scheduler, worker = self._host["torch"], self._host["scheduler"], self._worker
+        assert worker is not None, "Hailo worker must be loaded before denoising."
         for timestep in scheduler.timesteps[start_index:]:
             pass_step()
             scaled = scheduler.scale_model_input(latents, timestep)[0].permute(1, 2, 0).numpy()
-            noise = self._worker.run("unet", input_layer1=np.stack([scaled] * 2),
-                                     input_layer2=np.stack([embed_timestep(float(timestep))] * 2)[:, None, None],
-                                     input_layer3=texts[:, None])
+            noise = worker.run("unet", input_layer1=np.stack([scaled] * 2),
+                               input_layer2=np.stack([embed_timestep(float(timestep))] * 2)[:, None, None],
+                               input_layer3=texts[:, None])
             negative, positive = (torch.from_numpy(noise[index].reshape(64, 64, 4)).permute(2, 0, 1)[None] for index in (0, 1))
             latents = scheduler.step(negative + guidance_scale * (positive - negative), timestep, latents).prev_sample
         return latents
@@ -254,7 +268,9 @@ class HailoImageGenerator(ExperimentalGenerator):
         latents = self._denoise(latents, texts, start_index, float(controls["guidance_scale"]))
 
         # The device decoder takes the scaled latent in NHWC and returns values from -1 to 1.
-        decoded = self._worker.run("decode", input_layer1=latents[0].permute(1, 2, 0).numpy()[None])
+        worker = self._worker
+        assert worker is not None, "Hailo worker must be loaded before decoding."
+        decoded = worker.run("decode", input_layer1=latents[0].permute(1, 2, 0).numpy()[None])
         square_rgb = np.clip((decoded.reshape(SIDE_PIXELS, SIDE_PIXELS, 3) + 1) * 127.5, 0, 255).astype(np.uint8)
         return square_rgb[top:top + gray.shape[0], left:left + gray.shape[1]]
 
@@ -274,7 +290,8 @@ class HailoImageGenerator(ExperimentalGenerator):
             raise InvalidSketchError(f"Sketch bytes do not match {request.sketch.path}. Pass the requested sketch's bytes.")
 
         validate_request(request, self._capabilities)
-        controls = {spec.name: spec.default for spec in self._capabilities.controls} | dict(request.guidance.controls)
+        defaults = {spec.name: spec.default for spec in self._capabilities.controls if spec.default is not None}
+        controls: dict[str, ControlValue] = defaults | dict(request.guidance.controls)
         gray = cv2.imdecode(np.frombuffer(sketch_payload, np.uint8), cv2.IMREAD_GRAYSCALE)
         if gray is None:
             raise InvalidSketchError(f"{request.sketch.path} cannot be decoded as an image.")
@@ -288,9 +305,14 @@ class HailoImageGenerator(ExperimentalGenerator):
         payload = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))[1].tobytes()
         image = ImageRef(path="candidates/candidate-1.png", width=rgb.shape[1], height=rgb.shape[0], mode=ColorMode.RGB,
                          media_type="image/png", sha256=hashlib.sha256(payload).hexdigest())
-        settings = {"scheduler": "EulerDiscreteScheduler", "resolution": f"{SIDE_PIXELS}x{SIDE_PIXELS}", "seeds": str(seed),
-                    "device": "hailo-10h", "text_encoder_device": "cpu",
-                    "prompt_truncated": len(self._host["tokenizer"](request.guidance.prompt).input_ids) > TOKENS}
+        settings: dict[str, ControlValue] = {
+            "scheduler": "EulerDiscreteScheduler",
+            "resolution": f"{SIDE_PIXELS}x{SIDE_PIXELS}",
+            "seeds": str(seed),
+            "device": "hailo-10h",
+            "text_encoder_device": "cpu",
+            "prompt_truncated": len(self._host["tokenizer"](request.guidance.prompt).input_ids) > TOKENS,
+        }
         effective = EffectiveSettings(prompt=request.guidance.prompt, negative_prompt=request.guidance.negative_prompt,
                                       controls=controls | settings)
         result = GenerationResult(candidates=(Candidate(id=uuid.uuid4().hex, index=0, image=image, seed=seed),),
