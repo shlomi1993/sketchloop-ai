@@ -229,9 +229,23 @@ def measure_tilt_degrees(edges: np.ndarray) -> float:
     return float(np.degrees(np.arctan2((lengths * np.sin(angles)).sum(), (lengths * np.cos(angles)).sum()) / 4))
 
 
+def is_valid_corner_quad(corners: np.ndarray, min_area: float = 1.0) -> bool:
+    """
+    Tell whether four ordered corners form a finite, non-crossed convex quadrilateral with at least min_area square pixels.
+    """
+    if corners.shape != (4, 2) or not np.isfinite(corners).all():
+        return False
+
+    if len({(round(float(x), 3), round(float(y), 3)) for x, y in corners}) != 4:
+        return False
+
+    quad = corners.astype(np.float32)
+    return bool(cv2.isContourConvex(quad)) and float(cv2.contourArea(quad)) >= min_area
+
+
 def order_corners(points: np.ndarray) -> tuple[np.ndarray, float]:
     """
-    Order four corners as top-left, top-right, bottom-right, bottom-left, with the smallest turn from the camera's view.
+    Order four corners clockwise from top-left while preserving cyclic boundary adjacency around their center.
 
     Args:
         points (np.ndarray): Four corner points as a 4x2 array.
@@ -239,20 +253,24 @@ def order_corners(points: np.ndarray) -> tuple[np.ndarray, float]:
     Returns:
         tuple[np.ndarray, float]: The ordered corners, and the sheet's tilt in degrees.
     """
-    # Turn the corners level around their center, so sums and differences pick the corners even for a steep tilt.
-    tilt = measure_tilt_degrees(list_outline_edges(points))
-    radians = np.radians(tilt)
-    offsets = points - points.mean(axis=0)
-    level = np.column_stack([offsets[:, 0] * np.cos(radians) + offsets[:, 1] * np.sin(radians),
-                             -offsets[:, 0] * np.sin(radians) + offsets[:, 1] * np.cos(radians)])
+    # Order cyclically clockwise in image coordinates first so asymmetric foreshortening can never cross edges.
+    offsets = points.astype(np.float64) - points.mean(axis=0)
+    cyclic = points[np.argsort(np.arctan2(offsets[:, 1], offsets[:, 0]))].astype(np.float32)
 
-    # Partition the leveled corners into top and bottom pairs, then sort each left to right, so strong foreshortening
-    # cannot pick the same corner twice.
-    top, bottom = np.argsort(level[:, 1]).reshape(2, 2)
-    top_left, top_right = top[np.argsort(level[top, 0])]
-    bottom_left, bottom_right = bottom[np.argsort(level[bottom, 0])]
-    order = [top_left, top_right, bottom_right, bottom_left]
-    return points[order].astype(np.float32), tilt
+    # Turn the cyclic corners level around their center and pick the cyclic shift aligned with +x (top/bottom) and +y (sides).
+    tilt = measure_tilt_degrees(list_outline_edges(cyclic))
+    radians = np.radians(tilt)
+    cyclic_offsets = cyclic - cyclic.mean(axis=0)
+    level = np.column_stack([cyclic_offsets[:, 0] * np.cos(radians) + cyclic_offsets[:, 1] * np.sin(radians),
+                             -cyclic_offsets[:, 0] * np.sin(radians) + cyclic_offsets[:, 1] * np.cos(radians)])
+    scores = []
+    for shift in range(4):
+        top_left, top_right, bottom_right, bottom_left = np.roll(level, -shift, axis=0)
+        dx = float((top_right[0] - top_left[0]) + (bottom_right[0] - bottom_left[0]))
+        dy = float((bottom_left[1] - top_left[1]) + (bottom_right[1] - top_right[1]))
+        scores.append(dx + dy)
+    start = int(np.argmax(scores))
+    return np.roll(cyclic, -start, axis=0).astype(np.float32), tilt
 
 
 def warp_by_corners(gray: np.ndarray, source: np.ndarray, tilt: float,
@@ -310,11 +328,13 @@ def correct_perspective(gray: np.ndarray) -> tuple[np.ndarray, dict[str, Control
     """
     height, width = gray.shape
     corners = find_paper_corners(gray)
-    if corners is None:
-        return gray, {"corners_found": False, "width": width, "height": height}
+    if corners is not None:
+        ordered, tilt = order_corners(corners)
+        if is_valid_corner_quad(ordered):
+            warped, _, params = warp_by_corners(gray, ordered, tilt)
+            return warped, params
 
-    warped, _, params = warp_by_corners(gray, *order_corners(corners))
-    return warped, params
+    return gray, {"corners_found": False, "width": width, "height": height}
 
 
 def cut_bright_necks(region: np.ndarray) -> np.ndarray:
@@ -1144,10 +1164,11 @@ def find_sheet_geometry(rotated: np.ndarray, rotation: int,
     corners = find_paper_corners(rotated, paper_mask)
     if corners is not None:
         ordered, tilt = order_corners(corners)
-        points = tuple((float(x), float(y)) for x, y in ordered)
-        geometry = SheetGeometry(frame_width=width, frame_height=height, rotation=rotation, corners=points, tilt_degrees=tilt,
-                                 crop=None)
-        return geometry, None
+        if is_valid_corner_quad(ordered):
+            points = tuple((float(x), float(y)) for x, y in ordered)
+            geometry = SheetGeometry(frame_width=width, frame_height=height, rotation=rotation, corners=points,
+                                     tilt_degrees=tilt, crop=None)
+            return geometry, None
 
     # Otherwise level the sheet by its outline's convex hull, so a hand reaching in from the frame edge cannot turn it, and
     # box it by its shrunk outline, returning the turned frame and outline for reuse.

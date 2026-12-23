@@ -544,14 +544,49 @@ def test_paper_canvas_ignores_a_hand_from_the_frame_edge_when_leveling() -> None
 @pytest.mark.sanity
 def test_order_corners_handles_strong_foreshortening_and_tiny_contours() -> None:
     """
-    Strongly foreshortened quads keep four distinct ordered corners, and tiny contours return no sides without warning.
+    Strongly foreshortened, asymmetric, and steeply tilted quads stay convex and preserve warped marks, while tiny or
+    invalid contours fall back cleanly.
     """
-    from sketchloop.preprocessing import fit_sheet_sides, order_corners
+    from sketchloop.preprocessing import (find_paper_corners, fit_sheet_sides, is_valid_corner_quad, order_corners,
+                                          warp_by_corners)
 
+    # Symmetric trapezoid keeps exact clockwise order regardless of CW or CCW input ordering.
     quad = np.array([[220, 140], [420, 140], [560, 260], [80, 260]], dtype=np.float32)
-    ordered, _ = order_corners(quad)
     expected = [[220.0, 140.0], [420.0, 140.0], [560.0, 260.0], [80.0, 260.0]]
-    assert ordered.tolist() == expected, f"Expected four distinct clockwise corners, got {ordered.tolist()}"
+    for variant in (quad, quad[::-1], np.roll(quad, 2, axis=0)):
+        ordered, _ = order_corners(variant)
+        assert ordered.tolist() == expected, f"Expected four distinct clockwise corners, got {ordered.tolist()}"
+        assert is_valid_corner_quad(ordered), f"Ordered trapezoid must be convex, got {ordered.tolist()}"
 
+    # Asymmetric foreshortened convex sheet detected from a real frame stays convex and warps a corner mark cleanly.
+    frame = np.full((480, 640), 40, dtype=np.uint8)
+    asymmetric = np.array([[57, 128], [474, 38], [584, 201], [599, 417]], dtype=np.int32)
+    cv2.fillConvexPoly(frame, asymmetric, 240)
+    mark_center = tuple(np.round(0.75 * asymmetric[0] + 0.25 * asymmetric.mean(axis=0)).astype(int))
+    cv2.circle(frame, mark_center, 6, 30, -1)
+    detected = find_paper_corners(frame)
+    assert detected is not None, "The synthetic asymmetric sheet must have four detected corners"
+    ordered_asym, tilt_asym = order_corners(detected)
+    assert is_valid_corner_quad(ordered_asym), f"Asymmetric sheet corners crossed or collapsed: {ordered_asym.tolist()}"
+    warped, transform, _ = warp_by_corners(frame, ordered_asym, tilt_asym)
+    expected_mark = cv2.perspectiveTransform(np.array([[mark_center]], dtype=np.float32), transform)[0, 0]
+    ys, xs = np.where(warped < 100)
+    assert xs.size > 0, "Expected the known ink mark to survive perspective warping"
+    actual_mark = np.array([float(xs.mean()), float(ys.mean())])
+    error = float(np.linalg.norm(actual_mark - expected_mark))
+    assert error <= 3.0, f"Expected warped mark near {expected_mark.tolist()}, got {actual_mark.tolist()} ({error:.1f} px)"
+
+    # Steeply rotated rectangles stay convex with four distinct corners, and collapsed/non-convex quads are rejected.
+    center = np.array([300.0, 220.0])
+    base = np.array([[-120.0, -70.0], [120.0, -70.0], [120.0, 70.0], [-120.0, 70.0]])
+    for angle in (-35.0, 35.0):
+        rad = np.radians(angle)
+        rot = np.array([[np.cos(rad), -np.sin(rad)], [np.sin(rad), np.cos(rad)]])
+        rotated_quad = (base @ rot.T + center).astype(np.float32)
+        ordered_rot, _ = order_corners(rotated_quad)
+        assert is_valid_corner_quad(ordered_rot), f"Rotated quad at {angle} deg must remain valid"
+
+    crossed = np.array([[0, 0], [100, 100], [100, 0], [0, 100]], dtype=np.float32)
+    assert not is_valid_corner_quad(crossed), "A crossed bow-tie quad must be rejected"
     tiny = np.array([[[10, 10]], [[11, 10]], [[11, 11]]], dtype=np.int32)
     assert fit_sheet_sides(tiny, tolerance=10.0) == [], "A tiny collapsed contour must return no sides"
