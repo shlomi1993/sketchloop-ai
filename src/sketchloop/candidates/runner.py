@@ -898,8 +898,7 @@ class CandidateRunner:
                 result = self._generator.generate(request, strokes_payload)
             check_candidate_fits_request(result, request)
             candidate_gray = decode_candidate(result)
-            traces = self._params.show_outlines or self._params.propose_areas
-            outlines = trace_candidate(result) if traces and result.preserves_layout else ()
+            outlines = trace_candidate(result) if result.preserves_layout else ()
         except Exception as error:
             # Any error, typed or not, fails only this job, so the runner keeps going and reports it.
             return self._finish_failed(job, error)
@@ -944,7 +943,7 @@ class CandidateRunner:
             guidance (str): Guidance prompt text used.
             result (GeneratedCandidate): Generator result with its bytes.
             candidate_gray (np.ndarray): Output in grayscale, cropped to the canvas.
-            outlines (tuple[np.ndarray, ...]): Lines traced from the output, empty when neither outlines nor proposals are on.
+            outlines (tuple[np.ndarray, ...]): Lines traced from the output, empty when it does not keep the sketch's layout.
             epoch (int): Sketch resets counted when the job started.
 
         Returns:

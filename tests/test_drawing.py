@@ -25,9 +25,9 @@ from sketchloop.experiments import (FINAL_PROMPT_NOT_RECORDED, ORIGIN_NOT_RECORD
                                     DrawingStudy, LassoStatus, MemoryStore, PromptOrigin, PromptOriginKind,
                                     PromptSuggestionRecord, RevealRecord, RevealRequest, StoreError, StudyCondition, WindowEnd,
                                     decide_suggestion, drawing_from_dict, drawing_to_dict)
-from sketchloop.follow import PROVISIONAL_RULE, FollowResult, FollowRule
+from sketchloop.follow import NO_TARGET_REASON, PROVISIONAL_RULE, FollowResult, FollowRule
 from sketchloop.preprocessing import decode_grayscale, make_paper_canvas
-from tests.conftest import FAKE_FIT_PARAMS
+from tests.conftest import FAKE_FIT_PARAMS, draw_wheel, make_layout_candidate
 
 
 SESSION_ID: Final = "session"
@@ -399,6 +399,7 @@ def test_outlines_show_lines_to_draw_over_and_take_clicks_in_the_whole_lasso(she
     assert mask.any() and np.array_equal(shown, mask), "The preview must show exactly the saved lines"
     assert mask.sum() < 0.2 * lasso_area, f"Expected thin lines, got {mask.sum()} of {lasso_area} lasso pixels"
     assert reveal.pixel_count == mask.sum(), f"The record must count the lines, got {reveal.pixel_count}"
+    assert (reveal.target, reveal.target_pixels) == (None, None), "Outlines are scored themselves, with no separate target"
 
     # A click anywhere in the lasso hits the piece, also far from its thin lines, and the record names the outline method.
     assert not mask[275:296, 240:261].any(), "The wheel's middle must stay empty"
@@ -407,6 +408,75 @@ def test_outlines_show_lines_to_draw_over_and_take_clicks_in_the_whole_lasso(she
 
     # A lasso without any of the image's lines waits instead of showing an empty piece.
     assert reveal_in(drawing, sheet_capture, pool, points=EMPTY_LASSO) is None, "An empty lasso must not be revealed"
+
+
+def draw_line_in_lower_lasso() -> bytes:
+    """
+    Encode a canvas mask with one vertical line at the lower lasso's left edge, away from the wheel.
+    """
+    mask = np.zeros(CANVAS_SIZE[::-1], dtype=np.uint8)
+    cv2.line(mask, (180, 232), (180, 335), 255, 3)
+    return cv2.imencode(".png", mask)[1].tobytes()
+
+
+@pytest.mark.parametrize("strokes", ["traced", "elsewhere"])
+def test_image_pieces_are_scored_against_the_new_lines_they_add(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
+                                                               draw_part_on_sheet: PartDrawer, make_pool: PoolMaker,
+                                                               strokes: str) -> None:
+    """
+    A piece shown as image pixels fills the lasso, but tracing its wheel is followed and a line elsewhere in the lasso is not.
+    """
+    store = MemoryStore()
+    drawing = start_candidate_drawing(store)
+    pool = [make_layout_candidate(make_pool(sheet_capture, (0,))[0], draw_wheel)]
+    reveal = reveal_in(drawing, sheet_capture, pool, points=LOWER_LASSO)
+    target = store.drawing_files[(SESSION_ID, 1, reveal.target.path)]
+
+    # The piece shows the image in the whole visible lasso, while its target is only the wheel's new lines.
+    assert reveal.target_pixels and reveal.target_pixels < reveal.pixel_count / 4, f"Bad target {reveal.target_pixels}"
+    rows, columns = np.nonzero(decode_grayscale(target))
+    distances = np.hypot(columns - 230, rows - 290)
+    assert distances.max() <= 40, f"The target must lie on the wheel, got a pixel {distances.max():.0f} px from its center"
+
+    # Drawing over the wheel follows the piece, and a line elsewhere in the same lasso does not.
+    drawn = target if strokes == "traced" else draw_line_in_lower_lasso()
+    drawing.record_capture(encode_capture(draw_part_on_sheet(sheet_frame, drawn)), source=SketchSource.UPLOAD, rotation=0)
+    record = drawing.finish(None)
+    expected = FollowResult.FOLLOWED if strokes == "traced" else FollowResult.NOT_FOLLOWED
+    assert record.reveals[0].decision.result == expected, f"Expected {expected}, got {record.reveals[0].decision}"
+
+    # The target is saved and listed with the drawing, and a drawing saved before targets loads without one.
+    data = json.loads(json.dumps(drawing_to_dict(record), allow_nan=False))
+    assert drawing_from_dict(data) == record, "The target must survive a round trip"
+    for item in data["reveals"]:
+        del item["target"], item["target_pixels"]
+    older = drawing_from_dict(data).reveals[0]
+    assert (older.target, older.target_pixels) == (None, None), f"An older reveal must load without a target, got {older}"
+
+
+@pytest.mark.sanity
+@pytest.mark.parametrize("picture", ["white", "sketch_only"])
+def test_image_pieces_with_no_new_lines_are_undetermined(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,
+                                                         draw_part_on_sheet: PartDrawer, make_pool: PoolMaker,
+                                                         picture: str) -> None:
+    """
+    A white image, or one that only repeats the sketch, still shows its piece but leaves nothing to follow.
+    """
+    store = MemoryStore()
+    drawing = start_candidate_drawing(store)
+    draw = (lambda sketch: np.full_like(sketch, 255)) if picture == "white" else (lambda sketch: sketch)
+    pool = [make_layout_candidate(make_pool(sheet_capture, (0,))[0], draw)]
+    reveal = reveal_in(drawing, sheet_capture, pool, points=LOWER_LASSO)
+    with_line = encode_capture(draw_part_on_sheet(sheet_frame, draw_line_in_lower_lasso()))
+    scored = drawing.record_capture(with_line, source=SketchSource.UPLOAD, rotation=0)
+    record = drawing.finish(None)
+
+    # The piece is shown with an empty target, its captures are not scored, and its decision says why.
+    assert reveal is not None and reveal.target_pixels == 0, f"Expected a shown piece with no target, got {reveal}"
+    assert scored.reveal_scores == (), f"A piece with nothing to follow must not be scored, got {scored.reveal_scores}"
+    decision = record.reveals[0].decision
+    assert decision.result == FollowResult.UNDETERMINED, f"Expected undetermined, got {decision.result}"
+    assert decision.parts[0].reason == NO_TARGET_REASON, f"Expected the no-target reason, got {decision.parts[0].reason}"
 
 
 def test_nothing_is_revealed_where_the_camera_cannot_see(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,

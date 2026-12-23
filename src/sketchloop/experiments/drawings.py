@@ -23,7 +23,8 @@ from sketchloop.experiments.serialization import (backend_from_dict, backend_to_
                                                   parse_time, prompt_origin_from_dict, prompt_origin_to_dict,
                                                   prompt_suggestion_to_dict, prompt_suggestions_or_none)
 from sketchloop.follow import (ALIGNED_ON_NOT_RECORDED, FILLED_SHARE_NOT_RECORDED, Alignment, CaptureScores, FollowDecision,
-                               FollowMethod, FollowRule, PartDecision, PartScores, decide_follow)
+                               FollowMethod, FollowResult, FollowRule, NO_TARGET_REASON, PartDecision, PartScores,
+                               decide_follow)
 from sketchloop.preprocessing import PreprocessingStep
 
 
@@ -621,10 +622,12 @@ class RevealRecord:
     window: SuggestionWindow | None = None  # How its window ended, None while open
     decision: FollowDecision | None = None  # Whether it was followed, decided when its window ended
     hidden_at: datetime | None = None  # Timezone-aware time a right click hid it while its window went on, None if never
+    target: ImageRef | None = None  # Mode L mask of the new lines scored for following, None when the mask itself is scored
+    target_pixels: int | None = None  # Pixels of the target, 0 when the image added no lines to follow, None without a target
 
     def __post_init__(self) -> None:
         """
-        Validate the reveal's identity, times, fit, mask, measures, nested counts, color, window, decision, and hiding.
+        Validate the reveal's identity, times, fit, mask, target, measures, nested counts, color, window, decision, and hiding.
         """
         # Number, ID, lasso, request, and times identify the reveal.
         require(is_count(self.number, 1), f"Reveal number must be an int >= 1, got {self.number!r}.")
@@ -640,6 +643,10 @@ class RevealRecord:
         # The fit, mask, and measures describe a usable piece, and the counts nest.
         require(isinstance(self.fit, CandidateFit), f"Reveal {number} needs the candidate's fit.")
         require(self.mask.mode == ColorMode.L, f"Reveal {number} mask must be mode L.")
+        require((self.target is None) == (self.target_pixels is None), f"Reveal {number} has target pixels only with a target.")
+        if self.target is not None:
+            require(self.target.mode == ColorMode.L, f"Reveal {number} target must be mode L.")
+            require(is_count(self.target_pixels, 0), f"Reveal {number} target_pixels must be an int >= 0.")
         skeleton = self.skeleton_pixels
         valid_pixels = is_count(self.pixel_count, 1) and is_count(skeleton, 1) and skeleton <= self.pixel_count
         require(valid_pixels, f"Reveal {number} needs revealed pixels and a skeleton no larger than them.")
@@ -854,6 +861,8 @@ class DrawingRecord:
             self._require_reveal_capture(reveal.baseline_capture, f"Reveal {number} baseline")
             size = (reveal.mask.width, reveal.mask.height)
             require(size == canvas_size, f"Reveal {number} mask is {size}, not the {canvas_size} canvas.")
+            target_size = (reveal.target.width, reveal.target.height) if reveal.target else canvas_size
+            require(target_size == canvas_size, f"Reveal {number} target is {target_size}, not the {canvas_size} canvas.")
 
     def _check_reveal_scores(self) -> None:
         """
@@ -1110,6 +1119,12 @@ def decide_reveal(record: DrawingRecord, reveal: RevealRecord, rule: FollowRule)
     method = record.follow_detector
     if method is None:
         raise ValueError(f"Reveal {reveal.number} cannot be decided without a follow method.")
+
+    # A piece whose image added no lines to follow says nothing about following, whatever was drawn.
+    if reveal.target_pixels == 0:
+        part = PartDecision(part=0, result=FollowResult.UNDETERMINED, deciding_capture=None, reason=NO_TARGET_REASON)
+        return FollowDecision(method=method.name, method_version=method.version, rule=rule, result=FollowResult.UNDETERMINED,
+                              parts=(part,))
 
     return decide_follow(list_reveal_scores(record, reveal.number), 1, rule, (method.name, method.version))
 
@@ -1605,6 +1620,8 @@ def reveal_to_dict(reveal: RevealRecord) -> dict[str, object]:
         "window": window_to_dict(reveal.window) if reveal.window else None,
         "decision": decision_to_dict(reveal.decision) if reveal.decision else None,
         "hidden_at": reveal.hidden_at.isoformat() if reveal.hidden_at else None,
+        "target": asdict(reveal.target) if reveal.target else None,
+        "target_pixels": reveal.target_pixels,
     }
 
 
@@ -1621,7 +1638,9 @@ def reveal_from_dict(data: Mapping[str, object]) -> RevealRecord:
                         aligned_candidates=data["aligned_candidates"], pool_candidates=data["pool_candidates"],
                         color=data["color"], timings_seconds=data["timings_seconds"], window=window_from_dict(data["window"]),
                         decision=decision_from_dict(data["decision"]),
-                        hidden_at=parse_time(data["hidden_at"]) if data.get("hidden_at") else None)
+                        hidden_at=parse_time(data["hidden_at"]) if data.get("hidden_at") else None,
+                        target=image_from_dict(data["target"]) if data.get("target") else None,
+                        target_pixels=data.get("target_pixels"))
 
 
 def backend_or_none(data: Mapping[str, object] | None) -> BackendIdentity | None:
@@ -1746,7 +1765,7 @@ def list_drawing_images(record: DrawingRecord) -> list[ImageRef]:
         record (DrawingRecord): Drawing to list.
 
     Returns:
-        list[ImageRef]: Capture, suggestion, candidate, and reveal mask images in record order.
+        list[ImageRef]: Capture, suggestion, candidate, and reveal mask and target images in record order.
     """
     captured = [(capture.raw, capture.canvas, capture.filled) for capture in record.captures]
     images = [image for files in captured for image in files if image is not None]
@@ -1756,6 +1775,6 @@ def list_drawing_images(record: DrawingRecord) -> list[ImageRef]:
         images += [suggestion.overlay] if suggestion.overlay else []
     for candidate in record.candidates or ():
         images += [candidate.model_input, candidate.output]
-    images += [reveal.mask for reveal in record.reveals or ()]
+    images += [image for reveal in record.reveals or () for image in (reveal.mask, reveal.target) if image is not None]
 
     return list({image.path: image for image in images}.values())

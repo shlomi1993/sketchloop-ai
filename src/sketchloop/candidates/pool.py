@@ -102,7 +102,7 @@ class PooledCandidate:
     result: GeneratedCandidate  # The generator's result with its bytes
     candidate_gray: np.ndarray  # Output in grayscale, cropped to the canvas
     fit: CandidateFit | None  # Fit to the latest settled canvas, None before strokes exist or when not fitted
-    outlines: tuple[np.ndarray, ...] = ()  # Lines traced from the image in canvas pixels, when a drawing shows outlines
+    outlines: tuple[np.ndarray, ...] = ()  # Lines traced from the image in canvas pixels, empty when it moves off the sketch
 
 
 class CandidateScheduler:

@@ -57,6 +57,7 @@ ALIGNED_ON_NOT_RECORDED: Final = "not recorded in captures aligned before the re
 NO_USABLE_CAPTURE_REASON: Final = "no usable capture"
 NOTHING_NEW_REASON: Final = "nothing new drawn"
 NO_PARTS_REASON: Final = "no parts suggested"
+NO_TARGET_REASON: Final = "no new lines to follow"
 
 
 def is_finite_number(value: object) -> bool:

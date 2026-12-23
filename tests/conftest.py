@@ -20,10 +20,10 @@ from typing import Any, Final
 from sketchloop.app import AppController
 from sketchloop.backends.diffusers import PipelineRunner
 from sketchloop.backends.fake import FakeGenerator
-from sketchloop.candidates import CandidateRequest, GeneratedCandidate
+from sketchloop.candidates import CandidateRequest, GeneratedCandidate, encode_png
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator
 from sketchloop.candidates.pool import JobKind, PooledCandidate
-from sketchloop.candidates.reveal import RevealParams, decode_candidate
+from sketchloop.candidates.reveal import RevealParams, decode_candidate, trace_candidate
 from sketchloop.candidates.runner import CandidateRunner
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import (BackendIdentity, Candidate, ExecutionKind, GenerationRequest, ImageRef, SketchSource,
@@ -33,7 +33,7 @@ from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SESSION_FILE, DrawingEnd, DrawingStudy, FolderStore, PromptSuggestionRecord,
                                     PromptSuggestionStatus, StudyCondition)
 from sketchloop.generation import GenerationOutput
-from sketchloop.preprocessing import extract_canvas_strokes, make_paper_canvas
+from sketchloop.preprocessing import decode_grayscale, extract_canvas_strokes, make_paper_canvas
 from sketchloop.session import SketchSession
 
 
@@ -356,6 +356,25 @@ def build_fake_pool(captured: CapturedSketch, seeds: Sequence[int]) -> list[Pool
     return [PooledCandidate(id=f"seed-{result.seed}", job=JobKind.BATCH, prompt_version=1, prompt="a car", seed=result.seed,
                             source_seconds=0.0, after_capture=None, generated_seconds=0.1, result=result,
                             candidate_gray=decode_candidate(result), fit=None) for result in results]
+
+
+def make_layout_candidate(candidate: PooledCandidate, draw: Callable[[np.ndarray], np.ndarray]) -> PooledCandidate:
+    """
+    Stand in for an image drawn over the sketch, whose picture the function makes from the sketch, traced as the runner does.
+    """
+    width, height = 512, 360
+    sketch = decode_grayscale(candidate.result.payloads[candidate.result.model_input.path])
+    output, payload = encode_png(draw(sketch.copy()), candidate.result.output.path)
+    payloads = dict(candidate.result.payloads) | {output.path: payload}
+    result = replace(candidate.result, output=output, payloads=payloads, canvas_box=(0, 0, width, height), preserves_layout=True)
+    return replace(candidate, result=result, outlines=trace_candidate(result))
+
+
+def draw_wheel(picture: np.ndarray) -> np.ndarray:
+    """
+    Add a dark wheel below the sketch's rectangle, inside the lower lasso but off its middle.
+    """
+    return cv2.circle(picture, (230, 290), 32, 30, -1)
 
 
 @pytest.fixture(name="make_pool")

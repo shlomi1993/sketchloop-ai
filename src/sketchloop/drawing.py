@@ -58,7 +58,7 @@ class VisibleReveal:
     mask: np.ndarray  # Revealed lines at the canvas size, 255 on the piece
     patch: np.ndarray  # RGBA pixels of the hidden image the page shows inside the lasso, transparent elsewhere
     click_area: np.ndarray  # Pixels a click on the piece may hit, 255 inside, the whole lasso for outlines
-    mask_payload: bytes  # PNG bytes of the mask, scored as the reveal's one part
+    scored_payload: bytes | None  # PNG bytes of the part scored for following, its target or its mask, None with no lines
     baseline: PaperCanvas  # Canvas of the reveal's baseline capture
     shown_seconds: float  # Seconds from the drawing's start to when it was shown
     loop: tuple[tuple[int, int], ...] | None = None  # Loop drawn around a piece the system proposed, None for a person's lasso
@@ -496,9 +496,13 @@ class GuidedDrawing:
         started = time.perf_counter()
         scores = []
         for visible in self._visible.values():
+            # A piece whose image added no lines to follow is undetermined without scores.
+            if visible.scored_payload is None:
+                continue
+
             baseline = visible.baseline
             alignment, new_stroke_pixels, parts = self.follow_detector.score(
-                baseline.payload, canvas.payload, (visible.mask_payload,), baseline_filled=baseline.filled_payload,
+                baseline.payload, canvas.payload, (visible.scored_payload,), baseline_filled=baseline.filled_payload,
                 capture_filled=canvas.filled_payload)
             seconds_since_shown = seconds_since_start - visible.shown_seconds
             scores.append(CaptureScores(suggestion=visible.number, seconds_since_shown=seconds_since_shown, alignment=alignment,
@@ -772,6 +776,28 @@ class GuidedDrawing:
         timings["reveal"] = time.perf_counter() - started
         return fits, revealed, rank_reveals(revealed, [candidate.prompt_version for candidate in candidates]), placed, area
 
+    def _find_follow_target(self, candidate: PooledCandidate, canvas: PaperCanvas, area: np.ndarray) -> np.ndarray | None:
+        """
+        Find the lines a piece shown as image pixels asks the person to draw, which its follow decision is scored against.
+
+        Args:
+            candidate (PooledCandidate): Revealed candidate with its traced lines.
+            canvas (PaperCanvas): Baseline capture's canvas.
+            area (np.ndarray): Visible part of the lasso.
+
+        Returns:
+            np.ndarray | None: The image's longest new lines in the lasso, blank when too few to follow, or None when the
+                revealed mask is already lines and is scored itself.
+        """
+        params = self.reveal_params
+        if params.show_outlines or not candidate.result.preserves_layout:
+            return None
+
+        # The target is what the outline mode would show, the image's longest traced lines the sketch does not have yet.
+        strokes = find_sketch_strokes(decode_grayscale(canvas.payload), decode_grayscale(canvas.filled_payload))
+        lines = draw_new_outlines(candidate.outlines, strokes, area, params.lines)
+        return lines if cv2.countNonZero(lines) >= params.min_reveal_pixels else np.zeros_like(lines)
+
     def reveal(self, lasso: int, *, request: RevealRequest, baseline_capture: int, canvas: PaperCanvas,
                candidates: Sequence[PooledCandidate]) -> RevealRecord | None:
         """
@@ -815,6 +841,16 @@ class GuidedDrawing:
             mask, mask_payload = encode_grayscale_png(lines.mask, f"reveals/reveal-{number}/revealed.png",
                                                       "The revealed piece cannot be encoded as PNG. Draw the loop again.")
             files[mask.path] = mask_payload
+
+            # A piece shown as image pixels is scored against the new lines it adds, saved beside its mask.
+            target_mask = self._find_follow_target(candidates[winner], canvas, area)
+            target, target_pixels, scored_payload = None, None, mask_payload
+            if target_mask is not None:
+                target, target_payload = encode_grayscale_png(target_mask, f"reveals/reveal-{number}/target.png",
+                                                              "The piece's lines cannot be encoded as PNG. Draw the loop again.")
+                files[target.path] = target_payload
+                target_pixels = cv2.countNonZero(target_mask)
+                scored_payload = target_payload if target_pixels else None
             # A lasso's piece was requested with the lasso's capture, even when a later capture is its baseline.
             requested_capture = lasso_record.capture if request == RevealRequest.LASSO else baseline_capture
             shown_seconds = self.seconds_since_start
@@ -826,7 +862,7 @@ class GuidedDrawing:
                                   attached_share=lines.attached_share, score=lines.score, rank=ranking.index(winner) + 1,
                                   usable_candidates=len(ranking), aligned_candidates=sum(fit is not None for fit in fits),
                                   pool_candidates=len(candidates), color=PART_COLORS[(number - 1) % len(PART_COLORS)],
-                                  timings_seconds=timings)
+                                  timings_seconds=timings, target=target, target_pixels=target_pixels)
 
             # Another suggestion replaces the lasso's piece, and a new loop replaces the previous loop of its kind, a system
             # loop the previous system loop and a person's lasso the previous lasso piece, hidden or not, ending its window.
@@ -858,7 +894,7 @@ class GuidedDrawing:
             outline_mask = lines.mask if is_outlined else None
             patch = build_reveal_patch(candidates[winner], placed[winner], area, reveal.color, outline_mask)
             self._visible[number] = VisibleReveal(number=number, color=reveal.color, mask=lines.mask, patch=patch,
-                                                  click_area=area if is_outlined else lines.mask, mask_payload=mask_payload,
+                                                  click_area=area if is_outlined else lines.mask, scored_payload=scored_payload,
                                                   baseline=canvas, shown_seconds=shown_seconds,
                                                   loop=lasso_record.points if lasso_record.proposed else None)
             self._refresh_reveal_overlay()

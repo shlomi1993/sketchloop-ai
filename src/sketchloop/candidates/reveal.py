@@ -19,7 +19,7 @@ from sketchloop.outlines import OUTLINE_METHOD, draw_new_outlines, trace_outline
 from sketchloop.preprocessing import decode_grayscale, encode_grayscale_png, extract_canvas_strokes
 
 
-REVEAL_METHOD: Final = ("aligned-lasso-reveal", "4")  # Name and version, bumped whenever results change
+REVEAL_METHOD: Final = ("aligned-lasso-reveal", "5")  # Name and version, bumped whenever results change
 LASSO_MESSAGE: Final = "Circle a larger, closed area on the screen with the mouse."
 STROKE_LEVEL: Final = 128  # Pixels of the extracted strokes darker than this are strokes
 PROPOSAL_METHOD: Final = ("longest-new-outlines", "1")  # Name and version of how a pause's area is chosen, bumped when it changes
@@ -488,7 +488,7 @@ def describe_reveal_params(params: RevealParams) -> dict[str, ControlValue]:
     name, version = REVEAL_METHOD
     values = {field.name: getattr(params, field.name) for field in fields(params) if field.name != "lines"}
     outline_name, outline_version = OUTLINE_METHOD
-    outlines = {"outline_method": outline_name, "outline_method_version": outline_version} if params.show_outlines else {}
+    outlines = {"outline_method": outline_name, "outline_method_version": outline_version}
     proposal_name, proposal_version = PROPOSAL_METHOD
     proposals = {"proposal_method": proposal_name, "proposal_method_version": proposal_version} if params.propose_areas else {}
     return ({"reveal_method": name, "reveal_method_version": version} | values | outlines | proposals
