@@ -444,7 +444,7 @@ class SketchPage:
         """
         Show the input for the chosen source, with the Camera control beside the webcam, and reset the rotation.
         """
-        rotation_choice = gr.Dropdown(value=DEFAULT_ROTATION_BY_SOURCE[choice])
+        rotation_choice = gr.Dropdown(choices=list(Rotation), value=DEFAULT_ROTATION_BY_SOURCE[choice])
         is_webcam = choice == SketchSource.WEBCAM
         return gr.Image(visible=is_webcam), gr.Radio(visible=is_webcam), gr.Image(visible=not is_webcam), rotation_choice
 
