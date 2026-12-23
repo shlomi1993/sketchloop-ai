@@ -22,3 +22,4 @@ save_interval_seconds = 1.0  # save a capture every second while a drawing is op
 generator = "sketch-to-image"  # full SD images from the sketch and the prompts, by the [generator] backend
 min_reveal_pixels = 25  # show even a small piece of the hidden image
 require_attachment = false  # show whatever the hidden image has inside the lasso
+reset_change_share = 0.7  # replace the hidden images only when most strokes changed, such as a new sheet, not after shading

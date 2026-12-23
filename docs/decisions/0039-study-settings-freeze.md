@@ -25,3 +25,7 @@ Alternatives considered: pinning every package in `pyproject.toml` was rejected 
 - `[debug]` again holds only options that stay off in the study. A settings file that sets `debug.propose_areas` is refused as an unknown key, and only the owner's files used it.
 - A clean install in a new folder with the constraints file gave the same 74 packages and versions as the study machine, and the quick checks passed there. The file fits only that system, so CI and other installs keep the looser pins, and it is refreshed with `pip freeze` only between studies.
 - Each new drawing starts with suggestions resumed, so a pause left from the previous drawing cannot take an AI drawing's help.
+
+## Amendment: reset share from the pilot
+
+In the pilot's AI drawing, shading a car's window changed 66% of its strokes and replaced every hidden image at the default `[candidates] reset_change_share` of 0.5, although the drawing was the same car. A replay of its 891 captures found no reset at 0.6 or 0.7, while a swapped sheet changes nearly all strokes. `configs/study.toml` now sets the share to 0.7, which the frozen settings include from the pilot on. The follow rule stays provisional, since every rule variant decided the pilot's pieces the same way.
