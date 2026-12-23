@@ -59,6 +59,12 @@ Two Git hooks in `.githooks/` refuse what fails. `pre-commit` runs the identity 
 
 CI runs the installer, then runs the full offline checks with `scripts/check.py --all` using its prepared environment on pushes and pull requests, on Linux, macOS, and Windows with Python 3.11 and 3.12, and lets every system finish when one fails. It uses read-only repository permissions, does not request secrets, and does not execute real inference. See the [official checkout action](https://github.com/actions/checkout), [Python setup action](https://github.com/actions/setup-python), and [PyPA packaging guide](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/) for the configuration conventions used here.
 
+## Windows model check
+
+The "Windows model check" workflow runs the real model on GitHub's Windows runner, which has 4 CPU cores, 16 GB of memory, and no GPU. It starts only by hand, since it downloads about 5.4 GB of pinned weights. Start it from the repository's Actions tab with Run workflow, or with `gh workflow run windows-model.yml -f mode=fast -f rounds=3`, then follow it with `gh run watch`. It installs the project as CI does, restores the weights from the Actions cache or downloads them with `scripts/download_models.py --models sd15`, runs the real-model test in `tests/backends/test_diffusers.py`, and runs `sketchloop dev benchmark` on the example photo. The run's summary page shows the benchmark's stage timings and hardware, and its artifacts hold the generated images.
+
+The first run takes about 25 minutes with the download, and later runs about 15 minutes while the cache lasts, which GitHub drops after 7 days unused. The timings come from a shared CPU and vary between runs, so they are reported and never fail the job. They show how a CPU-only Windows machine behaves, not the study's Apple GPU. The check does not cover the webcam, the page, or the T2I-Adapter and CLIP models.
+
 ## Delivering a change
 
 Select a roadmap task, define its observable outcome, implement a complete slice, run focused verification plus repository checks, review the diff, and update the handoff. Record important design changes in an ADR. Include requirement IDs and actual validation in PR descriptions. Do not conflate a passing offline test with a successful camera/model demonstration.

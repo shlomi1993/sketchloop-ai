@@ -1,0 +1,93 @@
+name: Windows model check
+
+# Started by hand only, from the Actions tab or `gh workflow run windows-model.yml`, since it downloads about 5.4 GB of
+# model weights and runs the real model on the CPU. The regular checks stay offline.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Generation mode for the benchmark
+        type: choice
+        options: [fast, quality]
+        default: fast
+      rounds:
+        description: Measured benchmark rounds
+        type: number
+        default: 3
+      candidates:
+        description: Images per benchmark round
+        type: number
+        default: 1
+      python-version:
+        description: Python version
+        type: choice
+        options: ["3.11", "3.12"]
+        default: "3.11"
+
+permissions:
+  contents: read
+
+jobs:
+  model:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python-version }}
+      - run: python install.py
+
+      # Keep the weights between runs. The key follows the pinned revisions in the download script, so a new pin downloads anew.
+      - id: models
+        uses: actions/cache/restore@v4
+        with:
+          path: models
+          key: models-sd15-${{ hashFiles('scripts/download_models.py') }}
+      - run: sketchloop-ai-venv/Scripts/python.exe scripts/download_models.py --models sd15
+      - if: steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models
+          key: ${{ steps.models.outputs.cache-primary-key }}
+
+      # The real-model test turns the example photo into one candidate on the CPU.
+      - run: sketchloop-ai-venv/Scripts/python.exe -m pytest -m model tests/backends/test_diffusers.py
+
+      # Benchmark the same model and put the timing table and the hardware in the run's summary. Timings are only reported,
+      # since a shared runner's speed varies from run to run.
+      - env:
+          MODE: ${{ inputs.mode }}
+          ROUNDS: ${{ inputs.rounds }}
+          CANDIDATES: ${{ inputs.candidates }}
+          RUNS_DIR: ${{ runner.temp }}/benchmark-runs
+        run: >
+          sketchloop-ai-venv/Scripts/sketchloop.exe dev benchmark sketch-examples/sketch-photo.jpg --prompt "modern chair"
+          --backend diffusers --mode "$MODE" --rounds "$ROUNDS" --candidates "$CANDIDATES" --runs-dir "$RUNS_DIR"
+          | tee benchmark.txt
+      - if: always()
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          {
+            echo "## Benchmark on Windows, $MODE mode"
+            echo
+            echo '```text'
+            cat benchmark.txt 2>/dev/null || echo "The benchmark did not run."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Keep the generated images, which come from the synthetic example sketch.
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-runs
+          path: ${{ runner.temp }}/benchmark-runs
+          if-no-files-found: ignore
