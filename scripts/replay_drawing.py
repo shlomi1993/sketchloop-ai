@@ -12,7 +12,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
-from label_reveals import compare_labels, describe_agreement, load_labels
 from sketchloop.candidates.pool import ACTIVITY_STROKE_PIXELS, CandidateScheduler, PoolPolicy
 from sketchloop.candidates.reveal import find_sketch_strokes
 from sketchloop.candidates.runner import count_moved_stroke_pixels, measure_sketch_change
@@ -129,16 +128,13 @@ def find_resets(frames: Sequence[Frame], settles: Sequence[int], shares: Sequenc
     return resets
 
 
-def compare_rules(record: DrawingRecord, labels: dict[int, str]) -> dict[str, tuple[Counter[str], Counter[tuple[str, str]]]]:
+def compare_rules(record: DrawingRecord) -> dict[str, Counter[str]]:
     """
-    Decide each ended reveal under every rule variant, counting the results and their pairs with the hand labels.
+    Decide each ended reveal under every rule variant, counting the results.
     """
     ended = [reveal for reveal in record.reveals if reveal.window is not None]
-    compared = {}
-    for name, rule in RULE_VARIANTS.items():
-        decisions = {reveal.number: str(decide_reveal(record, reveal, rule).result) for reveal in ended}
-        compared[name] = (Counter(decisions.values()), compare_labels(labels, decisions))
-    return compared
+    return {name: Counter(str(decide_reveal(record, reveal, rule).result) for reveal in ended)
+            for name, rule in RULE_VARIANTS.items()}
 
 
 def replay(drawing_folder: Path, record: DrawingRecord) -> list[str]:
@@ -162,13 +158,11 @@ def replay(drawing_folder: Path, record: DrawingRecord) -> list[str]:
     for share, captures in find_resets(frames, settles, RESET_SHARES, PoolPolicy().change_threshold_pixels).items():
         lines.append(f"  reset at share {share}: {len(captures)} times, at captures {captures}")
 
-    # Each follow rule's results, and its agreement with any hand labels.
+    # Each follow rule's results.
     if record.follow_detector is not None and any(reveal.window is not None for reveal in record.reveals):
-        labels = load_labels(drawing_folder)
-        for name, (results, pairs) in compare_rules(record, labels).items():
+        for name, results in compare_rules(record).items():
             counts = ", ".join(f"{result} {count}" for result, count in sorted(results.items()))
-            agreement = f", {describe_agreement(pairs)}" if labels else ""
-            lines.append(f"  rule {name}: {counts}{agreement}")
+            lines.append(f"  rule {name}: {counts}")
     return lines
 
 

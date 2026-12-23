@@ -36,7 +36,6 @@ Run these from the repository root in the activated environment. Without activat
 | `python scripts/check.py --all` | The same with every offline test, as the pre-push hook and CI run it, in about 30 seconds |
 | `python scripts/privacy_check.py` | Scan publishable working files and staged blobs; reject private artifact paths and suspicious data patterns |
 | `python scripts/identity_check.py` | Refuse a next commit, or with `--pushed` pushed commits, whose author or committer email is not a GitHub noreply address |
-| `python scripts/label_reveals.py runs/<session>` | Show each revealed piece beside a later capture and save a hand label for it in the drawing's `labels.json`, or with `--report` compare the labels with the recorded decisions |
 | `python scripts/replay_drawing.py runs/<session>` | Replay saved drawings to show how often the sketching light would be on, when the sketch change reset would start over, and how the follow rule would decide at other values |
 | `python -m pytest` | Run all offline tests only |
 
