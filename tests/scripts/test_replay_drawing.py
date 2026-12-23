@@ -1,11 +1,20 @@
 """
-Tests of the drawing replay script: activity between saved captures, settles at the saved captures' pace, and resets.
+Tests of the drawing replay script: activity, settles at the saved captures' pace, resets, and line-target rescoring.
 """
 
+import json
 import numpy as np
 import pytest
 
-from replay_drawing import Frame, find_resets, find_settles, measure_activity
+from pathlib import Path
+
+from replay_drawing import Frame, find_resets, find_settles, measure_activity, rescore_with_line_targets
+from sketchloop.candidates.generators.fake import FakeCandidateGenerator
+from sketchloop.capture import CapturedSketch
+from sketchloop.domain import SketchSource
+from sketchloop.drawing import GuidedDrawing
+from sketchloop.experiments import FolderStore, RevealRequest, load_drawings
+from tests.conftest import FAKE_FIT_PARAMS, build_fake_pool, capture_frame, draw_part_on_sheet, draw_wheel, make_layout_candidate
 
 
 def make_frame(capture: int, seconds: float, boxes: list[tuple[int, int, int, int]]) -> Frame:
@@ -59,3 +68,33 @@ def test_resets_need_both_the_share_and_enough_changed_pixels() -> None:
     # A higher pixel minimum stops every reset.
     resets = find_resets(frames, [0, 1], (0.5,), min_changed_pixels=1000)
     assert resets == {0.5: []}, f"Expected no reset below the pixel minimum, got {resets}"
+
+
+def test_rescoring_traces_the_line_target_of_an_image_piece_saved_without_one(tmp_path: Path, sheet_frame: np.ndarray,
+                                                                             sheet_capture: CapturedSketch) -> None:
+    """
+    An image piece saved before follow targets is rescored against the wheel its saved image adds, which tracing follows.
+    """
+    drawing = GuidedDrawing(FolderStore(tmp_path), "session", 1, FakeCandidateGenerator(), canvas_width=512, canvas_height=360,
+                            save_interval_seconds=2.0, initial_prompt="a car", reveal_params=FAKE_FIT_PARAMS)
+    pool = [make_layout_candidate(build_fake_pool(sheet_capture, (0,))[0], draw_wheel)]
+    capture, canvas = drawing.take_reveal_capture(sheet_capture, source=SketchSource.UPLOAD, rotation=0)
+    lasso = drawing.record_lasso(((170, 225), (330, 225), (330, 340), (170, 340)), capture.number)
+    reveal = drawing.reveal(lasso.number, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
+                            candidates=pool)
+    folder = tmp_path / "session" / "drawing-1"
+    traced = draw_part_on_sheet(sheet_frame, (folder / reveal.target.path).read_bytes())
+    drawing.record_capture(capture_frame(traced), source=SketchSource.UPLOAD, rotation=0)
+    drawing.finish(None)
+
+    # Remove the target from the saved drawing, as a drawing saved before targets has none.
+    data = json.loads((folder / "drawing.json").read_text(encoding="utf-8"))
+    for item in data["reveals"]:
+        del item["target"], item["target_pixels"]
+    (folder / "drawing.json").write_text(json.dumps(data), encoding="utf-8")
+    (folder / reveal.target.path).unlink()
+    records, problems, _ = load_drawings(tmp_path / "session")
+
+    # The rescore traces the wheel again from the saved image and finds it followed, as recorded.
+    assert problems == [], f"The edited drawing must load cleanly, got {problems}"
+    assert rescore_with_line_targets(folder, records[0]) == [(1, "followed", "followed")], "The traced wheel must be followed"

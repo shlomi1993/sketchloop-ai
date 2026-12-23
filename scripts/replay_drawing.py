@@ -1,5 +1,5 @@
 """
-Replays saved drawings to show how the sketching light, the sketch change reset, and the follow rule would act at other values.
+Replays saved drawings to show how the sketching light, the sketch change reset, the follow rule, and line targets would act.
 """
 
 import argparse
@@ -7,17 +7,21 @@ import cv2
 import numpy as np
 
 from collections import Counter
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from sketchloop.candidates.pool import ACTIVITY_STROKE_PIXELS, CandidateScheduler, PoolPolicy
-from sketchloop.candidates.reveal import find_sketch_strokes
+from sketchloop.candidates.reveal import RevealParams, fill_lasso, find_hidden_area, find_sketch_strokes
 from sketchloop.candidates.runner import count_moved_stroke_pixels, measure_sketch_change
-from sketchloop.experiments import DrawingRecord, load_drawings
-from sketchloop.experiments.drawings import decide_reveal
-from sketchloop.follow import PROVISIONAL_RULE, find_occluders
+from sketchloop.experiments import DrawingRecord, RevealRecord, load_drawings
+from sketchloop.experiments.drawings import decide_reveal, list_reveal_scores
+from sketchloop.follow import (PROVISIONAL_RULE, AlignedStrokeFollowDetector, CaptureScores, FollowResult, decide_follow,
+                               find_occluders, make_ellipse)
+from sketchloop.line_parts import LinePartParams
+from sketchloop.outlines import draw_new_outlines, trace_outlines
+from sketchloop.preprocessing import decode_grayscale
 
 
 ACTIVITY_THRESHOLDS: Final = (20, ACTIVITY_STROKE_PIXELS, 80, 160, 320)  # Stroke pixels a frame must change to count as drawing
@@ -132,9 +136,114 @@ def compare_rules(record: DrawingRecord) -> dict[str, Counter[str]]:
     """
     Decide each ended reveal under every rule variant, counting the results.
     """
-    ended = [reveal for reveal in record.reveals if reveal.window is not None]
-    return {name: Counter(str(decide_reveal(record, reveal, rule).result) for reveal in ended)
-            for name, rule in RULE_VARIANTS.items()}
+    ended = [reveal for reveal in record.reveals or () if reveal.window is not None]
+    counts: dict[str, Counter[str]] = {}
+    for name, rule in RULE_VARIANTS.items():
+        counts[name] = Counter([str(decide_reveal(record, reveal, rule).result) for reveal in ended])
+    return counts
+
+
+def rebuild_reveal_params(recorded: Mapping[str, Any]) -> RevealParams:
+    """
+    Rebuild the reveal settings a drawing recorded, keeping the defaults for any it did not record.
+    """
+    lines = LinePartParams(**{field.name: recorded[f"extract_{field.name}"] for field in fields(LinePartParams)
+                              if f"extract_{field.name}" in recorded})
+    names = [field.name for field in fields(RevealParams) if field.name != "lines"]
+    values = {name: recorded[name] for name in names if name in recorded}
+    return RevealParams(**values, lines=lines)
+
+
+def read_bytes(path: Path) -> bytes | None:
+    """
+    Read a saved file's bytes, or None when it is missing.
+    """
+    return path.read_bytes() if path.is_file() else None
+
+
+def find_line_target(drawing_folder: Path, record: DrawingRecord, reveal: RevealRecord, params: RevealParams) -> bytes | None:
+    """
+    Trace a revealed image's new lines inside its lasso on the baseline canvas, as a drawing now scores an image piece.
+
+    Args:
+        drawing_folder (Path): Folder holding the drawing's files.
+        record (DrawingRecord): Drawing holding the reveal.
+        reveal (RevealRecord): Image piece to rescore.
+        params (RevealParams): The drawing's reveal settings.
+
+    Returns:
+        bytes | None: PNG bytes of the target, an empty PNG when too few lines are new, or None when files are missing.
+    """
+    # The baseline canvas, its filled area, and the revealed candidate's files.
+    baseline = record.captures[reveal.baseline_capture - 1]
+    candidate = (record.candidates or ())[reveal.candidate - 1]
+    canvas = read_gray(drawing_folder / baseline.canvas.path) if baseline.canvas else None
+    filled = read_gray(drawing_folder / baseline.filled.path) if baseline.filled else None
+    output = cv2.imread(str(drawing_folder / candidate.output.path), cv2.IMREAD_COLOR)
+    sketch = read_gray(drawing_folder / candidate.model_input.path)
+    if canvas is None or output is None or sketch is None:
+        return None
+
+    # The visible lasso, the strokes, and the image's traced lines, as the drawing finds them.
+    left, top, width, height = candidate.canvas_box
+    outlines = trace_outlines(output[top:top + height, left:left + width], sketch)
+    unseen = cv2.dilate(find_hidden_area(canvas, filled).astype(np.uint8), make_ellipse(params.attach_distance_pixels))
+    lasso = (record.lassos or ())[reveal.lasso - 1]
+    area = cv2.bitwise_and(fill_lasso(lasso.points, record.canvas_width, record.canvas_height), cv2.bitwise_not(unseen * 255))
+    target = draw_new_outlines(outlines, find_sketch_strokes(canvas, filled), area, params.lines)
+    target = target if cv2.countNonZero(target) >= params.min_reveal_pixels else np.zeros_like(target)
+    return cv2.imencode(".png", target)[1].tobytes()
+
+
+def rescore_with_line_targets(drawing_folder: Path, record: DrawingRecord) -> list[tuple[int, str, str]]:
+    """
+    Rescore each ended image piece against its image's new lines, beside the decision the drawing recorded.
+
+    Args:
+        drawing_folder (Path): Folder holding the drawing's files.
+        record (DrawingRecord): Drawing to rescore.
+
+    Returns:
+        list[tuple[int, str, str]]: Each rescored reveal's number, recorded result, and result with its line target.
+    """
+    assert record.candidate_method is not None and record.rule is not None, "Only a drawing with hidden candidates has pieces."
+    params = rebuild_reveal_params(record.candidate_method.params)
+    detector = AlignedStrokeFollowDetector()
+    results = []
+    for reveal in record.reveals or ():
+        if reveal.window is None or reveal.target is not None or params.show_outlines:
+            continue  # Open, newer, or outline pieces already score lines
+
+        target = find_line_target(drawing_folder, record, reveal, params)
+        if target is None:
+            continue  # The image or canvas files are missing
+
+        assert reveal.decision is not None, "An ended piece has its decision."
+
+        # A blank target leaves nothing to follow, and any other target is scored on the window's captures again.
+        if not cv2.countNonZero(decode_grayscale(target)):
+            results.append((reveal.number, str(reveal.decision.result), f"{FollowResult.UNDETERMINED} (no lines)"))
+            continue  # Nothing to score
+
+        baseline = record.captures[reveal.baseline_capture - 1]
+        baseline_canvas = read_bytes(drawing_folder / baseline.canvas.path) if baseline.canvas else None
+        assert baseline_canvas is not None, "A traced target was read from the baseline canvas."
+        baseline_filled = read_bytes(drawing_folder / baseline.filled.path) if baseline.filled else None
+        window = []
+        for number, recorded in list_reveal_scores(record, reveal.number):
+            capture = record.captures[number - 1]
+            canvas = read_bytes(drawing_folder / capture.canvas.path) if capture.canvas else None
+            if canvas is None:
+                continue  # The capture's canvas was not saved
+
+            filled = read_bytes(drawing_folder / capture.filled.path) if capture.filled else None
+            alignment, new_pixels, parts = detector.score(baseline_canvas, canvas, (target,), baseline_filled=baseline_filled,
+                                                          capture_filled=filled)
+            window.append((number, CaptureScores(suggestion=reveal.number, seconds_since_shown=recorded.seconds_since_shown,
+                                                 alignment=alignment, new_stroke_pixels=new_pixels, parts=parts)))
+        decision = decide_follow(window, 1, record.rule, detector.method)
+        results.append((reveal.number, str(reveal.decision.result), str(decision.result)))
+    return results
 
 
 def replay(drawing_folder: Path, record: DrawingRecord) -> list[str]:
@@ -158,11 +267,17 @@ def replay(drawing_folder: Path, record: DrawingRecord) -> list[str]:
     for share, captures in find_resets(frames, settles, RESET_SHARES, PoolPolicy().change_threshold_pixels).items():
         lines.append(f"  reset at share {share}: {len(captures)} times, at captures {captures}")
 
-    # Each follow rule's results.
-    if record.follow_detector is not None and any(reveal.window is not None for reveal in record.reveals):
+    # Each follow rule's results, and how image pieces decide when scored against the image's new lines.
+    if record.follow_detector is not None and any(reveal.window is not None for reveal in record.reveals or ()):
         for name, results in compare_rules(record).items():
             counts = ", ".join(f"{result} {count}" for result, count in sorted(results.items()))
             lines.append(f"  rule {name}: {counts}")
+        rescored = rescore_with_line_targets(drawing_folder, record)
+        if rescored:
+            changes = Counter(f"{before} -> {after}" for _, before, after in rescored)
+            lines.append(f"  with line targets: {', '.join(f'{change} {count}' for change, count in sorted(changes.items()))}")
+            changed = [(number, before, after) for number, before, after in rescored if before != after.split()[0]]
+            lines += [f"    reveal {number}: {before} -> {after}" for number, before, after in changed]
     return lines
 
 
