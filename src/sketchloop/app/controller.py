@@ -222,7 +222,9 @@ class AppController:
             raise SketchLoopError(f"The focus area {problem}. Draw it again on the camera view.")
 
         # Find the sheet anew in the new area, and restart an open drawing, since its captures must share one area.
-        focus_area = tuple(float(value) for value in focus_area) if focus_area is not None else None
+        if focus_area is not None:
+            left, top, width, height = focus_area
+            focus_area = (float(left), float(top), float(width), float(height))
         drawing = self._find_open_drawing()
         if drawing is None or focus_area == self.focus_area:
             self.focus_area = focus_area
@@ -251,6 +253,7 @@ class AppController:
         self._close_suggestions()
         self.frames.forget_sheet()
         self.canvas_size, self.focus_area = canvas_size, focus_area
+        assert record.initial_prompt is not None, "A drawing opened here has its Initial prompt."
         restarted = self._start_candidate_drawing(session, record.suggestions_enabled, record.study, record.initial_prompt)
         return build_drawing_view(restarted, session.name)
 
@@ -696,6 +699,7 @@ class AppController:
         try:
             canvas = self.frames.make_canvas(sketch, rotation, canvas_size, focus_area)
             if drawing is None:
+                assert canvas.pixels is not None, "A canvas made here holds its decoded image."
                 flattened = flatten_shading(canvas.pixels)
                 return encode_grayscale_png(flattened, "preview.png", "The sketch preview cannot be encoded as PNG.")[1]
 

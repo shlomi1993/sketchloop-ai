@@ -58,6 +58,7 @@ def make_rerun_generator(record: RoundRecord, console: Console, settings: Settin
     Returns:
         tuple[Generator, float]: The recreated backend and the seconds creating it took.
     """
+    assert record.iteration is not None, "Rerun takes only a completed round."
     adapter = record.iteration.result.backend.adapter
     if adapter not in RERUNNABLE_BACKENDS:
         raise SketchLoopError(f"Round {record.number} used backend {adapter}, which rerun cannot recreate.")
@@ -65,8 +66,8 @@ def make_rerun_generator(record: RoundRecord, console: Console, settings: Settin
     # Pass the recorded mode and precision, since the real backends' defaults depend on the device.
     controls = record.iteration.result.effective.controls
     recorded_mode, recorded_precision = controls.get("mode"), controls.get("dtype")
-    mode = recorded_mode if recorded_mode in list(GenerationMode) else None
-    precision = recorded_precision if recorded_precision in list(TorchPrecision) else None
+    mode = GenerationMode(recorded_mode) if recorded_mode in list(GenerationMode) else None
+    precision = TorchPrecision(recorded_precision) if recorded_precision in list(TorchPrecision) else None
 
     # A float16 round came from a GPU, and rerun keeps the recorded precision, so a CPU-only machine cannot repeat it.
     backend = RERUNNABLE_BACKENDS[adapter]
@@ -115,6 +116,7 @@ def rerun_round(args: argparse.Namespace, console: Console) -> None:
     generator, setup_seconds = make_rerun_generator(record, console, settings)
 
     # Read the stored sketches, reusing the processed one so generation gets the same input bytes.
+    assert record.iteration is not None and record.request is not None, "Rerun takes only a completed round."
     round_folder = original.folder / f"round-{record.number}"
     raw_payload = (round_folder / record.raw_sketch.path).read_bytes()
     sketch = record.request.sketch
@@ -130,6 +132,7 @@ def rerun_round(args: argparse.Namespace, console: Console) -> None:
     outcome = session.run_round(record.raw_sketch, raw_payload, request.guidance, source=record.source,
                                 rotation=record.rotation, use_raw=record.use_raw, n_candidates=request.n_candidates,
                                 seed=request.seed, reuse=reuse)
+    assert session.session_record is not None and session.folder is not None, "A session that ran a round has both."
     show_round(outcome, console, session.session_record.environment.hardware)
     console.print(f"Rerun session folder: {session.folder.as_posix()}", markup=False, soft_wrap=True)
     print_comparison(compare_rounds(original, record.number, load_session(session.folder)), console)

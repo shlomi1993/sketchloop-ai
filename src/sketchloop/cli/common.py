@@ -111,6 +111,7 @@ def show_round(outcome: RoundOutcome, console: Console, hardware: Hardware | Una
         hardware (Hardware | Unavailable): Hardware the session recorded.
     """
     # Show where the raw and generation-input sketches are, which preprocessing steps ran, each stage's time, and the machine.
+    assert outcome.folder is not None, "The commands save their rounds in a folder."
     sketch = outcome.iteration.request.sketch
     device = outcome.iteration.result.effective.controls.get("device")
     console.rule(f"Round {outcome.number}")

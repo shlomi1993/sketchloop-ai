@@ -191,13 +191,15 @@ class FrameHolder:
             settings = (rotation, canvas_size, focus_area, self.stabilizer.resets)
             latest = self._latest_canvas
             same_frame = latest is not None and (latest[0] is sketch or isinstance(sketch, Path) and latest[0] == sketch)
-            if same_frame and latest[1] == settings:
+            if latest is not None and same_frame and latest[1] == settings:
                 return latest[2]
 
             # A BGR frame is read in memory, which gives the canvas its PNG would, and anything else goes through its bytes.
-            is_frame = isinstance(sketch, np.ndarray)
-            is_bgr_frame = is_frame and sketch.dtype == np.uint8 and sketch.ndim == 3 and sketch.shape[2] == 3
-            source = sketch if is_bgr_frame else (encode_frame(sketch) if is_frame else load_sketch_file(sketch))[1]
+            if isinstance(sketch, np.ndarray):
+                is_bgr_frame = sketch.dtype == np.uint8 and sketch.ndim == 3 and sketch.shape[2] == 3
+                source = sketch if is_bgr_frame else encode_frame(sketch)[1]
+            else:
+                source = load_sketch_file(sketch)[1]
             canvas = make_paper_canvas(source, rotation, *canvas_size, stabilizer=self.stabilizer, focus_area=focus_area)
             self._latest_canvas = (sketch, settings, canvas)
             return canvas

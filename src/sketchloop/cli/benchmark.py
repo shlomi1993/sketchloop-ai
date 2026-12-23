@@ -38,6 +38,7 @@ def print_benchmark_conditions(saved: SavedSession, summary: BenchmarkSummary, c
 
     # Describe the backend and the settings it used, labeling a fake backend clearly.
     record = next(record for record in saved.rounds if record.number == summary.measured_rounds[0])
+    assert record.iteration is not None and record.request is not None, "A measured round completed."
     request, result = record.request, record.iteration.result
     backend, controls = result.backend, result.effective.controls
     console.print(f"Backend: {backend.adapter} {backend.adapter_version}, model {format_value(backend.model_id)}", markup=False)
@@ -88,6 +89,7 @@ def run_benchmark(args: argparse.Namespace, console: Console) -> None:
         console.print(f"Round {number} of {round_count} ({role}): total {outcome.total_seconds:.2f} s")
 
     # Recompute the statistics from the saved rounds, as show and later analyses do.
+    assert session.folder is not None, "A session that ran rounds has its folder."
     saved = load_session(session.folder)
     summary = summarize_benchmark(saved.rounds, plan)
     console.print(f"Benchmark session folder: {session.folder.as_posix()}", markup=False, soft_wrap=True)

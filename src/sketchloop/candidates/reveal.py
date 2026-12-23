@@ -219,6 +219,7 @@ def trace_candidate(candidate: GeneratedCandidate) -> tuple[np.ndarray, ...]:
     """
     left, top, width, height = candidate.canvas_box
     image = cv2.imdecode(np.frombuffer(candidate.payloads[candidate.output.path], np.uint8), cv2.IMREAD_COLOR)
+    assert image is not None, "A candidate's image was decoded when it was made."
     sketch = decode_grayscale(candidate.payloads[candidate.model_input.path])
     return trace_outlines(image[top:top + height, left:left + width], sketch)
 
@@ -270,7 +271,7 @@ def fit_candidate(candidate_gray: np.ndarray, strokes: np.ndarray, params: Revea
         distance = np.minimum(cv2.distanceTransform(1 - scaled, cv2.DIST_L2, 3), cap)
         distance = cv2.copyMakeBorder(distance, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=cap)
         costs = cv2.matchTemplate(distance, template, cv2.TM_CCORR) / count
-        low, _, (x, y), _ = cv2.minMaxLoc(costs)
+        low, _, (x, y), _ = cv2.minMaxLoc(np.asarray(costs, dtype=np.float32))
         if low < best[0]:
             best = (low, float(scale), x - pad, y - pad)
 
@@ -326,7 +327,7 @@ def place_candidate(candidate_gray: np.ndarray, fit: CandidateFit, width: int, h
     """
     Scale and shift the candidate onto a white canvas of the given size by its fit.
     """
-    matrix = np.float32([[fit.scale, 0, fit.shift_x], [0, fit.scale, fit.shift_y]])
+    matrix = np.array([[fit.scale, 0, fit.shift_x], [0, fit.scale, fit.shift_y]], dtype=np.float32)
     return cv2.warpAffine(candidate_gray, matrix, (width, height), flags=cv2.INTER_AREA, borderValue=255)
 
 
@@ -415,8 +416,11 @@ def rank_reveals(reveals: Sequence[RevealedLines | None], prompt_versions: Seque
     """
     # Reveals come oldest candidate first, None for one that did not align or was already shown, with their candidates'
     # Prompt versions. The newer version goes first, then the higher score, and ties go to the newer candidate.
-    usable = [index for index, reveal in enumerate(reveals) if reveal is not None and reveal.usable]
-    return sorted(usable, key=lambda index: (prompt_versions[index], reveals[index].score, index), reverse=True)
+    usable = [
+        (prompt_versions[index], reveal.score, index) for index, reveal in enumerate(reveals)
+        if reveal is not None and reveal.usable
+    ]
+    return [index for _, _, index in sorted(usable, reverse=True)]
 
 
 def propose_area(outlines: tuple[np.ndarray, ...], strokes: np.ndarray, blocked: np.ndarray,

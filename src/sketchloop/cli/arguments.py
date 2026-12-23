@@ -169,7 +169,8 @@ def parse_focus_area(text: str) -> FocusArea | None:
     if problem is not None:
         raise argparse.ArgumentTypeError(f"{problem}, got {text}")
 
-    return values
+    left, top, width, height = list(values)
+    return left, top, width, height
 
 
 def check_run_flags(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

@@ -179,6 +179,7 @@ class TerminalSession:
             return
 
         # Show the candidates with the session's hardware, and record the person's explicit choice.
+        assert self.session.session_record is not None, "A session that ran a round has its record."
         show_round(outcome, self.console, self.session.session_record.environment.hardware)
         selection = self.ask_selection(outcome.iteration)
 
@@ -195,6 +196,7 @@ class TerminalSession:
         Print the session folder, the number of rounds, and each round's selection.
         """
         self.console.rule("Session summary")
+        assert self.session.folder is not None, "The command saves its session in a folder."
         self.console.print(f"Session folder: {self.session.folder.as_posix()}", markup=False, soft_wrap=True)
         self.console.print(f"Rounds: {len(self.session.rounds)}")
         for outcome in self.session.rounds:

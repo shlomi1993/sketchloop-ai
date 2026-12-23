@@ -247,6 +247,8 @@ def describe_reveals(record: DrawingRecord) -> tuple[str, str, str]:
     if record.reveals is None:
         return "not recorded", "not recorded", "not recorded"
 
+    lassos = record.lassos or ()
+
     # Count lassos, reveals, and dismissals, which newer drawings record as a hidden time and older ones as a dismissed window,
     # and decide an open window from its scores as show does.
     dismissed = sum(reveal.hidden_at is not None or (reveal.window is not None and reveal.window.end == WindowEnd.DISMISSED)
@@ -255,15 +257,15 @@ def describe_reveals(record: DrawingRecord) -> tuple[str, str, str]:
     results: dict[bool, Counter[FollowResult]] = {False: Counter(), True: Counter()}
     computed = {False: False, True: False}
     for reveal in record.reveals:
-        proposed, decision = record.lassos[reveal.lasso - 1].proposed, reveal.decision
+        proposed, decision = lassos[reveal.lasso - 1].proposed, reveal.decision
         if decision is None and rule is not None:
             decision, computed[proposed] = decide_reveal(record, reveal, rule), True
         if decision is not None:
             results[proposed][decision.result] += 1
 
     # Count the person's lassos and the system's loops apart.
-    loops = sum(lasso.proposed for lasso in record.lassos)
-    counts = f"{len(record.lassos) - loops}/{loops}/{len(record.reveals)}/{dismissed}"
+    loops = sum(lasso.proposed for lasso in lassos)
+    counts = f"{len(lassos) - loops}/{loops}/{len(record.reveals)}/{dismissed}"
     return counts, format_results(results[False], computed[False]), format_results(results[True], computed[True])
 
 
@@ -335,6 +337,7 @@ def build_summary_row(saved: SavedSession, record: DrawingRecord, has_final_draw
         list[str]: Formatted values for one drawing in the study summary.
     """
     # Give the length of an ended drawing only, since an open one stopped at an unknown time.
+    assert record.study is not None and saved.session.name is not None, "A study drawing belongs to a named experiment."
     length = format_duration((record.ended_at - record.started_at).total_seconds()) if record.ended_at else "-"
     statuses = Counter(suggestion.status for suggestion in record.suggestions)
     strokes = f"{statuses[SuggestionStatus.SHOWN]}/{statuses[SuggestionStatus.FAILED]}"

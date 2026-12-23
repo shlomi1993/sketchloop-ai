@@ -149,6 +149,7 @@ def print_candidates(record: RoundRecord, console: Console) -> None:
 
     # Mark the selected candidates and show a score only where the evaluator gave one.
     selected_ids = record.selection.selected_candidate_ids if record.selection else ()
+    assert record.iteration is not None, "A completed round has its iteration."
     for candidate in record.iteration.result.candidates:
         score = record.scores.get(candidate.id)
         table.add_row(str(candidate.index + 1), format_value(candidate.seed), "" if score is None else f"{score:.3f}",
@@ -193,6 +194,7 @@ def print_round_record(record: RoundRecord, console: Console) -> None:
         return
 
     # Show the backend, the settings it used, the candidates, and the selection.
+    assert record.iteration is not None, "A round without a failure has its iteration."
     backend = record.iteration.result.backend
     model = format_value(backend.model_id)
     console.print(f"Backend: {backend.adapter} {backend.adapter_version}, model {model}", markup=False, soft_wrap=True)
@@ -221,6 +223,7 @@ def describe_prompt(suggestion: SuggestionRecord) -> str:
     Quote the prompt exactly as typed, say "(empty)" for a blank one, and mark one the model's token limit cut.
     """
     truncated = suggestion.result is not None and suggestion.result.effective.controls.get("prompt_truncated") is True
+    assert suggestion.request is not None, "Only a suggestion with a request has a prompt to describe."
     quoted = quote_prompt(suggestion.request.prompt)
     return f"{quoted} (truncated)" if truncated else quoted
 
@@ -230,7 +233,7 @@ def describe_part_results(decision: FollowDecision) -> str:
     List each part's result by its 1-based number, with the reason when it is undetermined, or the suggestion's own reason.
     """
     if not decision.parts:
-        return decision.reason
+        return decision.reason or ""
 
     words = {FollowResult.FOLLOWED: "followed", FollowResult.NOT_FOLLOWED: "not followed"}
     results = [words.get(part.result) or f"undetermined ({part.reason})" for part in decision.parts]
@@ -253,6 +256,7 @@ def describe_window(record: DrawingRecord, suggestion: SuggestionRecord | Reveal
         return f"Window open, {len(record.captures) - suggestion.baseline_capture} captures so far"
 
     captures = window.last_capture - suggestion.baseline_capture if window.last_capture else 0
+    assert suggestion.shown_at is not None, "Only a shown suggestion has a window."
     seconds = (window.ended_at - suggestion.shown_at).total_seconds()
     return f"Window {format_duration(seconds)}, {captures} captures, ended by {window.end.replace('_', ' ')}"
 
@@ -279,6 +283,7 @@ def print_suggestion(record: DrawingRecord, suggestion: SuggestionRecord, rule: 
 
     # Say what was asked and returned, and how long the model took, apart from any first load.
     timings = suggestion.timings_seconds
+    assert suggestion.result is not None, "A suggestion without a failure has its result."
     parts = len(suggestion.result.parts)
     details = [prompt, f"{parts} parts" if parts else "no new strokes", f"seed {format_value(suggestion.result.seed)}"]
     stages = (SuggestionStage.GENERATION, SuggestionStage.MODEL_LOAD)
@@ -353,12 +358,13 @@ def print_candidate_counts(record: DrawingRecord, console: Console) -> None:
     events = record.candidate_events or ()
     kinds = Counter(event.kind for event in events)
     reasons = Counter(event.reason.replace("_", " ") for event in events if event.reason is not None)
-    counts = [f"{len(record.candidates)} revealed", *(f"{kinds[kind]} {kind.replace('_', ' ')}" for kind in CandidateEventKind)]
+    revealed = len(record.candidates or ())
+    counts = [f"{revealed} revealed", *(f"{kinds[kind]} {kind.replace('_', ' ')}" for kind in CandidateEventKind)]
     counts += [f"drop reasons {', '.join(f'{reason} {count}' for reason, count in reasons.items())}"] if reasons else []
     console.print(f"Candidates: {', '.join(counts)}", markup=False, soft_wrap=True)
 
     # Name each revealed candidate's job, Prompt version, seed, and timings, then each failure with its message.
-    for candidate in record.candidates:
+    for candidate in record.candidates or ():
         details = f"{candidate.job.replace('_', ' ')} job, Prompt version {candidate.prompt_version}, seed {candidate.seed}"
         ready = f"ready at {format_offset(candidate.generated_seconds)}"
         console.print(f"Candidate {candidate.number} {ready}: {details}, {format_stage_timings(candidate.timings_seconds)}",
@@ -386,7 +392,9 @@ def describe_reveal_decision(record: DrawingRecord, reveal: RevealRecord, decisi
         return piece.reason or "no usable capture"
 
     capture = record.captures[piece.deciding_capture - 1]
-    scores = next(item for item in capture.reveal_scores if item.suggestion == reveal.number).parts[0]
+    scored = next(item for item in capture.reveal_scores or () if item.suggestion == reveal.number)
+    assert scored.parts is not None, "A deciding capture scored the piece."
+    scores = scored.parts[0]
     coverage, precision = rule.coverage_tolerance_pixels, rule.precision_tolerance_pixels
     coverage_text = f"coverage_{coverage} {format_share(scores.coverage.get(coverage))} against {rule.min_coverage}"
     precision_text = f"precision_{precision} {format_share(scores.precision.get(precision))} against {rule.min_precision}"
@@ -447,7 +455,7 @@ def print_hidden_candidates(record: DrawingRecord, rule: FollowRule | None, cons
 
     # Give the counts, then each lasso with its capture and status, then each reveal.
     print_candidate_counts(record, console)
-    for lasso in record.lassos:
+    for lasso in record.lassos or ():
         details = f"capture {lasso.capture}, {len(lasso.points)} points, {lasso.status.replace('_', ' ')}"
         details += ", proposed by the system" if lasso.proposed else ""
         console.print(f"Lasso {lasso.number} at {format_offset(lasso.seconds_since_start)}: {details}", markup=False)
@@ -462,6 +470,7 @@ def describe_drawing_state(record: DrawingRecord) -> str:
     if record.end is None:
         return "not finished"
 
+    assert record.ended_at is not None, "An ended drawing has its end time."
     duration = format_duration((record.ended_at - record.started_at).total_seconds())
     return f"{END_PHRASES[DrawingEnd(record.end)]} after {duration}"
 
@@ -474,6 +483,7 @@ def describe_final_prompt(record: DrawingRecord) -> str:
     if not isinstance(prompt, str):
         return format_value(prompt)
 
+    assert record.final_prompt_origin is not None, "A final prompt has its origin."
     return f"{quote_prompt(prompt)}, origin {describe_prompt_origin(record.final_prompt_origin, record.prompt_suggestions or ())}"
 
 
@@ -628,7 +638,7 @@ def show_session(args: argparse.Namespace, console: Console) -> None:
     # Compare a rerun with its original when the original session is still next to it.
     link = saved.session.rerun_of
     original_folder = saved.folder.parent / link.session_id if link else None
-    if link is not None and (original_folder / SESSION_FILE).is_file():
+    if link is not None and original_folder is not None and (original_folder / SESSION_FILE).is_file():
         try:
             print_comparison(compare_rounds(load_session(original_folder), link.round_number, saved), console)
         except ExperimentRecordError as error:

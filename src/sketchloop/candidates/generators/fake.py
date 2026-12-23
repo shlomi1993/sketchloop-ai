@@ -151,7 +151,7 @@ class FakeCandidateGenerator(CandidateGenerator):
         model_input = cv2.copyMakeBorder(strokes, 0, padded_height - height, 0, padded_width - width, cv2.BORDER_CONSTANT,
                                          value=255)
         scale, shift_x, shift_y = describe_fake_transform(request.seed)
-        matrix = np.float32([[scale, 0, shift_x], [0, scale, shift_y]])
+        matrix = np.array([[scale, 0, shift_x], [0, scale, shift_y]], dtype=np.float32)
         output = cv2.warpAffine(model_input, matrix, (padded_width, padded_height), flags=cv2.INTER_LINEAR, borderValue=255)
         draw_shapes(output)
         generation_seconds = time.perf_counter() - started

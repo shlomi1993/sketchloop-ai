@@ -365,7 +365,7 @@ class HiddenImageSuggestions(SuggestionSource):
         """
         self._latest_reveal = (lasso, outcome)
         record = self.drawing.record
-        color = record.reveals[reveal - 1].color if reveal is not None else None
+        color = self.drawing.reveals[reveal - 1].color if reveal is not None else None
         return RevealView(drawing=record.number, lasso=lasso, outcome=outcome, reveal=reveal, color=color,
                           is_fake=self.generator.identity.is_fake)
 
@@ -436,7 +436,7 @@ class HiddenImageSuggestions(SuggestionSource):
         # Check the frame and the lasso before capturing anything.
         runner, drawing = self.runner, self.drawing
         frame = self._check_frame(frame)
-        if not 1 <= lasso <= len(drawing.record.lassos):
+        if not 1 <= lasso <= len(drawing.lassos):
             raise SketchLoopError(f"Lasso {lasso} is not part of this drawing. Draw a new loop.")
 
         # The fresh capture is the new piece's baseline, and only candidates not yet shown in the lasso compete.
@@ -458,7 +458,7 @@ class HiddenImageSuggestions(SuggestionSource):
         if hit is None:
             return None
 
-        return self.reveal_another(frame, self.drawing.record.reveals[hit - 1].lasso)
+        return self.reveal_another(frame, self.drawing.reveals[hit - 1].lasso)
 
     def hide_piece_at(self, x: int, y: int) -> int | None:
         """
@@ -602,6 +602,7 @@ class HiddenImageSuggestions(SuggestionSource):
         result = pool[position].result
         left, top, width, height = result.canvas_box
         bgr = cv2.imdecode(np.frombuffer(result.payloads[result.output.path], np.uint8), cv2.IMREAD_COLOR)
+        assert bgr is not None, "A candidate's image was decoded when it was made."
         rgb = cv2.cvtColor(bgr[top:top + height, left:left + width], cv2.COLOR_BGR2RGB)
         return rgb, position + 1
 
@@ -613,7 +614,7 @@ class HiddenImageSuggestions(SuggestionSource):
         drawing, status = self.drawing, self.runner.describe()
         lasso, outcome = self._latest_reveal or (None, None)
         if lasso is not None and outcome == RevealOutcome.PREPARING:
-            outcome = LASSO_OUTCOMES[drawing.record.lassos[lasso - 1].status]
+            outcome = LASSO_OUTCOMES[drawing.lassos[lasso - 1].status]
 
         # A lasso whose piece a changed sketch or a newer loop took away leaves Suggest nothing to replace.
         if lasso is not None and outcome == RevealOutcome.REVEALED and not drawing.has_piece_in(lasso):

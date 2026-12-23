@@ -155,7 +155,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Downloading {source.repo_id} to {folder.as_posix()}.", flush=True)
         before_bytes = folder_bytes(folder) if folder.is_dir() else 0
         try:
-            snapshot_download(source.repo_id, revision=source.revision, local_dir=folder, allow_patterns=source.allow_patterns)
+            patterns = list(source.allow_patterns)
+            snapshot_download(source.repo_id, revision=source.revision, local_dir=folder, allow_patterns=patterns)
         except Exception as error:
             print(f"Download of {source.repo_id} failed: {first_line(error)} Check the network and rerun.")
             return 1
