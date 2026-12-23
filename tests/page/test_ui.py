@@ -576,6 +576,38 @@ def test_settings_menu_loads_a_file_and_ends_serving(controller: AppController) 
     assert not any(config.get("label") == "Settings file" for config in plain), "No switch must mean no menu"
 
 
+def test_stream_records_the_frame_its_preview_came_from(controller: AppController, sheet_frame: np.ndarray,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A frame arriving while the stream handler makes a preview does not pair the preview with the newer camera frame.
+    """
+    from sketchloop.page import ui
+
+    page = ui.SketchPage(controller)
+    newer_frame = np.full_like(sheet_frame, 200)
+    previewed: list[np.ndarray | None] = []
+    recorded: list[np.ndarray] = []
+    make_preview = controller.preview_guided_sketch
+
+    # Another callback stores a newer frame while this one's preview is being made.
+    def preview_while_a_frame_arrives(sketch: np.ndarray | None, rotation_degrees: int) -> bytes | None:
+        """
+        Store a newer frame mid-preview, then make the preview of the frame this handler took.
+        """
+        page.store_frame(newer_frame)
+        previewed.append(sketch)
+        return make_preview(sketch, rotation_degrees)
+
+    monkeypatch.setattr(controller, "preview_guided_sketch", preview_while_a_frame_arrives)
+    monkeypatch.setattr(controller, "record_frame", lambda frame, payload, age: recorded.append(frame))
+    page.stream_study_preview(np.ascontiguousarray(sheet_frame[:, :, ::-1]), "webcam", None, 0)
+
+    # The recorded camera frame is the one the preview was made from, not the frame that arrived meanwhile.
+    assert (len(previewed), len(recorded)) == (1, 1), f"Expected one preview and recording, got {len(previewed)}, {len(recorded)}"
+    assert recorded[0] is previewed[0], "The recording paired the preview with a different camera frame"
+    assert np.array_equal(recorded[0], sheet_frame), "The recorded camera frame must be the streamed one"
+
+
 def test_camera_control_starts_and_ends_recordings_of_streamed_frames(controller: AppController,
                                                                        sheet_frame: np.ndarray) -> None:
     """

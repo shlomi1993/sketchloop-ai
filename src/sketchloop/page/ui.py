@@ -1085,9 +1085,10 @@ class SketchPage:
         if session:
             self.streaming_tabs[session] = time.monotonic()
 
-        # Offer the frame and the preview sent with it to a running research recording, which keeps one pair per second.
-        payload = self.controller.preview_guided_sketch(self.find_sketch(choice, upload_path)[0], int(rotation_degrees or 0))
+        # Take the frame once, so the preview and the recording pair cannot come from two frames when another frame arrives
+        # meanwhile, and offer both to a running research recording, which keeps one pair per second.
         fresh = self.take_fresh_frame()
+        payload = self.controller.preview_guided_sketch(None if fresh is None else fresh[0], int(rotation_degrees or 0))
         if fresh is not None:
             self.controller.record_frame(fresh[0], payload, fresh[1])
         return gr.skip() if payload is None else decode_preview(payload)
