@@ -35,11 +35,14 @@ def main() -> int:
             print(f"Present: {name}")
             continue
 
-        # Report a failed download and continue with the rest.
+        # Download into a temporary file and rename once complete so a failed download never leaves a partial PDF behind.
+        partial = target.with_suffix(".pdf.part")
         try:
-            urlretrieve(url, target)
+            urlretrieve(url, partial)
+            partial.replace(target)
             print(f"Downloaded: {name}")
         except OSError as error:
+            partial.unlink(missing_ok=True)
             print(f"Failed: {name} ({error}). Check the network and rerun.", file=sys.stderr)
             failures += 1
 
