@@ -47,6 +47,15 @@ markers = [
 [tool.pyright]
 extraPaths = ["scripts"]
 
+# Tests read optional record fields they just filled, where a None fails the test anyway, so these checks are off there.
+[[tool.pyright.executionEnvironments]]
+root = "tests"
+extraPaths = [".", "scripts"]
+reportOptionalMemberAccess = false
+reportOptionalSubscript = false
+reportOptionalIterable = false
+reportOptionalOperand = false
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

@@ -73,7 +73,7 @@ Select a roadmap task, define its observable outcome, implement a complete slice
 
 Use pytest test functions, plain assertions, `tmp_path` for temporary files, and parametrization for related cases. Discovery is restricted to `tests/`; the repository scripts directory is configured as an import path in `pyproject.toml`, so tests need no manual `sys.path` edits. The pytest version is pinned in the `dev` extra. Mark a test `@pytest.mark.sanity` when it takes under about 0.3 s with its setup, so the local check runs it and stays quick. See [pytest parametrization](https://docs.pytest.org/en/stable/how-to/parametrize.html) for the supported convention.
 
-The `[tool.pyright]` section exposes the same `scripts/` folder to Pylance and Pyright, so imports such as `from repository_paths import REPOSITORY_ROOT` resolve in the editor as well as in pytest. After changing these paths, use **Python: Restart Language Server** if the editor keeps showing an old warning. See [Pylance import paths](https://github.com/microsoft/pylance-release/blob/main/docs/howto/extra-paths-glob-resolution.md).
+The `[tool.pyright]` section exposes the same `scripts/` folder to Pylance and Pyright, so imports such as `from repository_paths import REPOSITORY_ROOT` resolve in the editor as well as in pytest. Its `tests` execution environment turns off the four optional-access checks there, since a test reads record fields it just filled and a None fails the test anyway, while source and scripts keep every check. After changing these paths, use **Python: Restart Language Server** if the editor keeps showing an old warning. See [Pylance import paths](https://github.com/microsoft/pylance-release/blob/main/docs/howto/extra-paths-glob-resolution.md).
 
 ## Code style
 
