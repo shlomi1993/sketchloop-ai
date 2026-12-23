@@ -98,6 +98,7 @@ MIN_SHOWN_SECONDS: Final = 10.0  # A suggestion stays at least this long unless 
 CURVE_STEPS: Final = 16  # Points a curve segment of a path is drawn with
 ELLIPSE_STEPS: Final = 48  # Points an ellipse is drawn with
 MAX_SHAPES: Final = 40  # Most shapes kept from one suggestion
+MAX_COORDINATE_PIXELS: Final = 100_000.0  # Largest number a shape may hold, far beyond any canvas
 STROKE_PIXELS: Final = 2  # Width of a suggestion's strokes on the sketch view
 WAIT_STEP_SECONDS: Final = 0.25  # How often the guide checks whether a turn is due
 TRACK_INTERVAL_SECONDS: Final = 0.4  # How often the drawing is tracked in the newest frame
@@ -180,6 +181,17 @@ class GuideReply:
     remove: tuple[tuple[str, str], ...]  # IDs to remove with their reasons
     show: tuple[GuideSuggestion, ...]  # New suggestions
     refused: tuple[str, ...] = ()  # Image refusals to explain to the guide in its next turn
+
+
+def read_number(value: str | float) -> float:
+    """
+    Read one number of a reply's shape, refusing one that is not finite or lies far beyond any canvas.
+    """
+    number = float(value)
+    if not abs(number) <= MAX_COORDINATE_PIXELS:
+        raise ValueError(f"shape numbers must be finite and at most {MAX_COORDINATE_PIXELS:g}, got {value!r}")
+
+    return number
 
 
 def sample_bezier(controls: Sequence[Point]) -> list[Point]:
@@ -276,7 +288,7 @@ def sample_svg_path(data: str) -> list[list[Point]]:
 
         upper, relative = command.upper(), command.islower()
         count = PATH_ARGUMENTS[upper]
-        arguments = [float(token) for token in tokens[index:index + count]]
+        arguments = [read_number(token) for token in tokens[index:index + count]]
         if len(arguments) < count or any(token.isalpha() for token in tokens[index:index + count]):
             raise ValueError(f"{command} needs {count} numbers")
 
@@ -354,21 +366,23 @@ def read_shape(shape: object, width: int, height: int) -> list[GuideShape]:
     Returns:
         list[GuideShape]: The shape's lines, empty when it cannot be drawn.
     """
-    # A path may hold several subpaths, a line needs two points, and an ellipse two positive radii.
+    # A path may hold several subpaths, a line needs two points, and an ellipse two positive radii. Numbers that are not
+    # finite or that break the curve arithmetic make the shape undrawable.
     try:
         if isinstance(shape, dict) and "path" in shape:
             lines = sample_svg_path(str(shape["path"]))
         elif isinstance(shape, dict) and "polyline" in shape:
-            lines = [[(float(x), float(y)) for x, y in shape["polyline"]]]
+            lines = [[(read_number(x), read_number(y)) for x, y in shape["polyline"]]]
         elif isinstance(shape, dict) and "ellipse" in shape:
-            center_x, center_y, radius_x, radius_y = (float(number) for number in shape["ellipse"])
+            center_x, center_y, radius_x, radius_y = (read_number(number) for number in shape["ellipse"])
             lines = [sample_ellipse(center_x, center_y, abs(radius_x), abs(radius_y))] if radius_x and radius_y else []
         else:
             lines = []
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, ArithmeticError):
         return []
 
-    return [clipped for clipped in (clip_line(line, width, height) for line in lines) if clipped is not None]
+    finite = [line for line in lines if all(math.isfinite(x) and math.isfinite(y) for x, y in line)]
+    return [clipped for clipped in (clip_line(line, width, height) for line in finite) if clipped is not None]
 
 
 def parse_guide_reply(text: str, width: int, height: int,
@@ -1251,18 +1265,19 @@ class ClaudeGuide(Guide):
         reply: GuideReply | None = None
         error: str | None = None
 
-        # A failed call counts toward stopping, and a reply that cannot be read is explained in the next turn.
+        # A failed call counts toward stopping, and a reply that cannot be read is explained in the next turn. Any other
+        # error fails only this turn too, so the guide never stays thinking after its loop has ended.
         try:
             result = self._ask(flattened, text)
             reply = self._read_reply(result, flattened, number)
-        except GuideError as failure:
-            error = str(failure)
-            if self._process is not None:
-                self._process.close()
-                self._process = None
         except GuideReplyError as failure:
             error = str(failure)
             self._add_event(f"Your previous reply was refused: {failure} Reply with the JSON object only.")
+        except Exception as failure:
+            error = str(failure) if isinstance(failure, GuideError) else f"Unexpected {type(failure).__name__}: {failure}"
+            if self._process is not None:
+                self._process.close()
+                self._process = None
 
         # Map the turn's strokes for tracking only when it shows something, since that takes a moment.
         reference_map = self._make_reference_map(gray) if reply is not None and reply.show else None

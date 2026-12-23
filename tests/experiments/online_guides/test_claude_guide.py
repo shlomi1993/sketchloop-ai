@@ -70,6 +70,23 @@ def test_parse_guide_reply_refuses_a_reply_without_a_judgment(text: str) -> None
 
 
 @pytest.mark.sanity
+@pytest.mark.parametrize("shape", [{"polyline": [["1e309", 2], [3, 4]]}, {"polyline": [["nan", 2], [3, 4]]},
+                                   {"ellipse": [100, 100, "-inf", 5]}, {"ellipse": [1e300, 100, 5, 5]},
+                                   {"path": "M 1e309 10 L 20 20"}, {"path": "M 10 10 A 1e-200 5 0 0 1 200 200"}])
+def test_parse_guide_reply_skips_shapes_with_unusable_numbers(shape: dict[str, Any]) -> None:
+    """
+    A shape with an infinite, missing, or huge number, or one that breaks the arc arithmetic, is skipped beside a valid one.
+    """
+    text = json.dumps({"sketching": "pausing", "show": [{"id": "s1", "shapes": [shape, {"polyline": [[10, 10], [50, 50]]}]},
+                                                        {"id": "s2", "shapes": [shape]}]})
+    reply = parse_guide_reply(text, 512, 360)
+
+    # Only the valid line of s1 is kept, and s2, with nothing drawable, is dropped.
+    assert [suggestion.id for suggestion in reply.show] == ["s1"], f"Expected only s1, got {reply.show}"
+    assert reply.show[0].shapes == (GuideShape(polyline=((10, 10), (50, 50))),), f"Got {reply.show[0].shapes}"
+
+
+@pytest.mark.sanity
 def test_suggestions_are_drawn_and_hit_within_reach() -> None:
     """
     The overlay draws a suggestion in its color, and a right click near its stroke hits it while one far off misses.
@@ -161,6 +178,57 @@ def test_guide_stops_after_failing_turns_in_a_row(sheet_frame: np.ndarray, wait_
     status = guide.describe()
     assert stopped and status.turns == 3, f"Expected a stop after 3 turns, got {status}"
     assert "exit code 3" in (status.problem or ""), f"Expected the exit code in the problem, got {status.problem}"
+
+
+def test_guide_takes_the_next_turn_after_a_reply_with_unusable_numbers(sheet_frame: np.ndarray, fake_claude: Callable,
+                                                                       wait_until: Callable) -> None:
+    """
+    A reply whose only shape holds an overflowing number shows nothing, and the next reply's suggestion still shows.
+    """
+    overflowing = json.dumps({"sketching": "pausing", "show": [{"id": "s0", "shapes": [{"polyline": [["1e309", 2], [3, 4]]}]}]})
+    command, _ = fake_claude([overflowing, WHEEL_REPLY])
+    guide = make_guide(command, None)
+    guide.start_thread()
+    try:
+        guide.observe(make_paper_canvas(sheet_frame, 0, 512, 360))
+        guide.request_suggestion()
+        shown = wait_until(lambda: [suggestion.id for suggestion in guide.list_suggestions()] == ["s1"])
+    finally:
+        guide.close()
+
+    # The second turn showed its wheel, and neither turn left a problem.
+    status = guide.describe()
+    assert shown and status.turns >= 2, f"Expected s1 shown after two turns, got {status}"
+    assert status.problem is None and not status.stopped, f"Expected no problem, got {status}"
+
+
+def test_guide_stops_after_unexpected_errors_without_thinking_forever(sheet_frame: np.ndarray, fake_claude: Callable,
+                                                                        wait_until: Callable,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    An unexpected error while reading replies fails each turn, and the guide stops after three, no longer thinking.
+    """
+    def fail_to_read(*arguments: object) -> None:
+        """
+        Fail as a bug in reading a reply would.
+        """
+        raise OverflowError("cannot convert float infinity to integer")
+
+    command, _ = fake_claude([WAIT_REPLY])
+    guide = make_guide(command, None)
+    monkeypatch.setattr(guide, "_read_reply", fail_to_read)
+    guide.start_thread()
+    try:
+        guide.observe(make_paper_canvas(sheet_frame, 0, 512, 360))
+        stopped = wait_until(lambda: guide.describe().stopped)
+    finally:
+        guide.close()
+
+    # The guide gave up after three failed turns, naming the error, and shows no turn in progress.
+    status = guide.describe()
+    assert stopped and status.turns == 3, f"Expected a stop after 3 turns, got {status}"
+    assert "Unexpected OverflowError" in (status.problem or ""), f"Expected the error in the problem, got {status.problem}"
+    assert status.thinking_seconds is None, f"Expected no turn in progress, got {status.thinking_seconds}"
 
 
 @pytest.mark.sanity
