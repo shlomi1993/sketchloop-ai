@@ -21,7 +21,7 @@ from sketchloop.candidates import (MODEL_INPUT_FILE, OUTPUT_FILE, CandidateGener
                                    CandidateRequest, GeneratedCandidate, decode_strokes, encode_png)
 from sketchloop.domain import (BackendIdentity, ColorMode, ControlValue, EffectiveSettings, ExecutionKind, ImageRef,
                                Unavailable, first_line)
-from sketchloop.pausing import count_held_seconds
+from sketchloop.pausing import GenerationCancelled, count_held_seconds
 
 
 ADAPTER_NAME: Final = "sketchloop.controlnet-candidates"  # Saved with every candidate, so never rename it
@@ -242,6 +242,8 @@ class SketchToLinesCandidateGenerator(CandidateGenerator):
         assert runner is not None, "ControlNet pipeline runner must be loaded before running."
         try:
             return runner(seed, **pipeline_kwargs)
+        except GenerationCancelled:
+            raise
         except Exception as error:
             raise CandidateGenerationError(f"ControlNet candidate generation failed: {first_line(error).rstrip('.')}. Free memory and retry.") from error  # noqa: E501
 

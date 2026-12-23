@@ -9,10 +9,13 @@ import pytest
 from typing import Any, Final
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, GenerationMode, PipelineRunner, TorchDevice
+from sketchloop.backends.fake import FakeGenerator
+from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, encode_png
 from sketchloop.candidates.generators.sketch_to_image import (OBJECT_NEGATIVE_PROMPT, OBJECT_STYLE, PROMPT_TEMPLATE,
                                                               SketchToImageCandidateGenerator, build_image_prompt,
                                                               size_model_input)
+from sketchloop.pausing import GenerationCancelled
 from tests.conftest import RecordingRunner
 
 
@@ -100,13 +103,41 @@ def test_generator_failures_name_the_cause() -> None:
             """
             return super().__call__(seed, **pipeline_kwargs | {"width": 64, "height": 64})
 
-    # The backend's message is kept behind the generator's own prefix.
+    class CancellingRunner(PipelineRunner):
+        """
+        Test-only pipeline stand-in that stops on cancellation.
+        """
+
+        def __call__(self, seed: int, **pipeline_kwargs: Any) -> np.ndarray:
+            """
+            Raise GenerationCancelled as an interrupted denoising step does.
+            """
+            raise GenerationCancelled("synthetic stop")
+
+    # The backend's message is kept behind the generator's own prefix, while cancellation propagates unwrapped.
     with pytest.raises(CandidateGenerationError, match=r"^The image backend failed: .*synthetic out of memory"):
         generate_from(FailingRunner())
+    with pytest.raises(GenerationCancelled, match="synthetic stop"):
+        generate_from(CancellingRunner())
 
     # An image of another size could not lie over the sketch.
     with pytest.raises(CandidateGenerationError, match="returned an image of another size"):
         generate_from(SquareRunner())
+
+
+@pytest.mark.sanity
+def test_generator_identity_is_public_without_loading_weights(recording_runner: type[RecordingRunner]) -> None:
+    """
+    Fake, Diffusers, and T2I-Adapter generators expose public identity before loading weights, matching output provenance.
+    """
+    for generator in (
+        FakeGenerator(),
+        DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU, runner=recording_runner()),
+        T2IAdapterSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU, runner=recording_runner()),
+    ):
+        wrapped = SketchToImageCandidateGenerator(generator)
+        assert wrapped.identity == generator.identity, f"Wrapper identity must match backend identity for {generator}"
+        assert generator.identity.adapter, f"Expected non-empty adapter name for {generator}"
 
 
 @pytest.mark.sanity
