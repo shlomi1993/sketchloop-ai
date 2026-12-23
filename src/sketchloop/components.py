@@ -180,7 +180,7 @@ def make_generator(settings: Settings) -> Generator:
     # A backend that is not registered by name here is an experiment, which registered itself by its key.
     backend = settings.generator.backend
     if backend not in GENERATORS:
-        return list_approaches(ExperimentalGenerator)[backend].from_settings(settings)
+        return list_approaches(ExperimentalGenerator)[backend].from_settings(settings)  # pyright: ignore[reportAbstractUsage]
 
     return GENERATORS[backend](settings)
 

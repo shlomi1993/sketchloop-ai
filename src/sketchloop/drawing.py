@@ -130,6 +130,7 @@ def build_reveal_patch(candidate: PooledCandidate, placed_gray: np.ndarray, area
     if candidate.result.preserves_layout:
         left, top, canvas_width, canvas_height = candidate.result.canvas_box
         bgr = cv2.imdecode(np.frombuffer(candidate.result.payloads[candidate.result.output.path], np.uint8), cv2.IMREAD_COLOR)
+        assert bgr is not None, "A candidate's image was decoded when it was made."
         patch[..., :3] = cv2.cvtColor(bgr[top:top + canvas_height, left:left + canvas_width], cv2.COLOR_BGR2RGB)
         patch[..., 3] = np.where(area > 0, 255, 0)
         return patch
@@ -316,6 +317,20 @@ class GuidedDrawing:
         return self._record
 
     @property
+    def lassos(self) -> tuple[LassoRecord, ...]:
+        """
+        Return the lassos, which every drawing started here holds, empty without hidden candidates.
+        """
+        return self._record.lassos or ()
+
+    @property
+    def reveals(self) -> tuple[RevealRecord, ...]:
+        """
+        Return the reveals, which every drawing started here holds, empty without hidden candidates.
+        """
+        return self._record.reveals or ()
+
+    @property
     def is_open(self) -> bool:
         """
         Tell whether the drawing has not ended yet.
@@ -422,6 +437,7 @@ class GuidedDrawing:
         with self._lock:
             self._require_open()
             versions = self._record.prompt_versions
+            assert versions, "An open drawing holds the Prompt versions from its Start."
 
             # Keep an unchanged text, and fold an edit within the settle time into the latest version after Start.
             latest = versions[-1]
@@ -444,7 +460,8 @@ class GuidedDrawing:
         Resolve a prompt origin against this drawing's own suggestions.
         """
         # Look the ID up in this drawing only, so an ID from another drawing or a stale tab is recorded as unavailable.
-        return resolve_prompt_origin(prompt, suggestion_id, self._record.prompt_suggestions, used_at, OUTSIDE_DRAWING_REASON)
+        suggestions = self._record.prompt_suggestions or ()
+        return resolve_prompt_origin(prompt, suggestion_id, suggestions, used_at, OUTSIDE_DRAWING_REASON)
 
     def record_prompt_suggestion(self, record: PromptSuggestionRecord) -> PromptSuggestionRecord:
         """
@@ -462,7 +479,7 @@ class GuidedDrawing:
                 raise SketchLoopError("Suggestions are off in this drawing.")
 
             # Number it after the earlier ones, note the latest capture, and save it.
-            previous = self._record.prompt_suggestions
+            previous = self._record.prompt_suggestions or ()
             captures = self._record.captures
             numbered = replace(record, number=len(previous) + 1, after_capture=captures[-1].number if captures else None)
             self._record = replace(self._record, prompt_suggestions=(*previous, numbered))
@@ -625,6 +642,7 @@ class GuidedDrawing:
             if error is not None:
                 raise error
 
+            assert canvas is not None, "A capture without an error has its canvas."
             return capture, canvas
 
     def record_lasso(self, points: Sequence[tuple[int, int]], capture: int, proposed: bool = False) -> LassoRecord:
@@ -643,7 +661,7 @@ class GuidedDrawing:
             self._require_candidates()
 
             # Number the lasso after the earlier ones, cancelling any lasso still waiting, since the newest one replaces it.
-            lassos = self._record.lassos
+            lassos = self.lassos
             lasso = LassoRecord(number=len(lassos) + 1, at=self._now(),
                                 seconds_since_start=self.seconds_since_start, capture=capture, points=tuple(points),
                                 status=LassoStatus.PENDING, proposed=proposed)
@@ -667,11 +685,11 @@ class GuidedDrawing:
             self._require_candidates()
 
             # Only a lasso still waiting changes, so a late runner cannot overwrite a reveal or a cancellation.
-            record = self._record.lassos[lasso - 1]
+            record = self.lassos[lasso - 1]
             if record.status != LassoStatus.PENDING:
                 return
 
-            changed = merge_numbered(self._record.lassos, replace(record, status=status))
+            changed = merge_numbered(self.lassos, replace(record, status=status))
             self._save_change(replace(self._record, lassos=changed), {})
             self._refresh_reveal_overlay()
 
@@ -690,8 +708,9 @@ class GuidedDrawing:
         # Close the window after the latest capture, which was scored against it, and decide it from its recorded scores.
         captures = self._record.captures
         last_capture = captures[-1].number if captures and captures[-1].number > reveal.baseline_capture else None
-        window = SuggestionWindow(ended_at=ended_at, end=end, last_capture=last_capture)
-        return replace(reveal, window=window, decision=decide_reveal(self._record, reveal, self._record.rule))
+        window, rule = SuggestionWindow(ended_at=ended_at, end=end, last_capture=last_capture), self._record.rule
+        assert rule is not None, "A drawing with hidden candidates has its follow rule."
+        return replace(reveal, window=window, decision=decide_reveal(self._record, reveal, rule))
 
     def _list_shown(self) -> list[int]:
         """
@@ -817,27 +836,29 @@ class GuidedDrawing:
             self._require_candidates()
 
             # A lasso request reveals only in a lasso still waiting, since a newer lasso or a reveal may have settled it.
-            record, lasso_record = self._record, self._record.lassos[lasso - 1]
+            record, lassos, reveals, stored = self._record, self.lassos, self.reveals, self._record.candidates or ()
+            lasso_record = lassos[lasso - 1]
             if request == RevealRequest.LASSO and lasso_record.status != LassoStatus.PENDING:
                 return None
 
             # Rank the pool on the baseline canvas, and pick the best candidate not yet shown in this lasso.
             timings: dict[str, float] = {}
             fits, revealed, ranking, placed, area = self._rank_candidates(lasso_record, canvas, candidates, timings)
-            shown = {record.candidates[reveal.candidate - 1].id for reveal in record.reveals if reveal.lasso == lasso}
+            shown = {stored[reveal.candidate - 1].id for reveal in reveals if reveal.lasso == lasso}
             fresh = [index for index in ranking if candidates[index].id not in shown]
             if not fresh:
                 return None
 
             # Reuse the record of a candidate shown before, or add it with its files, and save the revealed mask.
-            winner, number = fresh[0], len(record.reveals) + 1
-            known = {item.id: item for item in record.candidates}
+            winner, number = fresh[0], len(reveals) + 1
+            known = {item.id: item for item in stored}
             candidate, files = known.get(candidates[winner].id), {}
             added: tuple[CandidateRecord, ...] = ()
             if candidate is None:
                 candidate, files = build_candidate_record(len(known) + 1, candidates[winner])
                 added = (candidate,)
-            lines = revealed[winner]
+            lines, fit, placed_gray = revealed[winner], fits[winner], placed[winner]
+            assert lines is not None and fit is not None and placed_gray is not None, "A ranked candidate was placed."
             mask, mask_payload = encode_grayscale_png(lines.mask, f"reveals/reveal-{number}/revealed.png",
                                                       "The revealed piece cannot be encoded as PNG. Draw the loop again.")
             files[mask.path] = mask_payload
@@ -857,7 +878,7 @@ class GuidedDrawing:
             shown_at = self._record.started_at + timedelta(seconds=shown_seconds)
             reveal = RevealRecord(number=number, id=uuid.uuid4().hex, lasso=lasso, request=request,
                                   requested_at=record.captures[requested_capture - 1].at, shown_at=shown_at,
-                                  baseline_capture=baseline_capture, candidate=candidate.number, fit=fits[winner], mask=mask,
+                                  baseline_capture=baseline_capture, candidate=candidate.number, fit=fit, mask=mask,
                                   pixel_count=lines.pixel_count, skeleton_pixels=lines.skeleton_pixels,
                                   attached_share=lines.attached_share, score=lines.score, rank=ranking.index(winner) + 1,
                                   usable_candidates=len(ranking), aligned_candidates=sum(fit is not None for fit in fits),
@@ -870,29 +891,29 @@ class GuidedDrawing:
                 """
                 Return whether the new piece replaces an earlier piece still in its window.
                 """
-                earlier = record.lassos[record.reveals[item - 1].lasso - 1]
+                earlier = lassos[reveals[item - 1].lasso - 1]
                 if request == RevealRequest.ANOTHER:
                     return earlier.number == lasso
 
                 return earlier.number != lasso and earlier.proposed == lasso_record.proposed
 
-            replaced = [self._end_reveal(record.reveals[item - 1], WindowEnd.REPLACED, shown_at) for item in self._visible
+            replaced = [self._end_reveal(reveals[item - 1], WindowEnd.REPLACED, shown_at) for item in self._visible
                         if is_replaced(item)]
             started = time.perf_counter()
-            self._save_change(replace(record, candidates=(*record.candidates, *added),
-                                      lassos=merge_numbered(record.lassos, replace(lasso_record, status=LassoStatus.REVEALED)),
-                                      reveals=merge_numbered(record.reveals, *replaced, reveal)), files)
+            self._save_change(replace(record, candidates=(*stored, *added),
+                                      lassos=merge_numbered(lassos, replace(lasso_record, status=LassoStatus.REVEALED)),
+                                      reveals=merge_numbered(reveals, *replaced, reveal)), files)
 
             # The saving time is known only after saving, so it reaches drawing.json with the drawing's next save.
             reveal = replace(reveal, timings_seconds=timings | {SuggestionStage.SAVING: time.perf_counter() - started})
-            self._record = replace(self._record, reveals=merge_numbered(self._record.reveals, reveal))
+            self._record = replace(self._record, reveals=merge_numbered(self.reveals, reveal))
             for item in replaced:
                 del self._visible[item.number]
                 self._dismissed.discard(item.number)
                 self._hiding.discard(item.number)
             is_outlined = self.reveal_params.show_outlines and candidates[winner].result.preserves_layout
             outline_mask = lines.mask if is_outlined else None
-            patch = build_reveal_patch(candidates[winner], placed[winner], area, reveal.color, outline_mask)
+            patch = build_reveal_patch(candidates[winner], placed_gray, area, reveal.color, outline_mask)
             self._visible[number] = VisibleReveal(number=number, color=reveal.color, mask=lines.mask, patch=patch,
                                                   click_area=area if is_outlined else lines.mask, scored_payload=scored_payload,
                                                   baseline=canvas, shown_seconds=shown_seconds,
@@ -949,9 +970,9 @@ class GuidedDrawing:
             # Snapshot before adding the dismiss capture so a failed save restores the drawing whole.
             before, files_before = self._record, set(self._pending_files)
             self._take_capture(captured, source, rotation, frame_age_seconds, CaptureTrigger.DISMISS)
-            hidden = replace(self._record.reveals[hit - 1], hidden_at=self._now())
+            hidden = replace(self.reveals[hit - 1], hidden_at=self._now())
             try:
-                self._save_change(replace(self._record, reveals=merge_numbered(self._record.reveals, hidden)), {})
+                self._save_change(replace(self._record, reveals=merge_numbered(self.reveals, hidden)), {})
             except StoreError:
                 self._record = before
                 for path in set(self._pending_files) - files_before:
@@ -1000,7 +1021,7 @@ class GuidedDrawing:
         Return whether a piece of the lasso is still in its window, shown or hidden by a right click.
         """
         with self._lock:
-            return any(self._record.reveals[number - 1].lasso == lasso for number in self._visible)
+            return any(self.reveals[number - 1].lasso == lasso for number in self._visible)
 
     def find_piece_at(self, x: int, y: int) -> int | None:
         """
@@ -1026,12 +1047,12 @@ class GuidedDrawing:
 
             # End every piece still in its window, hidden ones included, and cancel a waiting lasso only after a reset.
             ended_at = self._now()
-            ended = [self._end_reveal(self._record.reveals[number - 1], end, ended_at) for number in self._visible]
-            record = replace(self._record, reveals=merge_numbered(self._record.reveals, *ended))
+            ended = [self._end_reveal(self.reveals[number - 1], end, ended_at) for number in self._visible]
+            record = replace(self._record, reveals=merge_numbered(self.reveals, *ended))
             waiting = [replace(lasso, status=LassoStatus.CANCELLED) for lasso in record.lassos or ()
                        if lasso.status == LassoStatus.PENDING and end == WindowEnd.RESET]
             if waiting:
-                record = replace(record, lassos=merge_numbered(record.lassos, *waiting))
+                record = replace(record, lassos=merge_numbered(record.lassos or (), *waiting))
             self._save_change(record, {})
             self._visible, self._hiding, self._dismissed = {}, set(), set()
             self._refresh_reveal_overlay()
@@ -1101,15 +1122,15 @@ class GuidedDrawing:
             origin = None if final_prompt is None else self._resolve_prompt_origin(final_prompt, prompt_suggestion_id, ended_at)
 
             # End every open reveal's window with the drawing, deciding it, and cancel a lasso still waiting.
-            unfinished = self._record
-            reveals = [self._end_reveal(unfinished.reveals[number - 1], WindowEnd(end), ended_at) for number in self._visible]
-            waiting = [replace(lasso, status=LassoStatus.CANCELLED) for lasso in unfinished.lassos
+            unfinished, unfinished_reveals, unfinished_lassos = self._record, self.reveals, self.lassos
+            reveals = [self._end_reveal(unfinished_reveals[number - 1], WindowEnd(end), ended_at) for number in self._visible]
+            waiting = [replace(lasso, status=LassoStatus.CANCELLED) for lasso in unfinished_lassos
                        if lasso.status == LassoStatus.PENDING]
             events = (*unfinished.candidate_events, *candidate_events) if unfinished.candidate_events is not None else None
             changed = replace(unfinished, ended_at=ended_at, end=DrawingEnd(end), final_capture=final_capture,
                               final_prompt=final_prompt, final_prompt_origin=origin,
-                              reveals=merge_numbered(unfinished.reveals, *reveals),
-                              lassos=merge_numbered(unfinished.lassos, *waiting), candidate_events=events)
+                              reveals=merge_numbered(unfinished_reveals, *reveals),
+                              lassos=merge_numbered(unfinished_lassos, *waiting), candidate_events=events)
 
             # Save the end in one change, and undo the final capture with it when the save fails, so finishing again adds
             # only one.

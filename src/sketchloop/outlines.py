@@ -53,7 +53,7 @@ def erase_ground_lines(edges: np.ndarray, is_object: np.ndarray) -> None:
     segments = cv2.HoughLinesP(grown, 1, np.pi / 180, min_length, minLineLength=min_length, maxLineGap=6)
     for left, start, right, end in [] if segments is None else segments.reshape(-1, 4).tolist():
         if min(start, end) > foot and abs(end - start) < GROUND_MAX_SLOPE * abs(right - left):
-            cv2.line(edges, (left, start), (right, end), 0, GROUND_BAND_PIXELS)
+            cv2.line(edges, (int(left), int(start)), (int(right), int(end)), 0, GROUND_BAND_PIXELS)
 
 
 def find_edge_lines(image: np.ndarray) -> np.ndarray:
@@ -89,7 +89,8 @@ def count_branches(lines: np.ndarray) -> np.ndarray:
     padded = np.pad(lines > 0, 1)
     height, width = lines.shape
     ring = [padded[1 + y:1 + y + height, 1 + x:1 + x + width] for x, y in RING]
-    return sum((~ring[index] & ring[(index + 1) % len(ring)]).astype(np.int32) for index in range(len(ring)))
+    steps = ((~ring[index] & ring[(index + 1) % len(ring)]).astype(np.int32) for index in range(len(ring)))
+    return sum(steps, np.zeros((height, width), np.int32))
 
 
 def trace_pieces(lines: np.ndarray) -> list[np.ndarray]:
@@ -214,7 +215,7 @@ def trace_outlines(image: np.ndarray, sketch: np.ndarray) -> tuple[np.ndarray, .
     scale = float(np.clip(REFERENCE_SKETCH_PIXELS / max(sketch_side, 1), 1, MAX_ENLARGEMENT))
     enlarged = part if scale == 1 else cv2.resize(part, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     lines = [smooth_line(line) for line in join_pieces(trace_pieces(find_edge_lines(enlarged)))]
-    return tuple((line + 0.5) / scale - 0.5 + (left, top) for line in lines if len(line) >= MIN_OUTLINE_POINTS)
+    return tuple((line + 0.5) / scale - 0.5 + np.array((left, top)) for line in lines if len(line) >= MIN_OUTLINE_POINTS)
 
 
 def keep_new_runs(line: np.ndarray, hidden: np.ndarray, bridge_pixels: float) -> list[np.ndarray]:

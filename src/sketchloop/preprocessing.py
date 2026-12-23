@@ -181,7 +181,7 @@ def find_paper_corners(gray: np.ndarray, paper_mask: np.ndarray | None = None) -
     contours = cv2.findContours(paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
     paper = max(contours, key=cv2.contourArea, default=None)
     area_ratio = 0.0 if paper is None else cv2.contourArea(paper) / (width * height)
-    if not MIN_PAPER_AREA_RATIO <= area_ratio <= MAX_PAPER_AREA_RATIO:
+    if paper is None or not MIN_PAPER_AREA_RATIO <= area_ratio <= MAX_PAPER_AREA_RATIO:
         return None
 
     # Simplify the outline and accept it only as a convex quadrilateral.
@@ -799,7 +799,7 @@ def rotate_image(gray: np.ndarray, rotation: int) -> np.ndarray:
     """
     Rotate an image clockwise by 0, 90, 180, or 270 degrees.
     """
-    rotate_code = ROTATE_CODES[rotation]
+    rotate_code = ROTATE_CODES[Rotation(rotation)]
     return gray if rotate_code is None else cv2.rotate(gray, rotate_code)
 
 
@@ -1050,6 +1050,7 @@ def list_sheet_points(geometry: SheetGeometry) -> np.ndarray:
     if geometry.corners is not None:
         return np.array(geometry.corners, dtype=np.float64)
 
+    assert geometry.crop is not None, "A sheet without corners has its box."
     left, top, width, height = geometry.crop
     return np.array([(left, top), (left + width, top + height)], dtype=np.float64)
 
@@ -1183,9 +1184,9 @@ def find_sheet_geometry(rotated: np.ndarray, rotation: int,
     tilt = measure_sheet_tilt(rotated, scale, tilt_from_hull=True, paper_mask=paper_mask)
     turned = turn_by_tilt(rotated, tilt)
     outline = paper_mask if turned is rotated else find_paper_mask(turned, scale)
-    crop = cv2.boundingRect(whiten_outside_paper(turned, outline, scale)[1])
+    box_left, box_top, box_width, box_height = cv2.boundingRect(whiten_outside_paper(turned, outline, scale)[1])
     geometry = SheetGeometry(frame_width=width, frame_height=height, rotation=rotation, corners=None, tilt_degrees=tilt,
-                             crop=crop)
+                             crop=(box_left, box_top, box_width, box_height))
     return geometry, (turned, outline)
 
 

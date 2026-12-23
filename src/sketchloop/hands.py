@@ -244,5 +244,6 @@ def find_hand_on_sheet(detector: HandDetector, frame: np.ndarray, rotation: int,
     upright = rotate_image(frame, rotation)
     if focus_area is not None:
         _, box = crop_to_focus_area(upright[:, :, 0], focus_area)
-        upright = upright[box["y"]:box["y"] + box["height"], box["x"]:box["x"] + box["width"]]
+        left, top, width, height = (int(box[key]) for key in ("x", "y", "width", "height"))
+        upright = upright[top:top + height, left:left + width]
     return any(is_on_sheet(palm.center, geometry) for palm in detector.find_palms(upright))

@@ -60,7 +60,7 @@ def find_straight_segments(grown_lines: np.ndarray, min_length: int, params: Lin
     max_gap = round(params.long_line_gap_share * max(grown_lines.shape))
     found = cv2.HoughLinesP(grown_lines, 1, np.pi / 180, threshold=round(params.long_line_vote_share * min_length),
                             minLineLength=min_length, maxLineGap=max_gap)
-    return [] if found is None else found.reshape(-1, 4).tolist()
+    return [] if found is None else np.asarray(found, dtype=np.int64).reshape(-1, 4).tolist()
 
 
 def is_on_canvas_border(x: int, y: int, canvas_shape: tuple[int, ...], border_pixels: int) -> bool:

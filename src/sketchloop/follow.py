@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final
+from typing import Final, TypeGuard
 
 from sketchloop.domain import ControlValue, Unavailable, freeze_controls, is_count, require, require_duration
 from sketchloop.preprocessing import LOCAL_STROKE_CONTRAST, decode_grayscale, find_skeleton
@@ -60,7 +60,7 @@ NO_PARTS_REASON: Final = "no parts suggested"
 NO_TARGET_REASON: Final = "no new lines to follow"
 
 
-def is_finite_number(value: object) -> bool:
+def is_finite_number(value: object) -> TypeGuard[int | float]:
     """
     Tell whether a value is a finite int or float, not a bool.
     """
@@ -84,7 +84,7 @@ def freeze_warp(warp: object) -> tuple[tuple[float, float, float], ...] | None:
     if not all(isinstance(row, Sequence) and len(row) == 3 and all(is_finite_number(value) for value in row) for row in warp):
         return None
 
-    return tuple(tuple(float(value) for value in row) for row in warp)
+    return tuple((float(row[0]), float(row[1]), float(row[2])) for row in warp)
 
 
 class AlignmentRegion(StrEnum):
@@ -472,7 +472,7 @@ def invert_warp(baseline_to_capture: np.ndarray) -> tuple[tuple[float, float, fl
         return None
 
     inverse /= inverse[2, 2]
-    return tuple(tuple(float(value) for value in row) for row in inverse)
+    return tuple((float(row[0]), float(row[1]), float(row[2])) for row in inverse)
 
 
 def find_new_strokes(baseline_darkness: np.ndarray, aligned_darkness: np.ndarray, occluders: np.ndarray) -> np.ndarray:
@@ -738,9 +738,10 @@ class AlignedStrokeFollowDetector(FollowDetector):
         # Refuse a failed, implausible, or singular warp, recording why.
         height, width = baseline.shape
         failure = correlation if isinstance(correlation, Unavailable) else None
-        if failure is None:
+        if not isinstance(correlation, Unavailable):
+            assert baseline_to_capture is not None, "A converged alignment has its warp."
             failure = find_implausible_warp(correlation, baseline_to_capture, width, height)
-        warp = invert_warp(baseline_to_capture) if failure is None else None
+        warp = invert_warp(baseline_to_capture) if failure is None and baseline_to_capture is not None else None
         if failure is None and warp is None:
             failure = Unavailable(f"{NOT_CONVERGED_REASON}: singular warp")
         if failure is not None:
@@ -749,6 +750,7 @@ class AlignedStrokeFollowDetector(FollowDetector):
             return alignment, None, ()
 
         # Warp the capture into the baseline frame, repeating its border so the edge does not look like a stroke.
+        assert baseline_to_capture is not None, "A converged alignment has its warp."
         flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
         aligned = cv2.warpPerspective(capture, baseline_to_capture, (width, height), flags=flags, borderMode=cv2.BORDER_REPLICATE)
 
@@ -910,7 +912,7 @@ def find_usable_part(scores: CaptureScores, part: int, rule: FollowRule) -> Part
         PartScores | None: The part's scores, or None when this capture cannot decide the part.
     """
     alignment = scores.alignment
-    if not alignment.converged or alignment.correlation < rule.min_correlation:
+    if not alignment.converged or isinstance(alignment.correlation, Unavailable) or alignment.correlation < rule.min_correlation:
         return None
 
     # Scores saved before per-part scoring, or of fewer parts, cannot decide this part.
@@ -941,12 +943,14 @@ def decide_part(part: int, window: Sequence[tuple[int, CaptureScores]], rule: Fo
 
     # Too few new strokes anywhere means the person has not drawn yet, which says nothing about the part.
     number, scores, part_scores = usable[-1]
+    assert scores.new_stroke_pixels is not None, "An aligned capture counts its new strokes."
     if scores.new_stroke_pixels < rule.min_new_stroke_pixels:
         return PartDecision(part=part, result=FollowResult.UNDETERMINED, deciding_capture=number, reason=NOTHING_NEW_REASON)
 
     # Followed needs enough of the part drawn over and enough of the nearby new drawing on the part.
     coverage = read_tolerance(part_scores.coverage, rule.coverage_tolerance_pixels, "coverage")
     precision = read_tolerance(part_scores.precision, rule.precision_tolerance_pixels, "precision")
+    assert not isinstance(coverage, Unavailable), "A usable part has its coverage."
     precise = not isinstance(precision, Unavailable) and precision >= rule.min_precision
     followed = coverage >= rule.min_coverage and precise
     result = FollowResult.FOLLOWED if followed else FollowResult.NOT_FOLLOWED

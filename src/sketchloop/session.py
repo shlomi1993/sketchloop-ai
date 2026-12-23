@@ -279,7 +279,7 @@ class SketchSession:
         measure_total = partial(measure_total_seconds, round_started, capture_seconds)
         stage = RoundStage.PREPROCESSING
         steps: tuple[PreprocessingStep, ...] = ()
-        request = None
+        request, sketch_payload = None, b""
 
         # Run each stage, tracking the active one so a failure record names it.
         try:
@@ -327,6 +327,7 @@ class SketchSession:
 
         self.records.append(record)
         folder = self.store.locate_round(self.session_id, number)
+        assert not isinstance(record.total_seconds, Unavailable), "A round run here measured its total."
         outcome = RoundOutcome(number=number, folder=folder, raw_sketch=raw_sketch, steps=steps, iteration=iteration,
                                timings_seconds=record.timings_seconds, total_seconds=record.total_seconds, scores=scores)
         self.rounds.append(outcome)
@@ -341,7 +342,7 @@ class SketchSession:
         """
         # Accept a selection only for the latest round, and only once.
         latest_id = self.rounds[-1].iteration.id if self.rounds else None
-        if selection.iteration_id != latest_id or latest_id in self.selections:
+        if latest_id is None or selection.iteration_id != latest_id or latest_id in self.selections:
             raise InvalidSelectionError("A selection must be for the latest round and recorded once. Run a round first.")
 
         # Save the round's record with the selection first, so a failed save leaves the choice open for a retry.

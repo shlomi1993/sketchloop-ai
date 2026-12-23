@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import IntEnum, StrEnum
 from types import MappingProxyType
-from typing import Final, TypeAlias
+from typing import Final, TypeAlias, TypeGuard
 
 
 # Persisted records carry this version so later readers can migrate older runs.
@@ -150,14 +150,14 @@ def require(condition: object, message: str) -> None:
         raise InvalidRecordError(message)
 
 
-def is_count(value: object, minimum: int) -> bool:
+def is_count(value: object, minimum: int) -> TypeGuard[int]:
     """
     Tell whether a value is an int, not a bool, of at least the minimum.
     """
     return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
 
 
-def is_aware(moment: object) -> bool:
+def is_aware(moment: object) -> TypeGuard[datetime]:
     """
     Tell whether a value is a timezone-aware datetime.
     """
@@ -168,8 +168,8 @@ def require_duration(value: object, label: str) -> None:
     """
     Refuse a duration that is not a finite number of seconds of at least 0.
     """
-    is_number = isinstance(value, int | float) and not isinstance(value, bool)
-    require(is_number and math.isfinite(value) and value >= 0, f"{label} must be finite seconds >= 0, got {value!r}.")
+    is_duration = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    require(is_duration, f"{label} must be finite seconds >= 0, got {value!r}.")
 
 
 def freeze_controls(controls: Mapping[str, ControlValue]) -> Mapping[str, ControlValue]:
