@@ -1,6 +1,6 @@
 # Insights from the guided-sketching approaches
 
-The study in [ADR 0021](../decisions/0021-guided-sketching-and-user-study.md) needs a system that guides a person's paper sketch without drawing the design for them (S01), on the owner's M2 Pro, with participant data kept local (S05). Six approaches were built or tried between October and December 2026. This folder records what each one taught, so the choice to continue with hidden images can be traced and the experiments can be repeated or picked up later.
+The study in [ADR 0021](../decisions/0021-guided-sketching-and-user-study.md) needs a system that guides a person's paper sketch without drawing the design for them (S01), on the owner's M2 Pro, with participant data kept local (S05). Six approaches were built or tried between October and December 2026, and a seventh was tried by hand without an adapter. This folder records what each one taught, so the choice to continue with hidden images can be traced and the experiments can be repeated or picked up later.
 
 | # | Approach | How suggestions appear | Time to a suggestion | Runs locally | Verdict |
 | --- | --- | --- | --- | --- | --- |
@@ -10,6 +10,7 @@ The study in [ADR 0021](../decisions/0021-guided-sketching-and-user-study.md) ne
 | 4 | [Claude guide](claude-guide.md) | A Claude Code session suggests curved strokes on its own | 1 to 6 s per turn | No, frames go to Anthropic | Good judgment and placement, simple strokes, debug only |
 | 5 | [Codex guide](codex-guide.md) | A Codex session previews a concept, then a pencil image | About 15 s to an outline, about 60 s to the image | No, frames go to OpenAI | Rich concepts, too slow and remote, debug only |
 | 6 | [Hailo-10H accelerator](hailo-accelerator.md) | Hidden images or a local guide on the Hailo-10H | Not faster than the Apple GPU | Yes | Parked until a ControlNet is compiled for it |
+| 7 | [Antigravity guide](antigravity-guide.md) | Curved strokes from an Antigravity session, tried by hand with no adapter | Not measured | No, frames go to Google | Placement looked close on one frame, no verified transport, no adapter |
 
 ## What the approaches taught
 
