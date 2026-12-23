@@ -23,7 +23,7 @@ from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidates import CandidateRequest, GeneratedCandidate
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator
 from sketchloop.candidates.pool import JobKind, PooledCandidate
-from sketchloop.candidates.reveal import decode_candidate
+from sketchloop.candidates.reveal import RevealParams, decode_candidate
 from sketchloop.candidates.runner import CandidateRunner
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import (BackendIdentity, Candidate, ExecutionKind, GenerationRequest, ImageRef, SketchSource,
@@ -40,6 +40,11 @@ from sketchloop.session import SketchSession
 # A finished AI study drawing saved by the removed stroke suggester: Initial and Guidance prompts, a prompt suggestion, a
 # shown suggestion whose first part was drawn, and a final prompt edited from the prompt suggestion.
 LEGACY_DRAWING: Final = Path(__file__).parent / "fixtures" / "legacy-drawing.json"
+# The fake candidate generator draws the strokes at a scale from 0.8 to 1.0, which the fit undoes at 1.0 to 1.25, so tests
+# search only the 7 steps of the default 33-scale grid around that range, which give the same fits several times faster.
+DEFAULT_FIT_SCALES: Final = np.geomspace(RevealParams().min_scale, RevealParams().max_scale, RevealParams().scale_count)
+FAKE_FIT_PARAMS: Final = RevealParams(min_scale=float(DEFAULT_FIT_SCALES[17]), max_scale=float(DEFAULT_FIT_SCALES[23]),
+                                      scale_count=7)
 
 
 @pytest.fixture(autouse=True)
@@ -232,7 +237,7 @@ def controller(tmp_path: Path) -> AppController:
     """
     Provide a controller with the deterministic fake backend and a runs folder under tmp_path.
     """
-    return AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
+    return AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), reveal_params=FAKE_FIT_PARAMS)
 
 
 @pytest.fixture(name="recording_runner")

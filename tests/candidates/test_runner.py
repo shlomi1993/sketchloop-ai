@@ -13,7 +13,6 @@ from typing import Final
 from sketchloop.candidates import CandidateGenerator, CandidateRequest, GeneratedCandidate
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator, build_instruction
 from sketchloop.candidates.pool import DropReason, JobKind, PoolPolicy
-from sketchloop.candidates.reveal import RevealParams
 from sketchloop.candidates.runner import CandidateRunner, LiveFrame, RunnerState, count_moved_stroke_pixels
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import SketchSource
@@ -22,6 +21,7 @@ from sketchloop.experiments import CandidateEventKind, LassoStatus, MemoryStore,
 from sketchloop.follow import AlignedStrokeFollowDetector
 from sketchloop.pausing import pass_step
 from sketchloop.preprocessing import make_paper_canvas
+from tests.conftest import FAKE_FIT_PARAMS
 
 
 LOWER_LASSO: Final = ((170, 225), (330, 225), (330, 340), (170, 340))  # Below the sheet's rectangle, where the fake adds a ring
@@ -52,10 +52,10 @@ def start_runner(generator: CandidateGenerator, take_frame: Callable[[], LiveFra
     Start a hidden-candidate drawing in memory and its runner with a fake clock, seeds counting from 0, and optional frames.
     """
     drawing = GuidedDrawing(MemoryStore(), "session", 1, generator, canvas_width=512, canvas_height=360,
-                            save_interval_seconds=2.0, initial_prompt="a car", pool_policy=policy)
+                            save_interval_seconds=2.0, initial_prompt="a car", pool_policy=policy, reveal_params=FAKE_FIT_PARAMS)
     clock = FakeClock()
     seeds = iter(range(1000))
-    runner = CandidateRunner(generator, drawing, policy, RevealParams(), AlignedStrokeFollowDetector(), clock=clock,
+    runner = CandidateRunner(generator, drawing, policy, FAKE_FIT_PARAMS, AlignedStrokeFollowDetector(), clock=clock,
                              draw_seed=lambda: next(seeds), take_frame=take_frame or (lambda: None))
     return drawing, runner, clock
 

@@ -25,6 +25,7 @@ from sketchloop.experiments import (CandidateEvent, CandidateEventKind, DrawingS
                                     StudyCondition)
 from sketchloop.preprocessing import decode_grayscale
 from sketchloop.session import SketchSession
+from tests.conftest import FAKE_FIT_PARAMS
 
 
 LOWER_LASSO: Final = ((170, 225), (330, 225), (330, 340), (170, 340))  # Below the sheet's rectangle, where the fake adds a ring
@@ -214,7 +215,8 @@ def test_show_prints_prompt_versions_lassos_reveals_and_candidate_events(
     """
     session = SketchSession(FakeGenerator(), FolderStore(tmp_path / "runs"), name="p1_car")
     drawing = session.start_drawing(FakeCandidateGenerator(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0,
-                                    initial_prompt="a car", study=DrawingStudy(condition=StudyCondition.AI))
+                                    initial_prompt="a car", study=DrawingStudy(condition=StudyCondition.AI),
+                                    reveal_params=FAKE_FIT_PARAMS)
     drawing.save_guidance_prompt("red wheels")
     revealed = reveal_in_new_lasso(drawing, sheet_capture, make_pool(sheet_capture, (0, 5)))
     drawing.log_candidate_events([

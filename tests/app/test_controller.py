@@ -22,7 +22,7 @@ from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, encode_png
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator
 from sketchloop.candidates.pool import DropReason, JobKind, PoolPolicy
-from sketchloop.candidates.reveal import InvalidLassoError, LASSO_MESSAGE, RevealParams
+from sketchloop.candidates.reveal import InvalidLassoError, LASSO_MESSAGE
 from sketchloop.candidates.runner import STOP_TIMEOUT_SECONDS, CandidateRunner, RunnerState
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import SketchLoopError
@@ -31,6 +31,7 @@ from sketchloop.experiments import (CandidateEventKind, DrawingEnd, DrawingRecor
                                     WindowEnd, load_session)
 from sketchloop.experiments.recordings import FRAMES_FILE, RECORDING_FILE, RECORDINGS_FOLDER, FrameRecorder
 from sketchloop.preprocessing import decode_grayscale
+from tests.conftest import FAKE_FIT_PARAMS
 
 
 LOWER_LASSO = [[170, 225], [330, 225], [330, 340], [170, 340]]  # Below the sheet's rectangle, where the fake adds a ring
@@ -135,7 +136,7 @@ def test_app_records_interval_captures_when_due(tmp_path: Path, sheet_frame: np.
     """
     clock = ManualClock()
     monkeypatch.setattr(time, "monotonic", clock)
-    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), reveal_params=FAKE_FIT_PARAMS)
 
     # Nothing is saved before a drawing starts, without a frame, or while another capture is saving.
     assert controller.record_drawing_capture(webcam(sheet_frame)) is None, "No drawing means no capture"
@@ -172,7 +173,7 @@ def test_app_no_ai_drawing_refuses_ai_help(tmp_path: Path, sheet_frame: np.ndarr
     """
     An unknown condition or a blank Initial prompt creates nothing, and a drawing without AI records the typed guidance.
     """
-    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), reveal_params=FAKE_FIT_PARAMS)
     with pytest.raises(SketchLoopError, match="Study condition must be one of ai, no_ai"):
         controller.start_drawing("p1_car", "maybe", initial_prompt="a car")
     with pytest.raises(SketchLoopError, match=re.escape(NO_INITIAL_PROMPT_MESSAGE)):
@@ -200,7 +201,7 @@ def test_app_records_research_frames_beside_drawings_and_stops_on_failure(tmp_pa
     """
     A recording keeps frames inside and outside drawings, ends as stopped or server_stopped, and stops when saving fails.
     """
-    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), reveal_params=FAKE_FIT_PARAMS)
     started_at = controller.start_recording()
 
     # Recording again keeps the running recording, and a frame outside a drawing names none.
@@ -252,7 +253,7 @@ def test_app_close_finishes_shutdown_when_the_recording_end_cannot_be_saved(tmp_
     """
     Closing with a recording whose summary cannot be written still saves the open drawing and releases the generator.
     """
-    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), reveal_params=FAKE_FIT_PARAMS)
     controller.start_drawing("p1_car", StudyCondition.NO_AI, initial_prompt="a car")
     controller.start_recording()
 
@@ -361,7 +362,7 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
     # A pool of two holds only the Start batch, so a third suggestion finds none.
     generator = gated_candidate_generator
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=generator,
-                               pool_policy=PoolPolicy(pool_size=2))
+                               pool_policy=PoolPolicy(pool_size=2), reveal_params=FAKE_FIT_PARAMS)
     before_start = controller.generator_starter.readiness
     controller.generator_starter.start()
     ready = wait_until(lambda: controller.generator_starter.readiness == GeneratorReadiness.READY)
@@ -458,7 +459,7 @@ def test_app_reports_stopped_generation_and_still_reveals_from_the_pool(tmp_path
     # Two Start batch candidates succeed and fill the first lasso, and the next failure, for the second lasso, stops the runner.
     generator = StoppingCandidateGenerator(successes=2)
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=generator,
-                               pool_policy=PoolPolicy(max_consecutive_failures=1))
+                               pool_policy=PoolPolicy(max_consecutive_failures=1), reveal_params=FAKE_FIT_PARAMS)
     controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
     shown = {"experiment": "p1_car", "drawing_number": 1}
     controller.preview_guided_sketch(sheet_frame, rotation=0)
@@ -494,7 +495,8 @@ def test_app_pause_and_reset_start_suggestions_over(tmp_path: Path, sheet_frame:
     Pause keeps a reset pool empty until Resume and ends with the drawing, Reset ends the shown pieces, and the hidden
     images view follows the pool.
     """
-    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), pool_policy=PoolPolicy(settle_seconds=0))
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), pool_policy=PoolPolicy(settle_seconds=0),
+                               reveal_params=FAKE_FIT_PARAMS)
     controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
     shown = {"experiment": "p1_car", "drawing_number": 1}
     controller.preview_guided_sketch(sheet_frame, rotation=0)
@@ -558,7 +560,8 @@ def test_app_no_ai_drawing_keeps_the_prompt_and_refuses_reveals(tmp_path: Path, 
     """
     A drawing without AI starts no runner, saves Guidance edits, and refuses every reveal call.
     """
-    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=FakeCandidateGenerator())
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=FakeCandidateGenerator(),
+                               reveal_params=FAKE_FIT_PARAMS)
     controller.start_drawing("p1_car", StudyCondition.NO_AI, initial_prompt="a car")
     shown = {"experiment": "p1_car", "drawing_number": 1}
     controller.save_guidance_prompt("red wheels", **shown)
@@ -594,8 +597,8 @@ def test_app_pause_circles_and_reveals_the_next_part_once(tmp_path: Path, sheet_
     With proposals on, a pause circles the hidden image's wheel and reveals it, once per pause, recorded as proposed.
     """
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=WheelCandidateGenerator(),
-                               pool_policy=PoolPolicy(settle_seconds=0.3, proposal_pause_seconds=0.6),
-                               reveal_params=RevealParams(propose_areas=True))
+                               reveal_params=replace(FAKE_FIT_PARAMS, propose_areas=True),
+                               pool_policy=PoolPolicy(settle_seconds=0.3, proposal_pause_seconds=0.6))
     controller.start_drawing("p1_car", StudyCondition.AI, initial_prompt="a car")
     controller.record_drawing_capture(webcam(sheet_frame))
     drawing = controller.session.drawings[0]
@@ -677,7 +680,8 @@ def test_close_waits_for_finished_and_reset_workers_before_releasing_generator(t
         return wait_for_runner(runner, timeout_seconds)
 
     monkeypatch.setattr(CandidateRunner, "wait_until_stopped", note_long_wait)
-    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=BlockingCandidateGenerator())
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=BlockingCandidateGenerator(),
+                               reveal_params=FAKE_FIT_PARAMS)
     close_results: list[bool] = []
     close_thread: threading.Thread | None = None
     try:

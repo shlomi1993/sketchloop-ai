@@ -17,7 +17,7 @@ from typing import Final
 from sketchloop.candidates import encode_png
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator
 from sketchloop.candidates.pool import PooledCandidate
-from sketchloop.candidates.reveal import RevealParams, trace_candidate
+from sketchloop.candidates.reveal import trace_candidate
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import InvalidRecordError, SketchLoopError, SketchSource, Unavailable
 from sketchloop.drawing import GuidedDrawing
@@ -27,6 +27,7 @@ from sketchloop.experiments import (FINAL_PROMPT_NOT_RECORDED, ORIGIN_NOT_RECORD
                                     decide_suggestion, drawing_from_dict, drawing_to_dict)
 from sketchloop.follow import PROVISIONAL_RULE, FollowResult, FollowRule
 from sketchloop.preprocessing import decode_grayscale, make_paper_canvas
+from tests.conftest import FAKE_FIT_PARAMS
 
 
 SESSION_ID: Final = "session"
@@ -78,7 +79,7 @@ def start_study_drawing(store: MemoryStore, condition: StudyCondition) -> Guided
     """
     generator = FakeCandidateGenerator() if condition == StudyCondition.AI else None
     return GuidedDrawing(store, SESSION_ID, 1, generator, canvas_width=CANVAS_SIZE[0], canvas_height=CANVAS_SIZE[1],
-                         save_interval_seconds=2.0, study=DrawingStudy(condition=condition))
+                         save_interval_seconds=2.0, study=DrawingStudy(condition=condition), reveal_params=FAKE_FIT_PARAMS)
 
 
 @pytest.mark.sanity
@@ -284,7 +285,8 @@ def start_candidate_drawing(store: MemoryStore) -> GuidedDrawing:
     Start drawing 1 of a test session with hidden fake candidates and the Initial prompt "a car".
     """
     return GuidedDrawing(store, SESSION_ID, 1, FakeCandidateGenerator(), canvas_width=CANVAS_SIZE[0],
-                         canvas_height=CANVAS_SIZE[1], save_interval_seconds=2.0, initial_prompt="a car")
+                         canvas_height=CANVAS_SIZE[1], save_interval_seconds=2.0, initial_prompt="a car",
+                         reveal_params=FAKE_FIT_PARAMS)
 
 
 def reveal_in(drawing: GuidedDrawing, captured: CapturedSketch, pool: Sequence[PooledCandidate], *,
@@ -374,7 +376,7 @@ def test_outlines_show_lines_to_draw_over_and_take_clicks_in_the_whole_lasso(she
     With outlines on, a lasso shows the image's new lines in color with the paper between them, saved as the piece to follow.
     """
     store = MemoryStore()
-    params = RevealParams(show_outlines=True, min_attached_share=0.0)
+    params = replace(FAKE_FIT_PARAMS, show_outlines=True, min_attached_share=0.0)
     drawing = GuidedDrawing(store, SESSION_ID, 1, FakeCandidateGenerator(), canvas_width=CANVAS_SIZE[0], initial_prompt="a car",
                             canvas_height=CANVAS_SIZE[1], save_interval_seconds=2.0, reveal_params=params)
 
