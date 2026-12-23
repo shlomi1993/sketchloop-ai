@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 import time
 
-from sketchloop.capture import SPACE_KEY, CameraCapture, InvalidSketchError, VideoSource, capture_from_camera, encode_frame_jpeg
+from sketchloop.capture import (SPACE_KEY, CameraCapture, InvalidSketchError, VideoSource, capture_from_camera, encode_frame,
+                                encode_frame_jpeg)
 
 
 class FakeCamera(VideoSource):
@@ -116,8 +117,13 @@ def test_encode_frame_jpeg() -> None:
     described = (image.path, image.media_type, image.width, image.height, image.mode)
     assert described == ("sketch-raw.jpg", "image/jpeg", 64, 48, "RGB"), f"Unexpected reference {described}"
 
-    # A quality outside 1 to 100 and a 16-bit frame are refused.
+    # A quality outside 1 to 100, a 16-bit frame, an empty frame, and a two-channel frame are refused.
     with pytest.raises(ValueError):
         encode_frame_jpeg(np.zeros((8, 8, 3), dtype=np.uint8), 0)
     with pytest.raises(InvalidSketchError):
         encode_frame_jpeg(np.zeros((8, 8, 3), dtype=np.uint16), 90)
+    for bad in (np.zeros((0, 0, 3), dtype=np.uint8), np.zeros((8, 8, 2), dtype=np.uint8)):
+        with pytest.raises(InvalidSketchError):
+            encode_frame(bad)
+        with pytest.raises(InvalidSketchError):
+            encode_frame_jpeg(bad, 90)

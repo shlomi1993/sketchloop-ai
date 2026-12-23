@@ -853,6 +853,7 @@ class GuidedDrawing:
             for item in replaced:
                 del self._visible[item.number]
                 self._dismissed.discard(item.number)
+                self._hiding.discard(item.number)
             is_outlined = self.reveal_params.show_outlines and candidates[winner].result.preserves_layout
             outline_mask = lines.mask if is_outlined else None
             patch = build_reveal_patch(candidates[winner], placed[winner], area, reveal.color, outline_mask)
@@ -909,11 +910,18 @@ class GuidedDrawing:
             if hit is None:
                 return None
 
-            # Take a dismiss capture, scored against every open reveal, then record when the piece was hidden. Its window goes
-            # on until the piece would have been replaced, so a part drawn from memory still counts as followed.
+            # Snapshot before adding the dismiss capture so a failed save restores the drawing whole.
+            before, files_before = self._record, set(self._pending_files)
             self._take_capture(captured, source, rotation, frame_age_seconds, CaptureTrigger.DISMISS)
             hidden = replace(self._record.reveals[hit - 1], hidden_at=self._now())
-            self._save_change(replace(self._record, reveals=merge_numbered(self._record.reveals, hidden)), {})
+            try:
+                self._save_change(replace(self._record, reveals=merge_numbered(self._record.reveals, hidden)), {})
+            except StoreError:
+                self._record = before
+                for path in set(self._pending_files) - files_before:
+                    del self._pending_files[path]
+                raise
+
             self._dismissed.add(hit)
             self._hiding.discard(hit)
             self._refresh_reveal_overlay()
