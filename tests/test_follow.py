@@ -588,3 +588,14 @@ def test_decide_follow_recomputes_with_another_rule() -> None:
     assert decide_follow(window, 1, loose_tolerance, ALIGNED_STROKES_METHOD).result == FollowResult.FOLLOWED, "24 px must work"
     with pytest.raises(ValueError, match="tolerance of 12 px was not measured"):
         decide_follow(window, 1, FollowRule(coverage_tolerance_pixels=12), ALIGNED_STROKES_METHOD)
+
+
+@pytest.mark.sanity
+def test_grow_box_returns_empty_mask_for_empty_part() -> None:
+    """
+    Growing an empty part mask leaves every pixel False instead of marking the top-left corner.
+    """
+    from sketchloop.follow import grow_box
+
+    empty = np.zeros((64, 64), dtype=bool)
+    assert not grow_box(empty, 32).any(), "Growing an empty mask must stay empty"
