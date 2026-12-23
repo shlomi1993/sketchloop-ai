@@ -35,6 +35,7 @@ class GeneratorStarter:
         self.generator = generator  # The candidate generator to start
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None  # Thread that starts the generator, once
+        self._closing = False  # Prevents starting a new background load once shutdown has begun
         self._readiness = GeneratorReadiness.STARTING
         self._problem: str | None = None  # Why the generator could not start
 
@@ -54,23 +55,29 @@ class GeneratorStarter:
 
     def start(self) -> None:
         """
-        Start the generator once, in the background, and ignore later calls.
+        Start the generator once, in the background, ignoring later calls and calls after shutdown begins.
         """
+        # Start the thread before releasing the lock so wait() never sees a published-but-unstarted thread.
         with self._lock:
-            if self._thread is not None:
+            if self._thread is not None or self._closing:
                 return
 
-            self._thread = threading.Thread(target=self._start, name="generator-start", daemon=True)
-        self._thread.start()
+            thread = threading.Thread(target=self._start, name="generator-start", daemon=True)
+            thread.start()
+            self._thread = thread
 
-    def wait(self, timeout_seconds: float = 30.0) -> None:
+    def wait(self, timeout_seconds: float = 30.0) -> bool:
         """
-        Wait until any background startup finishes, so closing cannot race with loading or warming up the model.
+        Block new startups and wait until any background startup finishes, returning whether it completed.
         """
         with self._lock:
+            self._closing = True
             thread = self._thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=timeout_seconds)
+        if thread is None:
+            return True
+
+        thread.join(timeout=timeout_seconds)
+        return not thread.is_alive()
 
     @property
     def readiness(self) -> GeneratorReadiness:

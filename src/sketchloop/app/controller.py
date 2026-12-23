@@ -100,6 +100,7 @@ class AppController:
         self._guide_warning = guide_warning
         self._allow_remote_guides = allow_remote_guides
         self._suggestions: SuggestionSource | None = None  # Suggestions of the open AI drawing, None without AI or a drawing
+        self._closed_suggestions: list[SuggestionSource] = []  # Closed sources kept until their workers finish before teardown
         self.generator_starter = GeneratorStarter(self.candidate_generator)  # Starts the candidate generator in the background
         self._capture_lock = threading.Lock()
         self._observer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="observe")  # Runs the runner's watch off the page
@@ -149,11 +150,13 @@ class AppController:
 
     def _close_suggestions(self, keep_drops: bool = False) -> None:
         """
-        Stop the open drawing's suggestions, logging the dropped candidates with the drawing's next save when asked.
+        Stop the open drawing's suggestions and retain ownership until its workers exit before generator teardown.
         """
         suggestions, self._suggestions = self._suggestions, None
         if suggestions is not None:
             suggestions.close(keep_drops)
+            self._closed_suggestions = [old for old in self._closed_suggestions if not old.wait_until_stopped(0.0)]
+            self._closed_suggestions.append(suggestions)
 
     def _check_drawing_inputs(self, frame: FrameInput | None) -> FrameInput:
         """
@@ -517,27 +520,38 @@ class AppController:
 
         return suggestions.describe()
 
-    def close(self) -> None:
+    def close(self, timeout_seconds: float | None = None) -> bool:
         """
-        Stop the open drawing's runner and save its drops, leaving the drawing open on disk, then stop the generator.
+        Stop every drawing's workers and save open drops, releasing the candidate generator only after all workers exit.
+
+        Args:
+            timeout_seconds (float | None, optional): Per-worker wait limit in seconds, or None for each worker's default.
 
         Returns:
-            None: No return value.
+            bool: True when every background worker stopped and the candidate generator was closed safely.
         """
-        # Stop the open drawing's runner and save its drops, leaving the drawing open on disk, then stop the generator.
         drawing = self._find_open_drawing()
         self._observer.shutdown(wait=True)
-        suggestions = self._suggestions
         self._close_suggestions(keep_drops=drawing is not None)
+        stopped_safely = False
         try:
             if drawing is not None:
                 drawing.save()
         finally:
-            # Wait for both the runner and background starter so nothing uses the generator after close releases it.
-            if suggestions is not None:
-                suggestions.wait_until_stopped()
-            self.generator_starter.wait()
-            self.candidate_generator.close()
+            # Wait for every closed suggestion source and the background starter before releasing the shared generator.
+            remaining: list[SuggestionSource] = []
+            for source in self._closed_suggestions:
+                if not source.wait_until_stopped(timeout_seconds):
+                    remaining.append(source)
+            self._closed_suggestions = remaining
+            starter_done = (self.generator_starter.wait() if timeout_seconds is None
+                            else self.generator_starter.wait(timeout_seconds))
+            stopped_safely = not remaining and starter_done
+            if stopped_safely:
+                self.candidate_generator.close()
+            else:
+                print("Warning: background generation did not stop before shutdown timeout; keeping generator open.", flush=True)
+        return stopped_safely
 
     def record_drawing_capture(self, frame: FrameInput | None) -> CaptureView | None:
         """

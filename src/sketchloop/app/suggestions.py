@@ -151,10 +151,11 @@ class SuggestionSource(ABC):
         Stop making suggestions, logging the dropped candidates with the drawing's next save when asked.
         """
 
-    def wait_until_stopped(self) -> None:
+    def wait_until_stopped(self, timeout_seconds: float | None = None) -> bool:
         """
-        Wait until the suggestions' thread no longer uses the generator, which only hidden images need.
+        Wait until the suggestions' thread no longer uses the generator, returning whether all work stopped.
         """
+        return True
 
 
 class GuideSuggestions(SuggestionSource):
@@ -646,10 +647,15 @@ class HiddenImageSuggestions(SuggestionSource):
         if keep_drops:
             self.drawing.log_candidate_events(events)
 
-    def wait_until_stopped(self) -> None:
+    def wait_until_stopped(self, timeout_seconds: float | None = None) -> bool:
         """
-        Wait until the current and any reset runners' threads end, so none can use the generator again.
+        Wait until the current and any reset runners' threads end, keeping still-running handles owned on timeout.
         """
-        for runner in (*self._retired, self.runner):
-            runner.wait_until_stopped()
-        self._retired.clear()
+        still_running: list[CandidateRunner] = []
+        runners = (*self._retired, self._runner) if self._runner is not None else tuple(self._retired)
+        for runner in runners:
+            stopped = runner.wait_until_stopped() if timeout_seconds is None else runner.wait_until_stopped(timeout_seconds)
+            if not stopped:
+                still_running.append(runner)
+        self._retired = [runner for runner in still_running if runner is not self._runner]
+        return not still_running
