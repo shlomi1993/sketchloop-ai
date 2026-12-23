@@ -546,11 +546,10 @@ class AppController:
             self._closed_suggestions = remaining
             starter_done = (self.generator_starter.wait() if timeout_seconds is None
                             else self.generator_starter.wait(timeout_seconds))
+            # A worker still running may use the generator, so keep it open and let the caller decide what to do next.
             stopped_safely = not remaining and starter_done
             if stopped_safely:
                 self.candidate_generator.close()
-            else:
-                print("Warning: background generation did not stop before shutdown timeout; keeping generator open.", flush=True)
         return stopped_safely
 
     def record_drawing_capture(self, frame: FrameInput | None) -> CaptureView | None:

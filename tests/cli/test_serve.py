@@ -40,7 +40,15 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     """
     runs_dir = tmp_path / "runs"
     closed: list[AppController] = []
-    monkeypatch.setattr(AppController, "close", lambda controller: closed.append(controller))
+
+    def record_close(controller: AppController) -> bool:
+        """
+        Record the closed controller and report that its workers stopped.
+        """
+        closed.append(controller)
+        return True
+
+    monkeypatch.setattr(AppController, "close", record_close)
     fakes = ["--backend", "fake"]
     exit_code = main(["start", *fakes, "--runs-dir", str(runs_dir)])
     diffusers_calls: list[tuple[object, Path]] = []
@@ -229,3 +237,33 @@ def test_loading_settings_serves_the_page_again(tmp_path: Path, monkeypatch: pyt
     shown = [(options["page_settings"].experiment, options["page_settings"].orientation) for _, options in launches]
     assert exit_code == 0 and shown == [("first", "landscape"), ("second", "landscape")], f"Unexpected pages {shown}"
     assert launches[0][0] is not launches[1][0], "Other settings need a controller of their own"
+
+
+def test_a_close_that_times_out_stops_the_command_before_other_settings_load(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        launches: list[tuple[AppController, dict[str, object]]]) -> None:
+    """
+    A controller whose workers outlast its close stops the command with an error, so no second page or model starts.
+    """
+    (tmp_path / "first.toml").write_text('[ui]\nexperiment = "first"\n', encoding="utf-8")
+    (tmp_path / "second.toml").write_text('[ui]\nexperiment = "second"\n', encoding="utf-8")
+    stub_launch = sys.modules["sketchloop.page.server"].launch_app
+    freed: list[None] = []
+
+    def load_second_file(controller: AppController, **options: object) -> None:
+        """
+        Load the second file from the first page only, as the person would, so a regression ends instead of looping.
+        """
+        stub_launch(controller, **options)
+        if len(launches) == 1:
+            options["settings_switch"].load("second")
+
+    # The first controller's close times out while the person asked for other settings.
+    monkeypatch.setattr(AppController, "close", lambda controller: False)
+    monkeypatch.setattr("sketchloop.cli.serve.free_device_memory", lambda: freed.append(None))
+    sys.modules["sketchloop.page.server"].launch_app = load_second_file
+    exit_code = main(["start", "--backend", "fake", "--config", str(tmp_path / "first.toml")])
+
+    # The command fails with the reason, and neither frees memory for nor serves the second file.
+    assert exit_code == 1 and "did not stop in time" in capsys.readouterr().err, "Expected the timeout to stop the command"
+    assert len(launches) == 1 and freed == [], f"Expected no second page, got {len(launches)} launches and {len(freed)} frees"

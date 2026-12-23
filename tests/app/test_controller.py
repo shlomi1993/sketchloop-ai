@@ -23,7 +23,7 @@ from sketchloop.candidates import CandidateGenerationError, CandidateRequest, Ge
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator
 from sketchloop.candidates.pool import DropReason, JobKind, PoolPolicy
 from sketchloop.candidates.reveal import InvalidLassoError, LASSO_MESSAGE, RevealParams
-from sketchloop.candidates.runner import RunnerState
+from sketchloop.candidates.runner import STOP_TIMEOUT_SECONDS, CandidateRunner, RunnerState
 from sketchloop.capture import InvalidSketchError
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import (CandidateEventKind, DrawingEnd, DrawingRecord, ExperimentNameTakenError, FolderStore,
@@ -557,7 +557,8 @@ def test_app_pause_circles_and_reveals_the_next_part_once(tmp_path: Path, sheet_
     controller.close()
 
 
-def test_close_waits_for_finished_and_reset_workers_before_releasing_generator(tmp_path: Path, sheet_frame: np.ndarray) -> None:
+def test_close_waits_for_finished_and_reset_workers_before_releasing_generator(tmp_path: Path, sheet_frame: np.ndarray,
+                                                                             monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Finishing or resetting a drawing while generation is active retains worker ownership so close() releases the generator
     only after every worker has exited, and returns False without unsafe teardown on timeout.
@@ -577,8 +578,7 @@ def test_close_waits_for_finished_and_reset_workers_before_releasing_generator(t
             if not entered.is_set():
                 events.append("generate-start")
                 entered.set()
-                release.wait(5.0)
-                events.append("generate-end")
+                events.append("generate-end" if release.wait(5.0) else "generate-timeout")
             return super().generate(request, strokes_payload)
 
         def close(self) -> None:
@@ -587,6 +587,18 @@ def test_close_waits_for_finished_and_reset_workers_before_releasing_generator(t
             """
             events.append("generator-close")
 
+    # Note when a close with a long limit starts waiting for a runner, so the test releases generation only then.
+    waiting, wait_for_runner = threading.Event(), CandidateRunner.wait_until_stopped
+
+    def note_long_wait(runner: CandidateRunner, timeout_seconds: float = STOP_TIMEOUT_SECONDS) -> bool:
+        """
+        Signal that close reached a runner's join with a long limit, then join as usual.
+        """
+        if timeout_seconds >= 1.0:
+            waiting.set()
+        return wait_for_runner(runner, timeout_seconds)
+
+    monkeypatch.setattr(CandidateRunner, "wait_until_stopped", note_long_wait)
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), candidate_generator=BlockingCandidateGenerator())
     close_results: list[bool] = []
     close_thread: threading.Thread | None = None
@@ -606,7 +618,7 @@ def test_close_waits_for_finished_and_reset_workers_before_releasing_generator(t
         # Once a full close waits and the worker finishes, generator teardown happens strictly after generate-end.
         close_thread = threading.Thread(target=lambda: close_results.append(controller.close(timeout_seconds=5.0)))
         close_thread.start()
-        time.sleep(0.05)
+        assert waiting.wait(3.0), "Close never started waiting for the held worker"
         assert "generator-close" not in events, f"Generator closed before worker finished: {events}"
         release.set()
         close_thread.join(timeout=5.0)

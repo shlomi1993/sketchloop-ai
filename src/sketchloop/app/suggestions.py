@@ -346,7 +346,7 @@ class HiddenImageSuggestions(SuggestionSource):
         self._resets += 1 + count_sketch_resets(runner.describe().sketch_change)
         self.drawing.clear_reveals()
         self.drawing.log_candidate_events(runner.close(DropReason.RESET))
-        self._retired = [old for old in self._retired if old._thread is not None and old._thread.is_alive()]
+        self._retired = [old for old in self._retired if not old.wait_until_stopped(0.0)]
         self._retired.append(runner)
         self._latest_reveal = None
         self.start()

@@ -10,7 +10,7 @@ import tempfile
 import threading
 
 from collections.abc import Generator
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -174,6 +174,14 @@ def serve_settings_switch(args: argparse.Namespace) -> Generator[SettingsSwitch 
             server.shutdown()
 
 
+def close_controller(controller: AppController) -> None:
+    """
+    Close the controller, and stop the command when its background generation did not stop, so no new model loads beside it.
+    """
+    if not controller.close():
+        raise SketchLoopError("Background generation did not stop in time, so its model is still loaded. Stop sketchloop and start it again.")  # noqa: E501
+
+
 def serve_drawing_page(settings: Settings, console: Console, settings_switch: SettingsSwitch | None) -> None:
     """
     Serve the drawing page with one set of settings until its last tab closes, other settings are loaded, or Ctrl+C.
@@ -194,7 +202,8 @@ def serve_drawing_page(settings: Settings, console: Console, settings_switch: Se
             console.print("Runs are saved in a temporary folder that is deleted when the server stops.")
 
         # Start the candidate generator in the background, so its model loads while the page opens.
-        controller = stack.enter_context(closing(make_controller(settings, console)))
+        controller = make_controller(settings, console)
+        stack.callback(close_controller, controller)
         controller.generator_starter.start()
 
         # Tell the experimenter which stand-ins are in use before the page opens.
