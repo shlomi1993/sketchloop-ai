@@ -204,6 +204,10 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     expected = [(True, True, True)] + [(True, False, False)] * 3
     assert controls == expected, f"Unexpected status line, Another suggestion, and lasso layer {controls}"
 
+    # Reset and Pause Suggestions show only in an open drawing with AI.
+    rows = [output[7].visible for output in outputs]
+    assert rows == [True, False, False, False], f"Reset and Pause must show only with AI, got {rows}"
+
     # Another suggestion is enabled only once a lasso exists, and a waiting lasso marks the status so its outline stays.
     built = [ui.build_study_drawing_outputs(with_ai, status) for status in (statuses[0], statuses[1])]
     enabled = [output[1].interactive for output in built]
@@ -212,7 +216,7 @@ def test_study_status_and_controls_follow_the_condition_and_drawing() -> None:
     assert marks == [[], [LASSO_PENDING_CLASS]], f"Only a waiting lasso may mark the status, got {marks}"
 
     # After a start the name is emptied, the condition shows the drawing's, both are locked gray, and Finish is enabled.
-    _, _, sketch_view, name_box, condition, finish, _ = ui.build_study_drawing_outputs(without_ai, clear_sketch=True)
+    _, _, sketch_view, name_box, condition, finish, *_ = ui.build_study_drawing_outputs(without_ai, clear_sketch=True)
     assert name_box.value == "" and condition.value == StudyCondition.NO_AI and sketch_view.value is None, "Bad start inputs"
     assert name_box.interactive is False and condition.interactive is False, "An open drawing must lock the start inputs"
     assert LOCKED_FIELD_CLASS in condition.elem_classes, f"A locked condition must be gray, got {condition.elem_classes}"
@@ -390,7 +394,7 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     # Without AI, Start locks the Initial prompt and hides the Guidance prompt, with no Another suggestion or lasso layer.
     page.save_guidance_prompt("a draft", None)
     started = page.start_study_drawing("p1_car", "no_ai", "a lamp")
-    status, another, sketch_view, name_box, condition, _, _, start, shown, initial, guidance, _ = started
+    status, another, sketch_view, name_box, condition, _, _, _, start, shown, initial, guidance, _ = started
     assert another.visible is False and LASSO_CLASS not in sketch_view.elem_classes, "Without AI no lasso controls"
     assert name_box.value == "" and condition.value == "no_ai" and start.interactive is False, "Bad start inputs"
     assert initial.value == "a lamp" and initial.interactive is False and guidance.visible is False, "Bad prompts without AI"
@@ -422,10 +426,10 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     # With AI, the lasso layer and an empty Guidance prompt show, and Another suggestion waits for a lasso.
     page.change_canvas_orientation(CanvasOrientation.LANDSCAPE)
     started = page.start_study_drawing("p2_car", "ai", "a car")
-    shown = started[8]
+    shown = started[9]
     assert LASSO_CLASS in started[2].elem_classes, "With AI the sketch view must carry the lasso layer"
     assert started[1].visible and not started[1].interactive, "Another suggestion must show, disabled until a lasso"
-    assert started[10].visible and started[10].value == "", f"With AI the Guidance prompt must show empty, got {started[10]}"
+    assert started[11].visible and started[11].value == "", f"With AI the Guidance prompt must show empty, got {started[11]}"
 
     # A Guidance prompt edit is saved, and a reload restores it.
     clock_seconds[0] += 1
@@ -509,7 +513,7 @@ def test_study_save_timer_follows_tabs_and_flags_problems(controller: AppControl
     assert initial.value == "a car" and guidance.visible, "A followed drawing must show its Initial and Guidance prompts"
     assert notice == gradio.skip(), f"Without a problem the alert must stay empty, got {notice!r}"
     working = page.save_study_capture("webcam", None, 0, "", shown)
-    assert working == (gradio.skip(),) * 13, "A working tick must change nothing"
+    assert working == (gradio.skip(),) * 14, "A working tick must change nothing"
 
     # A reload during the drawing shows it again, with Start waiting for a name and condition.
     *_, start, restored_shown, _, _ = page.restore_study_view()
@@ -519,7 +523,7 @@ def test_study_save_timer_follows_tabs_and_flags_problems(controller: AppControl
     page.latest_frame_time -= ui.STALE_FRAME_INTERVALS * page.capture_interval_seconds + 1
     notice, panel, *rest = page.save_study_capture("webcam", None, 0, "", shown)
     assert notice.value == CAMERA_STOPPED_NOTICE and "needs-check" in panel.elem_classes, f"Bad flag {notice}, {panel}"
-    assert rest == [gradio.skip()] * 11, "A camera problem must not touch the participant's status"
+    assert rest == [gradio.skip()] * 12, "A camera problem must not touch the participant's status"
     assert page.save_study_capture("webcam", None, 0, notice.value, shown)[:2] == (gradio.skip(),) * 2, "No repeat"
     assert capsys.readouterr().out.count("check needed") == 1, "The terminal must name the problem once"
 

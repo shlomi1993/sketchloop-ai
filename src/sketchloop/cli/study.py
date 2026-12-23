@@ -3,6 +3,7 @@ The study subcommand, which exports the final study drawings under random codes 
 """
 
 import argparse
+import os
 import subprocess
 
 from collections import Counter
@@ -144,7 +145,9 @@ def print_export(export: StudyExport, console: Console) -> None:
     exported = [entry for entry in export.entries if entry.status == ExportStatus.EXPORTED]
     missing = [entry for entry in export.entries if entry.status == ExportStatus.MISSING]
     restarted = sum(entry.status == ExportStatus.RESTARTED for entry in export.entries)
-    drawings_folder = (export.folder / DRAWINGS_FOLDER).as_posix()
+    # Drop "configs/.." and the like from the folder a settings file named, so the printed paths read plainly.
+    folder = Path(os.path.normpath(export.folder))
+    drawings_folder = (folder / DRAWINGS_FOLDER).as_posix()
     summary = f"Exported {len(exported)} drawings to {drawings_folder}, {len(missing)} missing, {restarted} restarted."
     console.print(summary, markup=False, soft_wrap=True)
     for entry in missing:
@@ -153,7 +156,7 @@ def print_export(export: StudyExport, console: Console) -> None:
 
     # Say where the key is and that it stays here.
     print_search_notes(export.skipped, export.passed_over, console)
-    console.print(f"Key: {(export.folder / KEY_FILE).as_posix()}", markup=False, soft_wrap=True)
+    console.print(f"Key: {(folder / KEY_FILE).as_posix()}", markup=False, soft_wrap=True)
     console.print(HANDOVER_NOTE, style="bold")
 
 

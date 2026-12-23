@@ -77,8 +77,9 @@ STALE_FRAME_INTERVALS: Final = 10
 UploadCaptureKey: TypeAlias = tuple[str | None, int, str]
 
 
-# Participant status, Another suggestion, sketch view, name, condition, Finish, and experimenter status.
-StudyDrawingOutputs: TypeAlias = tuple[gr.Markdown, gr.Button, gr.Image, gr.Textbox, gr.Radio, gr.Button, str]
+# Participant status, Another suggestion, sketch view, name, condition, Finish, experimenter status, and the row of
+# Reset and Pause Suggestions.
+StudyDrawingOutputs: TypeAlias = tuple[gr.Markdown, gr.Button, gr.Image, gr.Textbox, gr.Radio, gr.Button, str, gr.Row]
 
 # The participant status and whether Another suggestion is shown and enabled, as one tab last showed them.
 HelpSignature: TypeAlias = tuple[str, bool, bool]
@@ -270,7 +271,7 @@ def build_study_drawing_outputs(view: DrawingView | None, candidates: CandidateS
     Returns:
         StudyDrawingOutputs: Values for the study drawing components.
     """
-    # Show Another suggestion and the lasso layer only in an open drawing with AI, removed everywhere else.
+    # Show Another suggestion, the lasso layer, and Reset and Pause only in an open drawing with AI, removed everywhere else.
     is_open = is_drawing_open(view)
     shows_ai = offers_ai_help(view)
     has_lasso = shows_ai and candidates is not None and (candidates.latest_lasso is not None or candidates.guided)
@@ -293,7 +294,8 @@ def build_study_drawing_outputs(view: DrawingView | None, candidates: CandidateS
     pending = shows_ai and candidates is not None and candidates.latest_outcome == RevealOutcome.PREPARING
     status = gr.Markdown(value=describe_participant_status(view, candidates, is_fake, waited_seconds, proposes),
                          elem_classes=[LASSO_PENDING_CLASS] if pending else [])
-    return status, another, sketch_view, name_box, condition, finish, describe_experimenter_status(view, paused=paused)
+    experimenter_status = describe_experimenter_status(view, paused=paused)
+    return status, another, sketch_view, name_box, condition, finish, experimenter_status, gr.Row(visible=shows_ai)
 
 
 def name_upload_capture(view: DrawingView | None, choice: str, upload_path: str | None) -> UploadCaptureKey | None:
@@ -342,9 +344,10 @@ class ExperimenterPanel:
     initial_prompt: gr.Textbox  # What will be drawn, required at Start and locked gray while the drawing is open
     start: gr.Button  # Starts a study drawing with the name and condition
     finish: gr.Button  # Finishes the open drawing with the current sketch and the prompt box text
+    suggestion_controls: gr.Row  # Row of Reset and Pause Suggestions, shown only in an open drawing with AI
     reset: gr.Button  # Reset Suggestions, which clears the open AI drawing's pieces and hidden candidates
     pause: gr.Button  # Pause or Resume Suggestions, named by what it does next
-    status: gr.Markdown  # Experiment, condition, start time, and state
+    status: gr.Textbox  # System messages: experiment, condition, start time, and state
     capture_notice: gr.Markdown  # Hidden current problem, which ui.js shows as a red popup, empty when nothing is wrong
     source: gr.Radio  # Webcam or upload choice
     orientation: gr.Radio  # Landscape or portrait canvas, locked during a drawing
@@ -1133,7 +1136,7 @@ class SketchPage:
         # Follow a start, finish, or suggestion from another tab, and leave this tab's status alone otherwise.
         signature = sign_drawing(view)
         if signature == shown_drawing:
-            return (*notice_updates, *(gr.skip() for _ in range(11)))
+            return (*notice_updates, *(gr.skip() for _ in range(12)))
 
         # A change within the same drawing must not overwrite a Guidance prompt being typed in this tab.
         *state, initial, guidance = self.build_drawing_state(view)
@@ -1263,17 +1266,18 @@ class SketchPage:
                 initial_prompt = gr.Textbox(value=settings.initial_prompt or "", label="Initial prompt",
                                             placeholder=INITIAL_PROMPT_PLACEHOLDER, lines=4, elem_id="initial-prompt")
                 start = gr.Button(label_start_button(settings.condition), interactive=False)
-                experimenter_status = gr.Markdown("", elem_id="experimenter-status")
+                experimenter_status = gr.Textbox(label="System messages", placeholder="No drawing yet", lines=2,
+                                                 interactive=False, elem_id="experimenter-status")
                 finish = gr.Button(FINISH_LABEL, variant="stop", interactive=False, visible=False, elem_id="finish-drawing")
 
                 # Suggest and the Guidance prompt, shown only in a drawing with AI.
                 another = gr.Button(ANOTHER_LABEL, variant="primary", visible=False, interactive=False,
                                     elem_id="another-suggestion")
                 guidance_prompt = gr.Textbox(label="Guidance prompt", placeholder=GUIDANCE_PROMPT_PLACEHOLDER, lines=3,
-                                             visible=False, elem_id="guidance-prompt")
+                                             submit_btn="Send", visible=False, elem_id="guidance-prompt")
 
-                # Reset and pause share one row, half each.
-                with gr.Row(equal_height=True):
+                # Reset and pause share one row, half each, shown only in an open drawing with AI.
+                with gr.Row(equal_height=True, visible=False) as suggestion_controls:
                     reset = gr.Button("\u21ba\ufe0e Reset Suggestions", variant="secondary", elem_id="reset-suggestions", scale=1)
                     pause = gr.Button(label_generation_button(self.controller.generation_paused), variant="secondary",
                                       elem_id="pause-suggestions", scale=1)
@@ -1319,7 +1323,8 @@ class SketchPage:
                                       progress=progress, gesture=gesture, send_gesture=send_gesture, status=status,
                                       shown_drawing=gr.State(None), shown_help=gr.State(None), shown_progress=gr.State(None))
         experimenter = ExperimenterPanel(panel=panel, name=name, condition=condition,
-                                         initial_prompt=initial_prompt, start=start, finish=finish, reset=reset, pause=pause,
+                                         initial_prompt=initial_prompt, start=start, finish=finish,
+                                         suggestion_controls=suggestion_controls, reset=reset, pause=pause,
                                          status=experimenter_status, capture_notice=capture_notice, source=source,
                                          orientation=orientation, rotation=rotation, webcam=webcam, upload=upload,
                                          focus_area=focus_area, sketching_light=sketching_light)
@@ -1359,7 +1364,7 @@ class SketchPage:
 
         # Keep drawing state and both prompts together on Start, Finish, reload, and cross-tab drawing changes.
         drawing_outputs = [participant.status, participant.another, participant.sketch_view, experimenter.name,
-                           experimenter.condition, experimenter.finish, experimenter.status]
+                           experimenter.condition, experimenter.finish, experimenter.status, experimenter.suggestion_controls]
         state_outputs = [*drawing_outputs, experimenter.start, participant.shown_drawing, experimenter.initial_prompt,
                          participant.guidance_prompt]
         start_inputs = [experimenter.name, experimenter.condition, experimenter.initial_prompt]
@@ -1390,10 +1395,9 @@ class SketchPage:
         resetting.then(self.refresh_progress, [participant.shown_progress], progress_outputs, show_progress="hidden")
         resetting.then(self.refresh_study_preview, sketch_inputs, [participant.sketch_view], show_progress="hidden")
 
-        # Save each Guidance prompt edit of an open drawing with AI without invoking a model.
-        participant.guidance_prompt.input(self.save_guidance_prompt, [participant.guidance_prompt, participant.shown_drawing],
-                                          None, concurrency_id="session", concurrency_limit=1, trigger_mode="always_last",
-                                          show_progress="hidden")
+        # Save the Guidance prompt of an open drawing with AI when its Send button is pressed.
+        participant.guidance_prompt.submit(self.save_guidance_prompt, [participant.guidance_prompt, participant.shown_drawing],
+                                           None, concurrency_id="session", concurrency_limit=1, show_progress="hidden")
 
         # A lasso or click from ui.js, and Another suggestion, show their result at once, with a small timer on the status.
         help_outputs = [participant.status, participant.sketch_view, participant.another, participant.shown_help]

@@ -40,7 +40,6 @@
 
 /* The lasso layer ui.js puts over the sketch image in an open drawing with AI. */
 #study-sketch-view .lasso-layer { position: absolute; z-index: 5; cursor: crosshair; touch-action: none; }
-#experimenter-status { color: var(--body-text-color-subdued); }
 
 /* A locked start field keeps the normal text color, and its tinted background shows that it cannot be changed. ui.py sets
    the class. */
@@ -66,6 +65,11 @@
 #another-suggestion.snap::before { transition: none; }
 #another-suggestion::after { content: attr(data-ready); position: absolute; top: 0; right: 14px; font-size: 0.8rem;
                              font-weight: 500; opacity: 0.75; }
+
+/* The Guidance prompt's Send button sits in the box's lower right corner, with room kept for it after the text. */
+#guidance-prompt .input-container { position: relative; }
+#guidance-prompt textarea { padding-right: 76px; }
+#guidance-prompt .submit-button { position: absolute; right: 8px; bottom: 8px; }
 
 /* A help icon on the sketch view opens the participant's current status in a popup. ui.js adds both. */
 #study-sketch-view .help-button { position: absolute; top: 10px; right: 10px; z-index: 10; width: 30px; height: 30px;
@@ -196,7 +200,6 @@ html.sidebar-folded #logo { width: 36px !important; height: 22px !important; top
 /* Separate form fields consistently while keeping each label close to its own input. */
 #experimenter { gap: 18px; }
 #experimenter .form { display: flex; flex-direction: column; gap: 18px; }
-#experimenter-status { margin-top: 4px; }
 
 /* Keep the theme selector in the sidebar, using the same palette and clear keyboard focus in either mode. */
 :is(#theme-switch, #settings-button) { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
