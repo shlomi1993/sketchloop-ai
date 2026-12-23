@@ -8,8 +8,17 @@
 
 <p align="center">
   <b>Draw on paper. Let AI suggest what comes next. Keep drawing.</b><br><br>
-  <a href="https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml"><img src="https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml/badge.svg" alt="Repository checks"></a>
+  <a href="https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml"><img src="https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml/badge.svg" alt="CI tests"></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, and Linux">
+  <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" alt="Ruff"></a>
+  <a href="https://docs.pytest.org"><img src="https://img.shields.io/badge/tested%20with-pytest-0A9EDC?logo=pytest&logoColor=white" alt="Tested with pytest"></a>
+  <br>
+  <a href="https://pytorch.org"><img src="https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white" alt="PyTorch"></a>
+  <a href="https://huggingface.co/docs/diffusers"><img src="https://img.shields.io/badge/Diffusers-FFD21E?logo=huggingface&logoColor=black" alt="Diffusers"></a>
+  <a href="https://www.gradio.app"><img src="https://img.shields.io/badge/Gradio-F97316?logo=gradio&logoColor=white" alt="Gradio"></a>
+  <a href="https://opencv.org"><img src="https://img.shields.io/badge/OpenCV-5C3EE8?logo=opencv&logoColor=white" alt="OpenCV"></a>
+  <a href="https://huggingface.co/lllyasviel/control_v11p_sd15_scribble"><img src="https://img.shields.io/badge/Stable%20Diffusion%201.5-ControlNet-8A2BE2" alt="Stable Diffusion 1.5 with ControlNet"></a>
 </p>
 
 # SketchLoop AI
