@@ -107,7 +107,7 @@ def test_extract_new_lines_keeps_legs_attached_to_the_drawing() -> None:
     cv2.line(line_drawing, (330, 230), (330, 340), 0, 3)
 
     parts = split_into_parts(extract_new_lines(line_drawing, existing, LinePartParams()))
-    boxes = sorted(cv2.boundingRect(part) for part in parts)
+    boxes = sorted(tuple(cv2.boundingRect(part)) for part in parts)
 
     # Both legs are parts that reach down to their ends.
     assert len(parts) == 2, f"Expected the two legs, got boxes {boxes}"
@@ -129,7 +129,7 @@ def test_extract_new_lines_drops_loose_lines_from_the_border() -> None:
     cv2.line(line_drawing, (420, 40), (420, 215), 0, 3)
 
     parts = split_into_parts(extract_new_lines(line_drawing, draw_existing_strokes(), LinePartParams()))
-    boxes = sorted(cv2.boundingRect(part) for part in parts)
+    boxes = sorted(tuple(cv2.boundingRect(part)) for part in parts)
 
     # The vertical line from the top border and the horizontal one from the left border are dropped.
     covered = np.bitwise_or.reduce(np.stack(parts), axis=0) if parts else np.zeros(CANVAS_SHAPE, dtype=np.uint8)

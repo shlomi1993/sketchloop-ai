@@ -5,10 +5,10 @@ Tests of camera capture with a fake camera and of JPEG frame encoding.
 import cv2
 import numpy as np
 import pytest
-import time
 
 from sketchloop.capture import (SPACE_KEY, CameraCapture, InvalidSketchError, VideoSource, capture_from_camera, encode_frame,
                                 encode_frame_jpeg)
+from tests.conftest import CountingClock
 
 
 class FakeCamera(VideoSource):
@@ -86,8 +86,8 @@ def test_camera_capture() -> None:
 
 
 @pytest.mark.sanity
-@pytest.mark.usefixtures("no_windows", "counting_clock")
-def test_camera_capture_excludes_preview(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("no_windows")
+def test_camera_capture_excludes_preview(monkeypatch: pytest.MonkeyPatch, counting_clock: CountingClock) -> None:
     """
     A camera capture starts its clock when Space is pressed, so 100 s spent looking at the preview are not counted.
     """
@@ -95,8 +95,10 @@ def test_camera_capture_excludes_preview(monkeypatch: pytest.MonkeyPatch) -> Non
         """
         Stand in for a person looking at the preview for 100 s before pressing Space.
         """
-        time.perf_counter.advance(100.0)
-        return camera.read()[1]
+        counting_clock.advance(100.0)
+        frame = camera.read()[1]
+        assert frame is not None, "The fake camera must give a frame"
+        return frame
 
     monkeypatch.setattr("sketchloop.capture.preview_until_capture", preview_for_100_seconds)
     captured = capture_from_camera(0, open_camera=lambda index: FakeCamera(available=True))

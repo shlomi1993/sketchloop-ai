@@ -9,19 +9,20 @@ import pytest
 from pathlib import Path
 
 from repository_paths import EXAMPLE_SKETCH, MODELS_DIR
-from sketchloop.backends.diffusers import GenerationBackendError, PipelineRunner
+from sketchloop.backends.diffusers import GenerationBackendError, GenerationMode, TorchDevice
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
 from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.preprocessing import preprocess_sketch
+from tests.conftest import RecordingRunner
 
 
 @pytest.mark.sanity
-def test_t2i_adapter_maps_request(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
+def test_t2i_adapter_maps_request(recording_runner: type[RecordingRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     A request maps to adapter arguments with a white-on-black PIL sketch and the adapter scale, and fast mode adds the LoRA.
     """
     runner = recording_runner()
-    generator = T2IAdapterSketchGenerator(mode="quality", device="cpu", runner=runner)
+    generator = T2IAdapterSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU, runner=runner)
     sketch, payload = small_sketch
     guidance = Guidance(prompt="chair", negative_prompt="blurry", controls={"steps": 10, "conditioning_scale": 0.8})
     output = generator.generate(GenerationRequest(sketch=sketch, guidance=guidance, n_candidates=2, seed=7), payload)
@@ -52,7 +53,7 @@ def test_t2i_adapter_maps_request(recording_runner: type[PipelineRunner], small_
 
     # Fast mode uses the LCM settings and a default adapter scale of 1.0.
     runner = recording_runner()
-    generator = T2IAdapterSketchGenerator(mode="fast", device="cpu", runner=runner)
+    generator = T2IAdapterSketchGenerator(mode=GenerationMode.FAST, device=TorchDevice.CPU, runner=runner)
     output = generator.generate(GenerationRequest(sketch=sketch, guidance=Guidance(prompt="chair"), seed=1), payload)
     call = runner.calls[0]
     defaults = (call["num_inference_steps"], call["guidance_scale"], call["adapter_conditioning_scale"])
@@ -74,7 +75,7 @@ def test_t2i_adapter_missing_model(tmp_path: Path, small_sketch: tuple[ImageRef,
     A missing adapter folder fails with one line that names the folder and the download script.
     """
     (tmp_path / "stable-diffusion-v1-5").mkdir()
-    generator = T2IAdapterSketchGenerator(tmp_path, mode="quality", device="cpu")
+    generator = T2IAdapterSketchGenerator(tmp_path, mode=GenerationMode.QUALITY, device=TorchDevice.CPU)
     sketch, payload = small_sketch
 
     # Generating without the adapter folder fails with a backend error.
@@ -93,7 +94,7 @@ def test_t2i_adapter_real_model() -> None:
     The real adapter model turns the example photo into one RGB candidate in fast mode.
     """
     processed = preprocess_sketch(EXAMPLE_SKETCH.read_bytes())
-    generator = T2IAdapterSketchGenerator(MODELS_DIR, mode="fast")
+    generator = T2IAdapterSketchGenerator(MODELS_DIR, mode=GenerationMode.FAST)
     request = GenerationRequest(sketch=processed.image, guidance=Guidance(prompt="modern chair"), seed=0)
     output = generator.generate(request, processed.payload)
 

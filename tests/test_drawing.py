@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from sketchloop.candidates import encode_png
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator
@@ -35,7 +35,7 @@ CANVAS_SIZE: Final = (512, 360)
 PartDrawer = Callable[[np.ndarray, bytes], np.ndarray]  # Draws a part's mask on a sheet frame
 SUGGESTED_PROMPT: Final = "the sketched object, product design render, studio lighting, white background"
 PromptMaker = Callable[..., PromptSuggestionRecord]  # Builds a shown prompt suggestion from its text and ID
-LegacyWriter = Callable[..., dict[str, object]]  # Writes the legacy drawing with stroke suggestions into a session folder
+LegacyWriter = Callable[..., dict[str, Any]]  # Writes the legacy drawing with stroke suggestions into a session folder
 PoolMaker = Callable[[CapturedSketch, Sequence[int]], list[PooledCandidate]]  # Pools one fake candidate per seed
 LOWER_LASSO: Final = ((170, 225), (330, 225), (330, 340), (170, 340))  # Below the sheet's rectangle, where the fake adds a ring
 RIGHT_LASSO: Final = ((330, 120), (460, 120), (460, 210), (330, 210))  # Right of the rectangle, where the fake adds a line
@@ -135,6 +135,7 @@ def test_drawing_saved_by_older_versions_loads(tmp_path: Path, write_legacy_draw
     # The legacy drawing keeps both prompts without Prompt versions, and its stored scores recompute the recorded decision.
     prompts = (legacy.initial_prompt, legacy.guidance_prompt, legacy.prompt_versions)
     assert prompts == ("a car", "add wheels", None), f"The legacy prompts must load unchanged, got {prompts}"
+    assert legacy.rule is not None, "The legacy drawing must keep its rule"
     recomputed = decide_suggestion(legacy, legacy_suggestion, legacy.rule)
     assert recomputed == legacy_suggestion.decision, f"The recorded decision must recompute, got {recomputed}"
     stricter = decide_suggestion(legacy, legacy_suggestion, FollowRule(min_new_stroke_pixels=100_000))
@@ -173,7 +174,7 @@ def test_drawing_saved_by_older_versions_loads(tmp_path: Path, write_legacy_draw
     assert older.follow_detector is None and older.captures[1].follow is None, f"Unexpected older drawing {older}"
 
 
-def break_window_record(data: dict[str, object], case: str) -> None:
+def break_window_record(data: dict[str, Any], case: str) -> None:
     """
     Change the legacy drawing, whose first suggestion's window the finish ended, so its window contradicts itself.
     """
@@ -252,7 +253,7 @@ def test_drawing_records_final_prompt(make_prompt_suggestion: PromptMaker, promp
     assert drawing_from_dict(json.loads(json.dumps(drawing_to_dict(record)))) == record, "The finished drawing must load back"
 
 
-def break_study_record(data: dict[str, object], case: str) -> None:
+def break_study_record(data: dict[str, Any], case: str) -> None:
     """
     Change the legacy AI drawing, whose first suggestion's prompt came from its prompt suggestion, in the named way.
     """
@@ -305,7 +306,9 @@ def compose_preview_of(drawing: GuidedDrawing, frame: np.ndarray) -> np.ndarray:
     Compose the drawing's preview over the frame's paper canvas and decode it.
     """
     canvas = make_paper_canvas(cv2.imencode(".png", frame)[1].tobytes(), 0, *CANVAS_SIZE)
-    return cv2.imdecode(np.frombuffer(drawing.compose_preview(canvas), np.uint8), cv2.IMREAD_COLOR)
+    preview = cv2.imdecode(np.frombuffer(drawing.compose_preview(canvas), np.uint8), cv2.IMREAD_COLOR)
+    assert preview is not None, "The preview must decode"
+    return preview
 
 
 def test_reveals_are_saved_once_scored_while_open_and_ended(sheet_frame: np.ndarray, sheet_capture: CapturedSketch,

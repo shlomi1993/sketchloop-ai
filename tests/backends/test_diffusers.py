@@ -14,20 +14,22 @@ from types import SimpleNamespace
 from typing import Any
 
 from repository_paths import EXAMPLE_SKETCH, MODELS_DIR
-from sketchloop.backends.diffusers import (DiffusersRunner, DiffusersSketchGenerator, GenerationBackendError, PipelineRunner,
-                                           TorchDevice, describe_torch_runtime, mask_surroundings, split_prompt)
+from sketchloop.backends.diffusers import (DiffusersRunner, DiffusersSketchGenerator, GenerationBackendError, GenerationMode,
+                                           PipelineRunner, TorchDevice, TorchPrecision, describe_torch_runtime,
+                                           mask_surroundings, split_prompt)
 from sketchloop.candidates.generators.sketch_to_image import SketchToImageCandidateGenerator
 from sketchloop.domain import GenerationRequest, Guidance, ImageRef
 from sketchloop.preprocessing import preprocess_sketch
+from tests.conftest import RecordingRunner
 
 
 @pytest.mark.sanity
-def test_diffusers_maps_request(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
+def test_diffusers_maps_request(recording_runner: type[RecordingRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     A request maps to pipeline arguments with an inverted 512 px scribble, seed + index seeds, and recorded settings.
     """
     runner = recording_runner()
-    generator = DiffusersSketchGenerator(mode="quality", device="cpu", runner=runner)
+    generator = DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU, runner=runner)
     sketch, payload = small_sketch
     guidance = Guidance(prompt="chair", negative_prompt="blurry", controls={"steps": 10})
     output = generator.generate(GenerationRequest(sketch=sketch, guidance=guidance, n_candidates=2, seed=7), payload)
@@ -71,12 +73,12 @@ def test_diffusers_maps_request(recording_runner: type[PipelineRunner], small_sk
 
 
 @pytest.mark.sanity
-def test_diffusers_precision(recording_runner: type[PipelineRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
+def test_diffusers_precision(recording_runner: type[RecordingRunner], small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     float16 is the default on a GPU, and the precision is recorded as the effective dtype and named in the description.
     """
     expected = "float16"
-    generator = DiffusersSketchGenerator(mode="quality", device="mps", runner=recording_runner())
+    generator = DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.MPS, runner=recording_runner())
     sketch, payload = small_sketch
     output = generator.generate(GenerationRequest(sketch=sketch, guidance=Guidance(prompt="chair"), seed=1), payload)
 
@@ -92,10 +94,10 @@ def test_diffusers_refuses_float16_on_cpu_and_names_missing_weights(tmp_path: Pa
     float16 on the CPU is refused before any model loads, and a missing model folder fails with one helpful line.
     """
     with pytest.raises(GenerationBackendError, match="float16 needs a GPU"):
-        DiffusersSketchGenerator(mode="fast", device="cpu", precision="float16")
+        DiffusersSketchGenerator(mode=GenerationMode.FAST, device=TorchDevice.CPU, precision=TorchPrecision.FLOAT16)
 
     # Generating without the model folder fails with a backend error.
-    generator = DiffusersSketchGenerator(tmp_path, mode="fast", device="cpu")
+    generator = DiffusersSketchGenerator(tmp_path, mode=GenerationMode.FAST, device=TorchDevice.CPU)
     sketch, payload = small_sketch
     with pytest.raises(GenerationBackendError) as raised:
         generator.generate(GenerationRequest(sketch=sketch, guidance=Guidance(prompt="chair")), payload)
@@ -177,17 +179,18 @@ class FailingRunner(PipelineRunner):
 
 @pytest.mark.sanity
 @pytest.mark.usefixtures("counting_clock")
-def test_diffusers_reports_model_load(monkeypatch: pytest.MonkeyPatch, recording_runner: type[PipelineRunner],
+def test_diffusers_reports_model_load(monkeypatch: pytest.MonkeyPatch, recording_runner: type[RecordingRunner],
                                      small_sketch: tuple[ImageRef, bytes]) -> None:
     """
     An injected runner loads nothing, a lazy load is timed in the first call only, and a later failure keeps the load time.
     """
     sketch, payload = small_sketch
     request = GenerationRequest(sketch=sketch, guidance=Guidance(prompt="chair"), seed=1)
-    injected = DiffusersSketchGenerator(mode="quality", device="cpu", runner=recording_runner()).generate(request, payload)
+    injected_generator = DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU, runner=recording_runner())
+    injected = injected_generator.generate(request, payload)
 
     # Patch the load to return a stub, which the counting clock times as one 7 s step.
-    lazy = DiffusersSketchGenerator(mode="quality", device="cpu")
+    lazy = DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU)
     monkeypatch.setattr(lazy, "_load_runner", recording_runner)
     first, second = lazy.generate(request, payload), lazy.generate(request, payload)
 
@@ -196,7 +199,7 @@ def test_diffusers_reports_model_load(monkeypatch: pytest.MonkeyPatch, recording
     assert loads == (None, 7.0, None), f"Expected loads None, 7.0, None, got {loads}"
 
     # When the lazy load succeeds but sampling fails, the error notes how long the load took.
-    failing = DiffusersSketchGenerator(mode="quality", device="cpu")
+    failing = DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU)
     monkeypatch.setattr(failing, "_load_runner", FailingRunner)
     with pytest.raises(GenerationBackendError) as raised:
         failing.generate(request, payload)
@@ -288,13 +291,14 @@ def test_runner_reads_long_prompts_whole() -> None:
 
 
 @pytest.mark.sanity
-def test_closing_releases_the_models(recording_runner: type[PipelineRunner]) -> None:
+def test_closing_releases_the_models(recording_runner: type[RecordingRunner]) -> None:
     """
     Closing a hidden image generator lets go of its backend's pipeline, so the next settings have the memory.
     """
     runner = recording_runner()
     pipeline = weakref.ref(runner)
-    generator = SketchToImageCandidateGenerator(DiffusersSketchGenerator(mode="quality", device="cpu", runner=runner))
+    backend = DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU, runner=runner)
+    generator = SketchToImageCandidateGenerator(backend)
     del runner
     assert pipeline() is not None, "The generator must keep its pipeline while it is open"
     generator.close()
@@ -307,7 +311,7 @@ def test_diffusers_real_model() -> None:
     The real model turns the example photo into one RGB candidate in fast mode.
     """
     processed = preprocess_sketch(EXAMPLE_SKETCH.read_bytes())
-    generator = DiffusersSketchGenerator(MODELS_DIR, mode="fast")
+    generator = DiffusersSketchGenerator(MODELS_DIR, mode=GenerationMode.FAST)
     request = GenerationRequest(sketch=processed.image, guidance=Guidance(prompt="modern chair"), seed=0)
     output = generator.generate(request, processed.payload)
 

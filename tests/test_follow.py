@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from collections.abc import Callable
-from typing import Final
+from typing import Any, Final
 
 from sketchloop.domain import InvalidRecordError, Unavailable
 from sketchloop.follow import (ALIGNED_STROKES_METHOD, IMPLAUSIBLE_WARP_REASON, NO_PARTS_REASON, NO_USABLE_CAPTURE_REASON,
@@ -15,7 +15,7 @@ from sketchloop.follow import (ALIGNED_STROKES_METHOD, IMPLAUSIBLE_WARP_REASON, 
                                AlignedStrokeFollowDetector, Alignment, AlignmentRegion, CaptureScores, FollowDecision,
                                FollowResult, FollowRule, PartDecision, PartScores, align_to_baseline, choose_alignment_pixels,
                                decide_follow, find_implausible_warp, find_occluders, make_darkness_map)
-from sketchloop.preprocessing import LOCAL_STROKE_CONTRAST
+from sketchloop.preprocessing import LOCAL_STROKE_CONTRAST, decode_grayscale
 
 
 CANVAS_SIZE: Final = (512, 360)
@@ -23,6 +23,14 @@ PAPER_LEVEL: Final = 225
 HAND_CENTER: Final = (420, 320)
 IDENTITY: Final = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 CHECK_POINTS: Final = ((100, 80), (400, 80), (100, 280), (400, 280), (256, 180))
+
+
+def measure(value: float | Unavailable) -> float:
+    """
+    Return a score that must have been measured, failing the test when it is unavailable.
+    """
+    assert not isinstance(value, Unavailable), f"Expected a measured score, got {value}"
+    return value
 
 
 def draw_canvas(with_new_leg: bool = False) -> np.ndarray:
@@ -66,7 +74,7 @@ def photograph(canvas: np.ndarray, motion: np.ndarray, *, uneven_light: bool = F
     # Add sensor noise and JPEG blocks, then hand the result over as the PNG canvas the drawing stores.
     noisy = np.clip(moved + np.random.default_rng(seed).normal(0, 2, moved.shape), 0, 255).astype(np.uint8)
     jpeg = cv2.imencode(".jpg", noisy, [cv2.IMWRITE_JPEG_QUALITY, 75])[1]
-    return cv2.imencode(".png", cv2.imdecode(jpeg, cv2.IMREAD_GRAYSCALE))[1].tobytes()
+    return cv2.imencode(".png", decode_grayscale(jpeg.tobytes()))[1].tobytes()
 
 
 def measure_warp_error(capture_to_baseline: np.ndarray, motion: np.ndarray) -> float:
@@ -104,7 +112,7 @@ def test_alignment_recovers_camera_motion(baseline_canvas: bytes) -> None:
     alignment, new_stroke_pixels = AlignedStrokeFollowDetector().align(baseline_canvas, capture)
 
     # ECC converges with a strong correlation, and the warp maps the capture back onto the baseline.
-    assert alignment.converged and alignment.correlation > 0.9, f"Expected a strong alignment, got {alignment}"
+    assert alignment.converged and measure(alignment.correlation) > 0.9, f"Expected a strong alignment, got {alignment}"
     error = measure_alignment_error(alignment, motion)
     assert error < 2.0, f"Warp misses the baseline by {error:.2f} px"
 
@@ -129,7 +137,7 @@ def test_alignment_masks_hand_and_counts_new_strokes(baseline_canvas: bytes) -> 
 
     # The hand alone adds no new strokes, and a new 70 px leg adds a few hundred pixels.
     assert hand_pixels < 60, f"A hand must not count as new strokes, got {hand_pixels}"
-    assert 200 < leg_pixels < 1500, f"Expected the new leg counted, got {leg_pixels}"
+    assert leg_pixels is not None and 200 < leg_pixels < 1500, f"Expected the new leg counted, got {leg_pixels}"
     assert with_leg.converged, f"Expected the capture with a new leg to align, got {with_leg}"
 
 
@@ -143,6 +151,7 @@ def test_alignment_failure_is_recorded(baseline_canvas: bytes) -> None:
 
     # The alignment names why it failed and has no warp or new strokes.
     assert not alignment.converged and alignment.warp is None, f"Expected a failed alignment, got {alignment}"
+    assert isinstance(alignment.correlation, Unavailable), f"A failed alignment has no correlation, got {alignment}"
     assert alignment.correlation.reason.startswith(NOT_CONVERGED_REASON), f"Unexpected reason {alignment.correlation}"
     assert new_stroke_pixels is None, f"A failed alignment counts no new strokes, got {new_stroke_pixels}"
 
@@ -178,11 +187,11 @@ def test_find_occluders_ignores_strokes_and_soft_shadows() -> None:
     assert find_occluders(hand)[230, 330], "A sharp-edged dark blob must stay an occluder"
 
 
-def build_part_scores(**changes: object) -> PartScores:
+def build_part_scores(**changes: Any) -> PartScores:
     """
     Build valid scores of part 0 with new strokes near it, with the given fields changed.
     """
-    fields = {
+    fields: dict[str, Any] = {
         "part": 0,
         "occluded_share": 0.0,
         "new_pixels_near": 120,
@@ -262,14 +271,17 @@ def test_scores_followed_differently_drawn_and_undrawn_parts(baseline_canvas: by
     assert new_stroke_pixels > 200 and followed.new_pixels_near > 100, f"The new leg must count, got {followed}"
 
     # The copied leg well meets the provisional rule, with growing coverage and small chamfer distances.
-    assert followed.coverage[16] > 0.8 and followed.precision[16] > 0.9, f"Expected a followed part, got {followed}"
-    coverage = [followed.coverage[tolerance] for tolerance in (4, 8, 16, 24)]
+    followed_coverage, followed_precision = measure(followed.coverage[16]), measure(followed.precision[16])
+    assert followed_coverage > 0.8 and followed_precision > 0.9, f"Expected a followed part, got {followed}"
+    coverage = [measure(followed.coverage[tolerance]) for tolerance in (4, 8, 16, 24)]
     assert coverage == sorted(coverage), f"Coverage must grow with the tolerance, got {coverage}"
-    assert followed.chamfer_part_to_new < 8 and followed.chamfer_new_to_part < 8, f"Expected small distances, got {followed}"
+    distances = (measure(followed.chamfer_part_to_new), measure(followed.chamfer_new_to_part))
+    assert max(distances) < 8, f"Expected small distances, got {followed}"
 
     # A circle where a line was suggested meets the rule at 16 px, since followed means the same place, but not at 4 px.
-    assert reshaped.coverage[16] >= 0.35 and reshaped.precision[16] >= 0.4, f"Expected the circle covering, got {reshaped}"
-    assert reshaped.coverage[4] < reshaped.coverage[16], f"The circle must match less closely at 4 px, got {reshaped.coverage}"
+    reshaped_coverage = {tolerance: measure(reshaped.coverage[tolerance]) for tolerance in (4, 16)}
+    assert reshaped_coverage[16] >= 0.35 and measure(reshaped.precision[16]) >= 0.4, f"Circle must cover, got {reshaped}"
+    assert reshaped_coverage[4] < reshaped_coverage[16], f"The circle must match less closely at 4 px, got {reshaped.coverage}"
 
     # The far part is uncovered, has no precision or new-to-part distance, and its own distance is capped at 64 px.
     assert undrawn.new_pixels_near == 0 and undrawn.coverage[16] == 0.0, f"Expected an uncovered part, got {undrawn}"
@@ -323,7 +335,7 @@ def test_filled_area_counts_as_occluded(baseline_canvas: bytes) -> None:
 
     # The filled share is recorded apart, so the occluded share minus it is what a hand covered, none here.
     assert with_mask.filled_share == pytest.approx(filled.mean()), f"Expected the filled share apart, got {with_mask}"
-    hand_share = with_mask.occluded_share - with_mask.filled_share
+    hand_share = with_mask.occluded_share - measure(with_mask.filled_share)
     assert hand_share == pytest.approx(0.0, abs=1e-9), f"No hand was in the capture, got a hand share {hand_share}"
 
 
@@ -351,7 +363,7 @@ def decode_canvas(payload: bytes) -> np.ndarray:
     """
     Decode a PNG canvas into a grayscale array.
     """
-    return cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    return decode_grayscale(payload)
 
 
 @pytest.mark.sanity
@@ -368,7 +380,8 @@ def test_new_strokes_away_from_the_drawing_do_not_drag_the_alignment(baseline_ca
     # ECC on the whole canvas, as version 2 aligned, is pulled more than 2 px off the camera motion by the hatching.
     everywhere = np.ones(CANVAS_SIZE[::-1], dtype=bool)
     darkness = [make_darkness_map(decode_canvas(canvas)) for canvas in (baseline_canvas, capture_canvas)]
-    _, whole_canvas_warp = align_to_baseline(*darkness, everywhere, everywhere)
+    _, whole_canvas_warp = align_to_baseline(darkness[0], darkness[1], everywhere, everywhere)
+    assert whole_canvas_warp is not None, "Whole-canvas ECC must converge"
     whole_canvas_error = measure_warp_error(np.linalg.inv(whole_canvas_warp), motion)
     assert whole_canvas_error > 2.0, f"Expected whole-canvas ECC dragged by the hatching, got {whole_canvas_error:.2f} px"
 
@@ -458,6 +471,7 @@ def test_scaled_capture_is_recorded_as_not_converged(baseline_canvas: bytes) -> 
 
     # The alignment failed with a reason, and nothing was counted or scored.
     assert not alignment.converged and alignment.warp is None, f"Expected a refused alignment, got {alignment}"
+    assert isinstance(alignment.correlation, Unavailable), f"A refused alignment has no correlation, got {alignment}"
     reason = alignment.correlation.reason
     assert reason.startswith((IMPLAUSIBLE_WARP_REASON, NOT_CONVERGED_REASON)), f"Unexpected reason {reason}"
     assert new_stroke_pixels is None and parts == (), f"A refused alignment scores nothing, got {new_stroke_pixels} and {parts}"
@@ -514,7 +528,7 @@ def test_decide_follow_outcomes(window: list[tuple[int, CaptureScores]], result:
     assert (decision.method, decision.method_version) == ALIGNED_STROKES_METHOD, f"Unexpected method {decision}"
 
 
-def replace_part(part: PartScores, **changes: object) -> PartScores:
+def replace_part(part: PartScores, **changes: Any) -> PartScores:
     """
     Copy part scores with the given fields changed.
     """

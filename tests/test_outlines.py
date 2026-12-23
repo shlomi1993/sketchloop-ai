@@ -36,7 +36,7 @@ def test_outlines_show_the_missing_part_without_the_sketch_or_the_ground(shrink:
     """
     picture, sketch = make_picture()
     if shrink > 1:
-        matrix = np.float32([[1 / shrink, 0, 0], [0, 1 / shrink, 0]])
+        matrix = np.array([[1 / shrink, 0, 0], [0, 1 / shrink, 0]], dtype=np.float32)
         picture = cv2.warpAffine(picture, matrix, (512, 360), flags=cv2.INTER_AREA, borderValue=(255, 255, 255))
         sketch = cv2.warpAffine(sketch, matrix, (512, 360), flags=cv2.INTER_AREA, borderValue=255)
 

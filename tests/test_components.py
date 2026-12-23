@@ -6,6 +6,7 @@ import pytest
 import re
 
 from pathlib import Path
+from typing import cast
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
@@ -28,11 +29,12 @@ def test_registries_build_components_without_loading(tmp_path: Path) -> None:
     Each registered evaluator, preprocessor, and real backend is built from the settings with the models folder, loading nothing.
     """
     models = ModelsSettings(dir=tmp_path)
-    b32 = make_evaluator(Settings(models=models, evaluator=EvaluatorSettings(name="clip-b32")))
-    l14 = make_evaluator(Settings(models=models, evaluator=EvaluatorSettings(name="clip-l14")))
+    b32 = cast(ClipEvaluator, make_evaluator(Settings(models=models, evaluator=EvaluatorSettings(name="clip-b32"))))
+    l14 = cast(ClipEvaluator, make_evaluator(Settings(models=models, evaluator=EvaluatorSettings(name="clip-l14"))))
     diffusers = DiffusersSettings(mode="quality", precision="float32")
-    generators = [make_generator(Settings(generator=GeneratorSettings(backend=backend, diffusers=diffusers), models=models))
-                  for backend in ("diffusers", "t2i-adapter")]
+    generator_settings = [Settings(generator=GeneratorSettings(backend=backend, diffusers=diffusers), models=models)
+                          for backend in ("diffusers", "t2i-adapter")]
+    generators = [cast(DiffusersSketchGenerator, make_generator(settings)) for settings in generator_settings]
 
     # Each CLIP name builds the CLIP evaluator for its model in the models folder, which the download list also names.
     clip = [(type(evaluator), evaluator.model, evaluator.model_folder) for evaluator in (b32, l14)]
@@ -64,7 +66,8 @@ def test_registries_build_components_without_loading(tmp_path: Path) -> None:
     assert pool_size == 8, f"Expected the file's pool size, got {pool_size}"
 
     # The sketch-to-lines name builds the in-process generator from the models folder, warmed up in both canvas orientations.
-    lines = make_candidate_generator(Settings(models=models, candidates=CandidateSettings(generator="sketch-to-lines")))
+    lines_settings = Settings(models=models, candidates=CandidateSettings(generator="sketch-to-lines"))
+    lines = cast(SketchToLinesCandidateGenerator, make_candidate_generator(lines_settings))
     built = (type(lines), lines._models_dir, lines._warm_up_sizes)
     assert built == (SketchToLinesCandidateGenerator, tmp_path, ((512, 360), (360, 512))), f"Unexpected generator {built}"
 

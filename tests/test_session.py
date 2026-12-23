@@ -9,7 +9,6 @@ import pytest
 import re
 import subprocess
 import sys
-import time
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -27,10 +26,11 @@ from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (FRAME_AGE_NOT_MEASURED_REASON, OUTSIDE_SESSION_REASON, SETUP_NOT_MEASURED_REASON,
                                     UNKNOWN_SOURCE_REASON, DrawingStudy, ExperimentNameError, ExperimentNameTakenError,
                                     FolderStore, MemoryStore, PromptOrigin, PromptOriginKind, PromptSuggestionRecord,
-                                    RoundRecord, SessionRecord, StoreError, StudyCondition, load_session)
+                                    RoundRecord, SessionRecord, StoreError, StudyCondition)
 from sketchloop.generation import Generator
 from sketchloop.preprocessing import PreprocessedSketch, PreprocessingStep, Preprocessor
 from sketchloop.session import SketchSession
+from tests.conftest import CountingClock, load_saved
 
 
 def list_imported_names(module_path: Path) -> set[str]:
@@ -111,6 +111,7 @@ class IdentityPreprocessor(Preprocessor):
         Return the payload unchanged under the processed sketch name.
         """
         pixels = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        assert pixels is not None, "The stored sketch must decode"
         image = replace(raw_image_ref(pixels, payload, ".png", "image/png"), path="sketch.png")
         return PreprocessedSketch(image=image, payload=payload, steps=(PreprocessingStep(name="identity", params={}),))
 
@@ -313,7 +314,8 @@ def test_session_records_stage_timings(first_load_generator: Generator) -> None:
         session.run_round(captured.image, captured.payload, guidance, source=camera.kind)
     failed_generation, failed_saving = session.records[2], session.records[3]
     assert set(failed_generation.timings_seconds) == {"capture", "preprocessing"}, f"Bad partial {failed_generation}"
-    assert failed_generation.total_seconds >= 0.5, f"A failed round must keep a total, got {failed_generation.total_seconds}"
+    total = failed_generation.total_seconds
+    assert isinstance(total, float) and total >= 0.5, f"A failed round must keep a total, got {total}"
     assert failed_saving.failure.stage == "saving", f"A failed file save must be a saving failure, got {failed_saving.failure}"
 
     # A library caller that measures no setup or frame age records why, as does a round from an unknown source.
@@ -328,18 +330,17 @@ def test_session_records_stage_timings(first_load_generator: Generator) -> None:
 
 
 @pytest.mark.sanity
-@pytest.mark.usefixtures("counting_clock")
-def test_session_times_evaluator_load_as_model_load(first_load_generator: Generator) -> None:
+def test_session_times_evaluator_load_as_model_load(first_load_generator: Generator, counting_clock: CountingClock) -> None:
     """
     An evaluator loads once before its first scoring, and its load joins the generator's in model_load, not evaluation.
     """
     # The counting clock replaces perf_counter, so its advance stands in for time spent loading and scoring.
-    evaluator = SlowLoadingEvaluator(time.perf_counter.advance)
+    evaluator = SlowLoadingEvaluator(counting_clock.advance)
     session = SketchSession(first_load_generator, MemoryStore(), evaluator, preprocessor=IdentityPreprocessor())
     captured = StillCamera().capture()
     guidance = Guidance(prompt="chair")
-    first = session.run_round(captured.image, captured.payload, guidance, source="camera")
-    second = session.run_round(captured.image, captured.payload, guidance, source="camera")
+    first = session.run_round(captured.image, captured.payload, guidance, source=SketchSource.CAMERA)
+    second = session.run_round(captured.image, captured.payload, guidance, source=SketchSource.CAMERA)
 
     # Each clock read adds 7 s, so the generator's 5 s load and the evaluator's 7 + 30 s load make model_load.
     timings = first.timings_seconds
@@ -363,7 +364,7 @@ def test_session_refuses_load_longer_than_call(first_load_generator: Generator) 
 
     # The real clock makes the fake call far shorter than its reported 5 s load.
     with pytest.raises(InvalidRecordError, match="model load in a .* call. Fix its load_seconds."):
-        session.run_round(captured.image, captured.payload, Guidance(prompt="chair"), source="file")
+        session.run_round(captured.image, captured.payload, Guidance(prompt="chair"), source=SketchSource.FILE)
     failure = session.records[0].failure
     assert failure.stage == "generation", f"An impossible load must fail in generation, got {failure}"
 
@@ -377,9 +378,9 @@ def test_named_session_claims_its_folder_and_records_name(tmp_path: Path) -> Non
     session = SketchSession(FakeGenerator(), store, name=" participant1_car ")
     claimed = session.folder.is_dir()
     captured = StillCamera().capture()
-    session.run_round(captured.image, captured.payload, Guidance(prompt="chair"), source="file")
+    session.run_round(captured.image, captured.payload, Guidance(prompt="chair"), source=SketchSource.FILE)
     session.start_drawing(FakeCandidateGenerator(), canvas_width=512, canvas_height=360, save_interval_seconds=2.0)
-    saved = load_session(session.folder)
+    saved = load_saved(session)
 
     # The folder is the stripped name, claimed before anything was saved, and holds the round and the drawing.
     assert session.folder == tmp_path / "runs" / "participant1_car" and claimed, f"Unexpected folder {session.folder}"

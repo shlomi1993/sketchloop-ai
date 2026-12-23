@@ -8,10 +8,12 @@ import pytest
 import threading
 
 from dataclasses import replace
+from typing import Any
 
 from sketchloop.capture import InvalidSketchError
-from sketchloop.preprocessing import (SHEET_SWITCH_FRAMES, SheetGeometry, SheetStabilizer, extract_canvas_strokes,
-                                      find_skeleton, make_paper_canvas, preprocess_minimally, preprocess_sketch)
+from sketchloop.preprocessing import (SHEET_SWITCH_FRAMES, SheetGeometry, SheetStabilizer, decode_grayscale,
+                                      extract_canvas_strokes, find_skeleton, make_paper_canvas, preprocess_minimally,
+                                      preprocess_sketch)
 
 
 # A4 in landscape at about 1 px per 0.42 mm, and the default guided sketching canvas.
@@ -52,7 +54,7 @@ def test_preprocessing_crops_to_strokes_resizes_and_records_steps() -> None:
     assert step_names == expected_steps, f"Unexpected steps {step_names}"
 
     # The crop starts just above and left of the rectangle.
-    crop = result.steps[4].params
+    crop: dict[str, Any] = dict(result.steps[4].params)
     crop_hugs_strokes = crop["found"] and 480 <= crop["x"] < 500 and 80 <= crop["y"] < 100
     assert crop_hugs_strokes, f"Crop must hug the strokes, got {crop}"
 
@@ -92,7 +94,8 @@ def test_tilted_sheet_straightened(angle: float, center: tuple[int, int], corner
     _, encoded = cv2.imencode(".png", photo)
 
     result = preprocess_sketch(encoded.tobytes())
-    paper, crop = result.steps[2].params, result.steps[4].params
+    paper: dict[str, Any] = dict(result.steps[2].params)
+    crop: dict[str, Any] = dict(result.steps[4].params)
 
     # The tilt is found from the corners when all are visible, and from the visible edges otherwise.
     assert paper["corners_found"] == corners_found, f"Expected corners_found {corners_found}, got {dict(paper)}"
@@ -243,7 +246,7 @@ def test_paper_canvas_looks_for_the_sheet_only_in_the_focus_area() -> None:
     A larger light board beside the sheet wins the whole frame, while a focus area on the sheet finds the sheet's corners.
     """
     sheet_corners = [(440, 160), (760, 150), (770, 410), (430, 420)]
-    photo = cv2.imdecode(np.frombuffer(photograph_sheet(sheet_corners), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    photo = decode_grayscale(photograph_sheet(sheet_corners))
     cv2.rectangle(photo, (30, 50), (380, 550), 215, -1)
     payload = cv2.imencode(".png", photo)[1].tobytes()
     whole = make_paper_canvas(payload, 0, *CANVAS_SIZE)
@@ -271,7 +274,7 @@ def test_paper_canvas_ignores_a_reflection_touching_the_sheet_but_not_a_hand() -
     Reflections touching the sheet's edge change neither its corners nor its crop, while a hand over the edge hides its corners.
     """
     sheet_corners = [(150, 110), (660, 80), (690, 480), (120, 500)]
-    photo = cv2.imdecode(np.frombuffer(photograph_sheet(sheet_corners), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    photo = decode_grayscale(photograph_sheet(sheet_corners))
     lit, covered = photo.copy(), photo.copy()
     cv2.circle(lit, (715, 330), 45, 255, -1)
     cv2.rectangle(lit, (660, 130), (685, 230), 215, -1)
@@ -284,7 +287,7 @@ def test_paper_canvas_ignores_a_reflection_touching_the_sheet_but_not_a_hand() -
     assert worst <= 8, f"Expected the sheet's corners {sheet_corners}, got {found}"
 
     # A sheet cut by the frame has no corners, but a reflection beside it neither tilts nor widens its crop.
-    cut = cv2.imdecode(np.frombuffer(photograph_cut_sheet(with_hand=False), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    cut = decode_grayscale(photograph_cut_sheet(with_hand=False))
     plain = make_paper_canvas(cv2.imencode(".png", cut)[1].tobytes(), 0, *CANVAS_SIZE).geometry
     cv2.rectangle(cut, (60, 100), (199, 170), 215, -1)
     beside = make_paper_canvas(cv2.imencode(".png", cut)[1].tobytes(), 0, *CANVAS_SIZE).geometry
@@ -310,7 +313,7 @@ def test_paper_canvas_without_corners_crops_to_the_paper_and_fills_a_hand() -> N
     assert not canvas.steps[2].params["corners_found"], "The corners of a sheet cut by the frame must not be found"
 
     # The crop starts inside the paper, not at the table, and the canvas and its mask have the requested size.
-    crop = canvas.steps[3].params
+    crop: dict[str, Any] = dict(canvas.steps[3].params)
     assert crop["x"] >= 200 and crop["y"] >= 80, f"The crop must start inside the paper, got {dict(crop)}"
     assert pixels.shape == (360, 512), f"Expected a 512x360 canvas, got {pixels.shape}"
     image = canvas.filled
@@ -337,7 +340,8 @@ def test_paper_canvas_keeps_the_held_sheet_when_a_shadow_moves_its_detection() -
     detected = make_paper_canvas(shaded_photo, 0, *CANVAS_SIZE)
 
     # On its own, the shaded frame crops the paper further right, which would shift the canvas.
-    plain_crop, detected_crop = dict(plain.steps[3].params), dict(detected.steps[3].params)
+    plain_crop: dict[str, Any] = dict(plain.steps[3].params)
+    detected_crop: dict[str, Any] = dict(detected.steps[3].params)
     assert detected_crop["x"] > plain_crop["x"] + 20, f"The shadow must move the frame's own crop, got {detected_crop}"
 
     # With the stabilizer, the shaded frame reuses the first frame's sheet, and each canvas records how it got its sheet.
@@ -439,7 +443,7 @@ def test_canvas_strokes_keep_strokes_far_from_the_drawing() -> None:
     assert step_names == ["mark_strokes", "thicken_strokes"], f"Unexpected steps {step_names}"
 
     # The generation preprocessing drops that stroke as too far from the main drawing.
-    dropped = preprocess_sketch(photo).steps[3].params["dropped_strokes"]
+    dropped = int(preprocess_sketch(photo).steps[3].params["dropped_strokes"])
     assert dropped >= 1, f"Generation preprocessing must drop the far stroke, dropped {dropped}"
 
 

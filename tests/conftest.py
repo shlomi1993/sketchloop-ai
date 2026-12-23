@@ -26,12 +26,12 @@ from sketchloop.candidates.pool import JobKind, PooledCandidate
 from sketchloop.candidates.reveal import RevealParams, decode_candidate, trace_candidate
 from sketchloop.candidates.runner import CandidateRunner
 from sketchloop.capture import CapturedSketch, encode_frame
-from sketchloop.domain import (BackendIdentity, Candidate, ExecutionKind, GenerationRequest, ImageRef, SketchSource,
-                               Unavailable)
+from sketchloop.domain import (BackendIdentity, Candidate, ColorMode, ExecutionKind, GenerationRequest, ImageRef,
+                               SketchSource, Unavailable)
 from sketchloop.drawing import GuidedDrawing
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SESSION_FILE, DrawingEnd, DrawingStudy, FolderStore, PromptSuggestionRecord,
-                                    PromptSuggestionStatus, StudyCondition)
+                                    PromptSuggestionStatus, SavedSession, StudyCondition, load_session)
 from sketchloop.generation import GenerationOutput
 from sketchloop.preprocessing import decode_grayscale, extract_canvas_strokes, make_paper_canvas
 from sketchloop.session import SketchSession
@@ -204,6 +204,14 @@ def capture_frame(frame: np.ndarray) -> CapturedSketch:
     return CapturedSketch(image=image, payload=payload, capture_seconds=0.01)
 
 
+def load_saved(session: SketchSession) -> SavedSession:
+    """
+    Load what a session saved, since the tests' sessions always save to a folder.
+    """
+    assert session.folder is not None, "The session must be saved in a folder"
+    return load_session(session.folder)
+
+
 class CountingClock:
     """
     Test clock for time.perf_counter that moves forward by a fixed step on every read, plus any explicit advance.
@@ -256,17 +264,19 @@ def small_sketch() -> tuple[ImageRef, bytes]:
     pixels = np.full((48, 64), 255, dtype=np.uint8)
     pixels[10:20, 10:20] = 0
     payload = cv2.imencode(".png", pixels)[1].tobytes()
-    sketch = ImageRef(path="sketch.png", width=64, height=48, mode="L", media_type="image/png",
+    sketch = ImageRef(path="sketch.png", width=64, height=48, mode=ColorMode.L, media_type="image/png",
                       sha256=hashlib.sha256(payload).hexdigest())
     return sketch, payload
 
 
 @pytest.fixture
-def counting_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+def counting_clock(monkeypatch: pytest.MonkeyPatch) -> CountingClock:
     """
     Replace time.perf_counter with a clock that advances 7 s per read, longer than FirstLoadGenerator's 5 s load.
     """
-    monkeypatch.setattr(time, "perf_counter", CountingClock(step_seconds=7.0))
+    clock = CountingClock(step_seconds=7.0)
+    monkeypatch.setattr(time, "perf_counter", clock)
+    return clock
 
 
 @pytest.fixture
@@ -331,7 +341,7 @@ def draw_part_on_sheet(frame: np.ndarray, part_mask: bytes) -> np.ndarray:
     """
     Draw a suggested part's mask in dark pencil on the sheet frame, mapping canvas pixels onto the sheet's corners.
     """
-    mask = cv2.imdecode(np.frombuffer(part_mask, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    mask = decode_grayscale(part_mask)
     drawn = frame.copy()
     on_sheet = cv2.resize(mask, (521, 381), interpolation=cv2.INTER_NEAREST) > 0
     drawn[50:431, 60:581][on_sheet] = 30
@@ -385,7 +395,7 @@ def provide_pool_maker() -> Callable[[CapturedSketch, Sequence[int]], list[Poole
     return build_fake_pool
 
 
-def encode_placeholder(image: Mapping[str, object]) -> bytes:
+def encode_placeholder(image: Mapping[str, Any]) -> bytes:
     """
     Encode a white image of the recorded size, mode, and format.
     """
@@ -413,7 +423,7 @@ def write_placeholder_images(data: object, folder: Path) -> None:
             write_placeholder_images(value, folder)
 
 
-def reopen_legacy_drawing(data: dict[str, object]) -> None:
+def reopen_legacy_drawing(data: dict[str, Any]) -> None:
     """
     Undo the legacy drawing's finish, dropping its final capture and reopening the windows the finish ended.
     """
@@ -425,7 +435,7 @@ def reopen_legacy_drawing(data: dict[str, object]) -> None:
             suggestion.update(window=None, decision=None)
 
 
-def write_legacy_drawing(session_folder: Path, number: int = 1, *, finished: bool = True) -> dict[str, object]:
+def write_legacy_drawing(session_folder: Path, number: int = 1, *, finished: bool = True) -> dict[str, Any]:
     """
     Write the legacy drawing, finished or open, into a saved session's folder with placeholder images, and return its JSON.
     """
@@ -442,7 +452,7 @@ def write_legacy_drawing(session_folder: Path, number: int = 1, *, finished: boo
 
 
 @pytest.fixture(name="write_legacy_drawing")
-def provide_legacy_drawing_writer() -> Callable[..., dict[str, object]]:
+def provide_legacy_drawing_writer() -> Callable[..., dict[str, Any]]:
     """
     Provide a function that writes the legacy drawing with stroke suggestions into a saved session's folder.
     """
@@ -456,6 +466,7 @@ def save_legacy_session(runs_dir: Path, name: str, *, finished: bool = True) -> 
     # A named session whose only drawing is the legacy one, finished or still open.
     session = SketchSession(FakeGenerator(), FolderStore(runs_dir), name=name)
     session.ensure_session_record()
+    assert session.folder is not None, "The session must be saved in a folder"
     write_legacy_drawing(session.folder, finished=finished)
     return session.folder
 
