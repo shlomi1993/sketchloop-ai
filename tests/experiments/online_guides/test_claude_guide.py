@@ -11,6 +11,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from sketchloop.experiments.online_guides import claude_guide
 from sketchloop.experiments.online_guides.claude_guide import (CLAUDE_WARNING, ClaudeGuide, GuideReplyError, GuideShape,
@@ -96,7 +97,7 @@ def test_tracking_keeps_suggestions_on_a_zoomed_and_shifted_drawing() -> None:
     cv2.line(reference, (150, 220), (130, 300), 60, 3)
     cv2.line(reference, (330, 220), (350, 300), 60, 3)
     cv2.circle(reference, (240, 90), 25, 60, 3)
-    moved = np.float32([[1.2, 0, -30], [0, 1.2, -15]])
+    moved = np.array([[1.2, 0, -30], [0, 1.2, -15]], dtype=np.float32)
     current = cv2.warpAffine(reference, moved, (512, 360), borderValue=235)
     warp = track_drawing(make_stroke_map(reference), make_stroke_map(current), None)
 
@@ -207,7 +208,7 @@ def test_claude_session_rotation_carries_notes() -> None:
         """
         is_cancelled = False
 
-        def ask(self, content: list[dict[str, object]], timeout_seconds: float) -> dict[str, object]:
+        def ask(self, content: list[dict[str, Any]], timeout_seconds: float) -> dict[str, Any]:
             """
             Record the text block and return a valid guide reply carrying a memorable note.
             """

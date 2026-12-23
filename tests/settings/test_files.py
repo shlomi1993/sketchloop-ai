@@ -9,6 +9,7 @@ import pytest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from repository_paths import REPOSITORY_ROOT
 import sketchloop.experiments.catalog  # noqa: F401  Registers the guides and engines the repository's files name
@@ -45,7 +46,7 @@ def watcher(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Register a stand-in guide alone, so these tests hold whichever experiments the repository keeps.
     """
-    def list_stand_ins(base: type) -> dict[str, object]:
+    def list_stand_ins(base: type) -> dict[str, Any]:
         """
         Return the stand-in guide, and no experimental engine.
         """
@@ -73,6 +74,7 @@ def test_repository_files_open_and_survive_unchanged() -> None:
     problems = {file.name: file.problem for file in files if file.form is None}
     assert files and not problems, f"Every repository settings file must be usable, got {problems}"
     for file in files:
+        assert file.form is not None, f"{file.name} must be usable"
         assert folder.build_text(file.name, file.form) == file.text, f"{file.name} changed without a change"
 
 
@@ -84,6 +86,7 @@ def test_saving_changes_only_what_the_choice_means(tmp_path: Path) -> None:
     """
     folder = open_folder(tmp_path)
     file = folder.read_file("mine")
+    assert file.form is not None, f"The file must be usable, got {file.problem}"
     assert (file.form.method, file.form.guide_model) == ("guide", "small"), f"Unexpected choices {file.form}"
     runs_dir = str(tmp_path.parent / "runs")
     changed = replace(file.form, method="image", temporary_runs=False, runs_dir=runs_dir, orientation="landscape")
@@ -145,6 +148,7 @@ def test_text_the_line_editing_cannot_follow_is_rewritten(tmp_path: Path) -> Non
     """
     folder = open_folder(tmp_path, "[ui]\nfocus_area = [\n  0.1, 0.1,\n  0.5, 0.5,\n]\n[run]\nseed = 3\n")
     file = folder.read_file("mine")
+    assert file.form is not None, f"The file must be usable, got {file.problem}"
     form = replace(file.form, focus_area=None, open_drawing=True, experiment="p1", initial_prompt='a "car"')
     text = folder.build_text("mine", form)
     assert text == '[run]\nseed = 3\n\n[ui]\nexperiment = "p1"\ncondition = "ai"\ninitial_prompt = "a \\"car\\""\n', f"Got {text}"
@@ -180,6 +184,7 @@ def test_bad_or_outdated_saves_leave_the_file(tmp_path: Path) -> None:
     """
     folder = open_folder(tmp_path)
     file = folder.read_file("mine")
+    assert file.form is not None, f"The file must be usable, got {file.problem}"
     for form, message in ((replace(file.form, open_drawing=True), "Give the drawing a name"),
                           (replace(file.form, method="image", engine="nope"), "generator.backend must be one of")):
         with pytest.raises(SketchLoopError, match=message):
@@ -212,7 +217,7 @@ def test_unusable_file_is_listed_with_its_problem(tmp_path: Path) -> None:
     A file the app would refuse is listed without choices, so the page can explain and delete it.
     """
     file = open_folder(tmp_path, "[ui]\ntilt = 90\n").list_files()[0]
-    assert file.form is None and "unknown key ui.tilt" in file.problem, f"Unexpected problem {file.problem}"
+    assert file.form is None and "unknown key ui.tilt" in (file.problem or ""), f"Unexpected problem {file.problem}"
 
 
 @pytest.mark.sanity
@@ -242,7 +247,7 @@ def test_listed_settings_are_written_only_when_used_and_changed(tmp_path: Path) 
     ("image", {"ui.rotation": 90, "generator.diffusers.precision": "float16"}, None, ""),
 ])
 @pytest.mark.usefixtures("watcher")
-def test_listed_problems_name_their_field(method: str, changes: dict[str, object], key: str | None, message: str) -> None:
+def test_listed_problems_name_their_field(method: str, changes: dict[str, Any], key: str | None, message: str) -> None:
     """
     A value out of range and two that contradict each other are explained at a field the page shows.
     """

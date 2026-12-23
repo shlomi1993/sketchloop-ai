@@ -7,6 +7,7 @@ import pytest
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest, GeneratedCandidate, check_candidate_fits_request
 from sketchloop.candidates.generators.fake import INSTRUCTION_TEMPLATE, build_instruction
@@ -26,7 +27,7 @@ def make_image(path: str, payload: bytes, width: int = 512, height: int = 384, m
                     sha256=hashlib.sha256(payload).hexdigest())
 
 
-def make_candidate(**changes: object) -> GeneratedCandidate:
+def make_candidate(**changes: Any) -> GeneratedCandidate:
     """
     Build a valid generated candidate for a 512x360 canvas, with optional field overrides.
     """

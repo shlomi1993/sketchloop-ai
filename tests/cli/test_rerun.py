@@ -7,6 +7,7 @@ import pytest
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.diffusers import TorchDevice, TorchPrecision
@@ -165,7 +166,7 @@ class RecordingEvaluator(Evaluator):
     ({"evaluator": "ConstantEvaluator", "score_details": {}}, "none", "NoOpEvaluator", True)
 ], ids=["clip-b32", "unknown"])
 def test_cli_rerun_reuses_recorded_evaluator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-                                             recorded: dict[str, object] | None, settings_evaluator: str,
+                                             recorded: dict[str, Any] | None, settings_evaluator: str,
                                              expected_evaluator: str, expects_note: bool) -> None:
     """
     A rerun scores with the evaluator the round recorded, and falls back to the settings evaluator with a note otherwise.

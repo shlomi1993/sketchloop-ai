@@ -7,6 +7,7 @@ import pytest
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.fake import FakeGenerator
@@ -16,8 +17,9 @@ from sketchloop.domain import (Guidance, SketchSource, Unavailable, UnsupportedC
 from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (MISSING_FRAME_AGE_REASON, MISSING_HARDWARE_REASON, MISSING_SETUP_REASON,
                                     MISSING_TOTAL_REASON, ORIGIN_NOT_RECORDED, BenchmarkPlan, ExperimentRecordError, FolderStore,
-                                    PromptSuggestionRecord, drawing_from_dict, load_session)
+                                    PromptOrigin, PromptSuggestionRecord, drawing_from_dict)
 from sketchloop.session import SketchSession
+from tests.conftest import load_saved
 
 
 # Run every test from its empty tmp_path, so relative paths such as runs/ never reach the repository.
@@ -25,7 +27,7 @@ pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 
 PromptMaker = Callable[..., PromptSuggestionRecord]  # Builds a shown prompt suggestion from its text and ID
-LegacyWriter = Callable[..., dict[str, object]]  # Writes the legacy drawing with stroke suggestions into a session folder
+LegacyWriter = Callable[..., dict[str, Any]]  # Writes the legacy drawing with stroke suggestions into a session folder
 
 
 def run_two_rounds(runs_dir: Path) -> SketchSession:
@@ -56,7 +58,7 @@ def test_records_round_trip(tmp_path: Path) -> None:
         session.run_round(raw_sketch, raw_payload, Guidance(prompt="vase"), source=SketchSource.WEBCAM, n_candidates=99)
     (session.folder / "round-1" / "round.json.tmp").write_text("{", encoding="utf-8")
 
-    saved = load_session(session.folder)
+    saved = load_saved(session)
     round1, round2, round3 = saved.rounds
     outcomes = session.rounds
 
@@ -100,7 +102,7 @@ def test_damaged_candidates_listed(tmp_path: Path) -> None:
     (candidates / "candidate-2.png").unlink()
 
     # Each damaged file is one problem naming the file, while the session still loads.
-    problems = load_session(session.folder).problems
+    problems = load_saved(session).problems
     expected = ("round-1/candidates/candidate-1.png does not match its recorded checksum.",
                 "round-1/candidates/candidate-2.png is missing.")
     assert problems == expected, f"Expected one problem per damaged file, got {problems}"
@@ -124,7 +126,7 @@ def test_invalid_records_rejected(tmp_path: Path, file_name: str, edit: Callable
 
     # Loading refuses the damaged record with a one-line error that names the reason, which show prints instead of a traceback.
     with pytest.raises(ExperimentRecordError, match=message) as raised:
-        load_session(session.folder)
+        load_saved(session)
     assert "\n" not in str(raised.value), f"The error must be one line, got {raised.value!r}"
 
 
@@ -138,7 +140,7 @@ def test_session_fields_round_trip_and_older_files_load(tmp_path: Path, constant
                             benchmark=BenchmarkPlan(warmup_rounds=1, measured_rounds=2), generator_setup_seconds=2.5)
     session.run_round(raw_sketch, raw_payload, Guidance(prompt="chair"), source=SketchSource.WEBCAM, capture_seconds=0.1,
                       frame_age_seconds=0.3)
-    saved = load_session(session.folder)
+    saved = load_saved(session)
     record, expected = saved.rounds[0], session.records[0]
 
     # The round and session fields load back as recorded, with the evaluator's description of its scores.
@@ -160,7 +162,7 @@ def test_session_fields_round_trip_and_older_files_load(tmp_path: Path, constant
         del data[key]
     session_file.write_text(json.dumps(session_data), encoding="utf-8")
     round_file.write_text(json.dumps(round_data), encoding="utf-8")
-    older = load_session(session.folder)
+    older = load_saved(session)
 
     # Each missing value loads as unavailable with its reason, and a missing plan, name, or description as none.
     older_session, older_round = older.session, older.rounds[0]
@@ -172,7 +174,7 @@ def test_session_fields_round_trip_and_older_files_load(tmp_path: Path, constant
     assert nothing == (None, None, {}, ()) and older_round.scores, f"Expected no plan, name, details, or drawings, got {nothing}"
 
 
-def save_legacy_drawing(runs_dir: Path, write_legacy_drawing: LegacyWriter) -> tuple[SketchSession, dict[str, object]]:
+def save_legacy_drawing(runs_dir: Path, write_legacy_drawing: LegacyWriter) -> tuple[SketchSession, dict[str, Any]]:
     """
     Save a named session holding the finished legacy drawing, with its stroke suggestions and an interval capture.
     """
@@ -188,11 +190,11 @@ def test_drawing_loads_and_reports_changed_mask(tmp_path: Path, write_legacy_dra
     """
     session, data = save_legacy_drawing(tmp_path, write_legacy_drawing)
     record = drawing_from_dict(data)
-    saved = load_session(session.folder)
+    saved = load_saved(session)
     (session.folder / "drawing-1" / "suggestions" / "suggestion-1" / "part-1.png").write_bytes(b"changed")
     (session.folder / "drawing-1" / "captures" / "capture-0002-raw.jpg").unlink()
     (session.folder / "drawing-2").mkdir()
-    damaged = load_session(session.folder)
+    damaged = load_saved(session)
 
     # The drawing loads unchanged with every file matching, three per capture and five for the shown suggestion.
     assert saved.drawings == (record,) and saved.problems == (), f"Expected the drawing unchanged, got {saved.problems}"
@@ -225,7 +227,7 @@ def test_invalid_drawing_rejected(tmp_path: Path, write_legacy_drawing: LegacyWr
 
     # Loading names the file and the broken rule.
     with pytest.raises(ExperimentRecordError, match=message) as caught:
-        load_session(session.folder)
+        load_saved(session)
     assert str(caught.value).startswith("drawing-1/drawing.json"), f"The error must name the file, got {caught.value}"
 
 
@@ -249,7 +251,7 @@ def test_round_prompt_fields_round_trip_and_older_rounds_load(tmp_path: Path, ma
     Rounds reload their prompt suggestions and origins, an unknown origin ID is a problem, and older rounds load without.
     """
     session = run_prompted_rounds(tmp_path, make_prompt_suggestion)
-    saved = load_session(session.folder)
+    saved = load_saved(session)
     round1_file, round2_file = session.folder / "round-1" / "round.json", session.folder / "round-2" / "round.json"
     round1, round2 = (json.loads(path.read_text(encoding="utf-8")) for path in (round1_file, round2_file))
 
@@ -257,7 +259,8 @@ def test_round_prompt_fields_round_trip_and_older_rounds_load(tmp_path: Path, ma
     loaded = [(record.prompt_suggestions, record.prompt_origin) for record in saved.rounds]
     expected = [(record.prompt_suggestions, record.prompt_origin) for record in session.records]
     assert loaded == expected and saved.problems == (), f"Prompt fields changed on reload: {loaded}, {saved.problems}"
-    assert saved.rounds[1].prompt_origin.kind == "edited", f"Round 2 must be edited, got {saved.rounds[1].prompt_origin}"
+    origin = saved.rounds[1].prompt_origin
+    assert isinstance(origin, PromptOrigin) and origin.kind == "edited", f"Round 2 must be edited, got {origin}"
 
     # The new keys follow the evaluation in round.json.
     keys = list(round1)
@@ -269,7 +272,7 @@ def test_round_prompt_fields_round_trip_and_older_rounds_load(tmp_path: Path, ma
     del round1["prompt_suggestions"], round1["prompt_origin"]
     round1_file.write_text(json.dumps(round1), encoding="utf-8")
     round2_file.write_text(json.dumps(round2), encoding="utf-8")
-    changed = load_session(session.folder)
+    changed = load_saved(session)
 
     # The unknown ID is one problem line, and the older round has no list and an origin not recorded.
     problems = ("round-2 prompt origin names prompt suggestion unknown, which is not in this session.",)

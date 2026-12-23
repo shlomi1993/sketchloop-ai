@@ -9,6 +9,7 @@ import pytest
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from sketchloop.experiments.recordings import (FRAMES_FILE, RECORDING_FILE, RECORDINGS_FOLDER, FrameRecorder,
                                                RecordingEnd)
@@ -48,7 +49,7 @@ def make_sketch_png() -> bytes:
     return cv2.imencode(".png", np.full((36, 51), 255, np.uint8))[1].tobytes()
 
 
-def read_lines(folder: Path) -> list[dict[str, object]]:
+def read_lines(folder: Path) -> list[dict[str, Any]]:
     """
     Read a recording's index lines.
     """

@@ -8,9 +8,11 @@ import pytest
 import re
 import socket
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock
 
 from sketchloop.app import FAKE_CANDIDATES_WARNING, NO_INITIAL_PROMPT_MESSAGE, AppController
@@ -19,7 +21,7 @@ from sketchloop.candidates.pool import JobKind
 from sketchloop.candidates.reveal import LASSO_MESSAGE
 from sketchloop.candidates.runner import RunnerState
 from sketchloop.domain import CanvasOrientation
-from sketchloop.experiments import StoreError, StudyCondition, load_session
+from sketchloop.experiments import StoreError, StudyCondition
 from sketchloop.page.status import (ANOTHER_LABEL, CAMERA_STOPPED_NOTICE, CHOOSE_CONDITION_MESSAGE, CIRCLE_AGAIN_STATUS,
                                     CIRCLE_FIRST_MESSAGE, DRAWING_STATUS, FAKE_CANDIDATES_PREFIX, FINISHED_STATUS,
                                     FINISH_LABEL, GUIDANCE_PROMPT_PLACEHOLDER, HIDE_HINT_STATUS,
@@ -28,6 +30,7 @@ from sketchloop.page.status import (ANOTHER_LABEL, CAMERA_STOPPED_NOTICE, CHOOSE
                                     PREPARING_WAIT, PROPOSAL_HINT_STATUS, START_LABEL, UNAVAILABLE_STATUS,
                                     WAITING_STATUS, describe_candidate_progress, describe_experimenter_status,
                                     describe_participant_status, label_generation_button, label_start_button)
+from tests.conftest import load_saved
 
 
 def test_last_tab_disconnect_stops_server_after_reload_grace(controller: AppController,
@@ -69,7 +72,7 @@ def test_last_tab_disconnect_stops_server_after_reload_grace(controller: AppCont
     page.tabs.forget(first)
     opened: list[str] = []
     monkeypatch.setattr(page_server.webbrowser, "open", opened.append)
-    page_server.open_tab_unless_reconnected(SimpleNamespace(local_url="http://127.0.0.1:7860"), page)
+    page_server.open_tab_unless_reconnected(cast(gradio.Blocks, SimpleNamespace(local_url="http://127.0.0.1:7860")), page)
     assert opened == [], "Startup must not reopen a tab the person just closed"
     now[0] = closed_at + tabs.RECONNECT_WAIT_SECONDS
     assert page.should_close_server(), "The server must stop after the last tab's grace period"
@@ -411,11 +414,12 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     page.latest_frame_time -= ui.STALE_FRAME_INTERVALS * page.capture_interval_seconds + 1
     with pytest.raises(gradio.Error, match="webcam stopped"):
         page.press_finish("webcam", None, 0, "", shown)
-    assert controller.latest_drawing().is_open, "A missing final frame must keep the drawing open"
+    latest = controller.latest_drawing()
+    assert latest is not None and latest.is_open, "A missing final frame must keep the drawing open"
     page.store_frame(frame)
     finished = page.press_finish("webcam", None, 0, "", shown)
-    saved = load_session(controller.session.folder).drawings[0]
-    texts = [version.text for version in saved.prompt_versions]
+    saved = load_saved(controller.session).drawings[0]
+    texts = [version.text for version in saved.prompt_versions or ()]
     assert finished[0].value == FINISHED_STATUS and finished[2].value is None, "One Finish click must thank and empty the view"
 
     # Finish and a reload after it empty both prompts, so nothing carries over to the next participant.
@@ -451,11 +455,12 @@ def test_study_page_runs_a_no_ai_and_an_ai_drawing(controller: AppController, sh
     assert refused.value == LASSO_MESSAGE, f"A refused loop must be a calm line, got {refused.value!r}"
 
     # Record the controller calls the gestures and Another suggestion make, while still running them.
-    calls: list[tuple[str, dict[str, object]]] = []
+    calls: list[tuple[str, dict[str, Any]]] = []
     for name in ("reveal_in_lasso", "show_next_at", "dismiss_at", "reveal_another"):
         original = getattr(controller, name)
 
-        def record_call(*args: object, _name: str = name, _original: object = original, **kwargs: object) -> object:
+        def record_call(*args: object, _name: str = name, _original: Callable[..., object] = original,
+                        **kwargs: object) -> object:
             """
             Record the call's keyword arguments, then make it.
             """
@@ -565,6 +570,7 @@ def test_settings_menu_loads_a_file_and_ends_serving(controller: AppController) 
     assert any(switch.page_url in str(config.get("value")) for config in components), "The menu must link to the settings page"
 
     # Declining the question loads nothing, and a loaded file covers the page and closes the server.
+    assert page.settings_menu is not None, "A page with a settings switch must have the menu"
     page.settings_menu.load(None)
     assert not switch.load.called and not page.should_close_server(), "No file must change nothing"
     switch.load.side_effect = lambda name: setattr(switch, "is_requested", True)
@@ -627,6 +633,7 @@ def test_camera_control_starts_and_ends_recordings_of_streamed_frames(controller
 
     # Record starts a recording and marks the control with its start, which a reload shows too.
     recording = page.change_camera_mode(ui.CameraMode.RECORD)
+    assert controller.recording_started_at is not None, "Record must start a recording"
     since = int(controller.recording_started_at.timestamp())
     assert recording.elem_classes == [f"{ui.RECORDING_CLASS_PREFIX}{since}"], f"Bad mark {recording.elem_classes}"
     reloaded = page.show_camera_mode()
@@ -635,6 +642,7 @@ def test_camera_control_starts_and_ends_recordings_of_streamed_frames(controller
     # A streamed frame is saved with the sketch view sent back to the page.
     frame = np.ascontiguousarray(sheet_frame[:, :, ::-1])
     page.stream_study_preview(frame, "webcam", None, 0)
+    assert controller.store.root is not None, "The page must save to a folder"
     folder = next((controller.store.root / RECORDINGS_FOLDER).iterdir())
     line = json.loads((folder / FRAMES_FILE).read_text(encoding="utf-8"))
     assert line["sketch"] is not None and (folder / line["camera"]).is_file(), f"Expected a saved pair, got {line}"

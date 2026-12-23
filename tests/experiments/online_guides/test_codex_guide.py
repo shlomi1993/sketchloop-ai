@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from sketchloop.cli.serve import make_guide_factory
 from sketchloop.experiments.online_guides.claude_guide import (GuideReply, GuideReplyError, GuideShape, GuideSketching,
@@ -63,7 +64,7 @@ def test_image_strokes_align_and_preserve_nearby_detail() -> None:
     original = draw_reference()
     generated = original.copy()
     cv2.line(generated, (145, 183), (325, 183), 50, 2)
-    moved = cv2.warpAffine(generated, np.float32([[1.1, 0, -20], [0, 1.1, -10]]), (512, 360), borderValue=255)
+    moved = cv2.warpAffine(generated, np.array([[1.1, 0, -20], [0, 1.1, -10]], dtype=np.float32), (512, 360), borderValue=255)
     payload = cv2.imencode(".png", cv2.resize(moved, (1024, 720)))[1].tobytes()
     strokes, details = make_image_strokes(payload, original)
 
@@ -92,7 +93,7 @@ def test_image_strokes_align_and_preserve_nearby_detail() -> None:
         make_image_strokes(portrait, near_square)
 
     # A matching sketch that needs excessive shear is refused instead of deforming the new concept to fit.
-    sheared = cv2.warpAffine(original, np.float32([[1, 0.25, -45], [0, 1, 0]]), (512, 360), borderValue=255)
+    sheared = cv2.warpAffine(original, np.array([[1, 0.25, -45], [0, 1, 0]], dtype=np.float32), (512, 360), borderValue=255)
     with pytest.raises(GuideReplyError, match="implausible alignment"):
         make_image_strokes(cv2.imencode(".png", sheared)[1].tobytes(), original)
 
@@ -131,7 +132,7 @@ def test_image_strokes_preserve_a_completion_larger_than_the_source() -> None:
     assert not np.any(strokes[128:133, 210:280]), "The existing seat was repeated in the overlay"
 
     # A displaced completion with much more geometry is translated as a whole without requiring global correlation.
-    moved = cv2.warpAffine(generated, np.float32([[1, 0, 12], [0, 1, -8]]), (512, 360), borderValue=255)
+    moved = cv2.warpAffine(generated, np.array([[1, 0, 12], [0, 1, -8]], dtype=np.float32), (512, 360), borderValue=255)
     translated, details = make_image_strokes(cv2.imencode(".png", moved)[1].tobytes(), anchors)
     assert details["alignment_method"] == "translated", f"Expected anchor translation, got {details}"
     assert details["alignment_distance_p95_pixels"] <= 1.4, f"The fixed anchors were not recovered: {details}"
@@ -164,16 +165,16 @@ def test_live_tracking_follows_the_drawing_and_rejects_distracting_page_edges() 
     sketch = draw_reference()
     reference = sketch.copy()
     cv2.line(reference, (0, 335), (511, 335), 40, 2)
-    expected = np.float32([[1.1, 0, 20], [0, 1.1, -5]])
+    expected = np.array([[1.1, 0, 20], [0, 1.1, -5]], dtype=np.float32)
     moved = cv2.warpAffine(sketch, expected, (512, 360), borderValue=255)
     cv2.line(moved, (0, 335), (511, 335), 40, 2)
     cv2.ellipse(moved, (490, 150), (25, 90), 0, 0, 360, 60, 2)
     source, current = find_drawing_ink(reference), find_drawing_ink(moved)
-    warp = track_sketch_ink(source, current, np.float32([[1, 0, 0], [0, 1, 0]]))
+    warp = track_sketch_ink(source, current, np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32))
 
     # A fixed page edge and another large contour cannot hold the guide at the old drawing position.
     assert warp is not None, "The moved drawing was not recovered"
-    points = np.float32([[140, 90], [330, 180], [125, 285], [350, 270]])
+    points = np.array([[140, 90], [330, 180], [125, 285], [350, 270]], dtype=np.float32)
     fitted = points @ warp[:, :2].T + warp[:, 2]
     intended = points @ expected[:, :2].T + expected[:, 2]
     assert float(np.linalg.norm(fitted - intended, axis=1).max()) < 4, f"The tracker followed a page edge: {warp}"
@@ -232,6 +233,7 @@ def test_codex_guide_reads_images_resumes_and_delivers_page_events(tmp_path: Pat
     A generated image becomes a tracked overlay, and the resumed session gets every page event, with all of it logged.
     """
     canvas = make_paper_canvas(sheet_frame, 0, 512, 360)
+    assert canvas.pixels is not None, "The sheet must give a canvas"
     gray = flatten_shading(canvas.pixels)
     left, top, right, bottom = choose_completion_box(gray)
     center = (right - 35, top + 35)
@@ -262,7 +264,7 @@ def test_codex_guide_reads_images_resumes_and_delivers_page_events(tmp_path: Pat
 
         # Tracking moves the image while turns are paused, and a click near its new pixels still dismisses it.
         guide.set_paused(True)
-        moved = cv2.warpAffine(canvas.pixels, np.float32([[1, 0, 20], [0, 1, 12]]), (512, 360), borderValue=255)
+        moved = cv2.warpAffine(canvas.pixels, np.array([[1, 0, 20], [0, 1, 12]], dtype=np.float32), (512, 360), borderValue=255)
         moved_ref, moved_payload = encode_grayscale_png(moved, "canvas.png", "Cannot encode the moved test canvas.")
         moved_canvas = replace(canvas, image=moved_ref, payload=moved_payload, pixels=moved)
         immediate = guide.draw_overlay(moved_canvas)
@@ -341,6 +343,7 @@ def test_quick_concept_stays_visible_during_refinement_and_tracks_a_moved_paper(
     The quick concept shows while the image is made, follows the moved paper, and is replaced only by a valid image.
     """
     canvas = make_paper_canvas(sheet_frame, 0, 512, 360)
+    assert canvas.pixels is not None, "The sheet must give a canvas"
     gray = flatten_shading(canvas.pixels)
     left, top, right, bottom = choose_completion_box(gray)
     center = (right - 35, top + 35)
@@ -374,7 +377,7 @@ def test_quick_concept_stays_visible_during_refinement_and_tracks_a_moved_paper(
         assert guide.describe().typical_turn_seconds is None, "A quick turn supplied the first image turn's estimate"
 
         # The drawing moves during generation, and the fake clock represents a mature concept by completion.
-        moved = cv2.warpAffine(canvas.pixels, np.float32([[1, 0, 20], [0, 1, 12]]), (512, 360), borderValue=255)
+        moved = cv2.warpAffine(canvas.pixels, np.array([[1, 0, 20], [0, 1, 12]], dtype=np.float32), (512, 360), borderValue=255)
         moved_canvas = replace(canvas, pixels=moved)
         guide.draw_overlay(moved_canvas)
         now = 20.0
@@ -452,7 +455,7 @@ def test_a_request_as_a_refinement_ends_is_answered_by_the_next_turn(sheet_frame
         """
         Guide on which the person presses Suggest while the second turn's reply is being read.
         """
-        def _read_reply(self, result: dict[str, object], gray: np.ndarray, number: int) -> GuideReply:
+        def _read_reply(self, result: dict[str, Any], gray: np.ndarray, number: int) -> GuideReply:
             """
             Press Suggest once in the second turn, then read the reply.
             """

@@ -25,13 +25,13 @@ from sketchloop.candidates.pool import DropReason, JobKind, PoolPolicy
 from sketchloop.candidates.reveal import InvalidLassoError, LASSO_MESSAGE
 from sketchloop.candidates.runner import STOP_TIMEOUT_SECONDS, CandidateRunner, RunnerState
 from sketchloop.capture import InvalidSketchError
-from sketchloop.domain import SketchLoopError
+from sketchloop.domain import SketchLoopError, SketchSource
 from sketchloop.experiments import (CandidateEventKind, DrawingEnd, DrawingRecord, ExperimentNameTakenError, FolderStore,
                                     LassoStatus, PromptOrigin, PromptOriginKind, RevealRequest, StoreError, StudyCondition,
                                     WindowEnd, load_session)
 from sketchloop.experiments.recordings import FRAMES_FILE, RECORDING_FILE, RECORDINGS_FOLDER, FrameRecorder
 from sketchloop.preprocessing import decode_grayscale
-from tests.conftest import FAKE_FIT_PARAMS
+from tests.conftest import FAKE_FIT_PARAMS, GatedCandidateGenerator, load_saved
 
 
 LOWER_LASSO = [[170, 225], [330, 225], [330, 340], [170, 340]]  # Below the sheet's rectangle, where the fake adds a ring
@@ -42,7 +42,7 @@ def webcam(sketch: np.ndarray) -> FrameInput:
     """
     Wrap a webcam frame as the page sends it, unturned and without an age.
     """
-    return FrameInput(sketch=sketch, source="webcam", rotation=0)
+    return FrameInput(sketch=sketch, source=SketchSource.WEBCAM, rotation=0)
 
 
 @pytest.mark.sanity
@@ -52,7 +52,9 @@ def test_app_guided_drawing_in_named_folder(tmp_path: Path, sheet_frame: np.ndar
     """
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), generator_setup_seconds=3.0)
     started = controller.start_drawing("participant1_car", initial_prompt="a car")
-    preview = cv2.imdecode(np.frombuffer(controller.preview_guided_sketch(sheet_frame, 0), np.uint8), cv2.IMREAD_COLOR)
+    preview_payload = controller.preview_guided_sketch(sheet_frame, 0)
+    assert preview_payload is not None, "An open drawing must have a preview"
+    preview = cv2.imdecode(np.frombuffer(preview_payload, np.uint8), cv2.IMREAD_COLOR)
     finished = controller.finish_drawing(webcam(sheet_frame))
     folder = tmp_path / "runs" / "participant1_car"
     saved = load_session(folder)
@@ -147,13 +149,15 @@ def test_app_records_interval_captures_when_due(tmp_path: Path, sheet_frame: np.
 
     # An unsupported rotation or a frame age for an upload is refused before anything is saved.
     with pytest.raises(SketchLoopError, match="Rotation must be one of"):
-        controller.record_drawing_capture(FrameInput(sketch=sheet_frame, source="webcam", rotation=45))
+        controller.record_drawing_capture(FrameInput(sketch=sheet_frame, source=SketchSource.WEBCAM, rotation=45))
     with pytest.raises(SketchLoopError, match="Only a streamed webcam frame has a frame age"):
-        controller.record_drawing_capture(FrameInput(sketch=sheet_frame, source="upload", rotation=0, frame_age_seconds=0.2))
+        aged_upload = FrameInput(sketch=sheet_frame, source=SketchSource.UPLOAD, rotation=0, frame_age_seconds=0.2)
+        controller.record_drawing_capture(aged_upload)
     assert controller.latest_drawing().capture_count == 0, "A refused or busy capture must save nothing"
 
     # The first call saves capture 1, an immediate repeat is turned away, and one after 1.6 s saves capture 2.
-    first = controller.record_drawing_capture(FrameInput(sketch=sheet_frame, source="webcam", rotation=0, frame_age_seconds=0.2))
+    aged_frame = FrameInput(sketch=sheet_frame, source=SketchSource.WEBCAM, rotation=0, frame_age_seconds=0.2)
+    first = controller.record_drawing_capture(aged_frame)
     clock.now += 1.5
     early = controller.record_drawing_capture(webcam(sheet_frame))
     clock.now += 0.1
@@ -162,7 +166,7 @@ def test_app_records_interval_captures_when_due(tmp_path: Path, sheet_frame: np.
     assert not first.canvas_failed, f"Expected a plain capture, got {first}"
 
     # The interval frames are JPEG on disk, and the saved drawing loads with every file matching.
-    saved = load_session(controller.session.folder)
+    saved = load_saved(controller.session)
     raw_paths = [capture.raw.path for capture in saved.drawings[0].captures]
     assert all(path.endswith("-raw.jpg") for path in raw_paths), f"Unexpected raw formats {raw_paths}"
     assert saved.problems == (), f"Expected no problems, got {saved.problems}"
@@ -175,7 +179,7 @@ def test_app_no_ai_drawing_refuses_ai_help(tmp_path: Path, sheet_frame: np.ndarr
     """
     controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"), reveal_params=FAKE_FIT_PARAMS)
     with pytest.raises(SketchLoopError, match="Study condition must be one of ai, no_ai"):
-        controller.start_drawing("p1_car", "maybe", initial_prompt="a car")
+        controller.start_drawing("p1_car", "maybe", initial_prompt="a car")  # pyright: ignore[reportArgumentType]
     with pytest.raises(SketchLoopError, match=re.escape(NO_INITIAL_PROMPT_MESSAGE)):
         controller.start_drawing("p1_car", StudyCondition.NO_AI, initial_prompt="  ")
     assert not controller.store.root.exists() and controller.latest_drawing() is None, "A refused start must create nothing"
@@ -187,7 +191,7 @@ def test_app_no_ai_drawing_refuses_ai_help(tmp_path: Path, sheet_frame: np.ndarr
 
     # Finishing records the typed final prompt, and the drawing holds the condition and no prompt suggestions.
     controller.finish_drawing(webcam(sheet_frame), guidance_prompt="a fast car")
-    drawing = load_session(controller.session.folder).drawings[0]
+    drawing = load_saved(controller.session).drawings[0]
     assert drawing.study.condition == StudyCondition.NO_AI and drawing.suggester is None, f"Unexpected drawing {drawing.study}"
     assert drawing.prompt_suggestions == (), f"Expected no prompt suggestions, got {drawing.prompt_suggestions}"
     typed = PromptOrigin(kind=PromptOriginKind.TYPED, prompt_suggestion=None)
@@ -345,7 +349,7 @@ def wait_for_outcome(controller: AppController, outcome: RevealOutcome) -> Revea
     return latest
 
 
-def list_finish_drops(record: DrawingRecord) -> list[str]:
+def list_finish_drops(record: DrawingRecord) -> list[str | None]:
     """
     List the IDs of the candidates a drawing record says were dropped because the drawing ended.
     """
@@ -354,7 +358,7 @@ def list_finish_drops(record: DrawingRecord) -> list[str]:
 
 
 def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, sheet_frame: np.ndarray,
-                                                                gated_candidate_generator: FakeCandidateGenerator,
+                                                                gated_candidate_generator: GatedCandidateGenerator,
                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A lasso before any usable candidate is prepared and revealed later, stale tabs and bad loops are refused, and close stops.
@@ -427,7 +431,7 @@ def test_app_lasso_prepares_then_reveals_and_refuses_stale_tabs(tmp_path: Path, 
 
     # Finishing again stops the runner and saves every file it names, with the pool dropped as finished.
     controller.finish_drawing(webcam(sheet_frame), guidance_prompt="")
-    saved = load_session(controller.session.folder)
+    saved = load_saved(controller.session)
     drawing = saved.drawings[0]
     assert controller.describe_candidates().state is None, "Finishing must stop the runner"
     assert saved.problems == () and drawing.lassos[0].status == LassoStatus.REVEALED, f"Unexpected {saved.problems}"
@@ -486,7 +490,7 @@ def test_app_reports_stopped_generation_and_still_reveals_from_the_pool(tmp_path
     # Stopping the server with the drawing open saves its pool's drops to disk.
     pool_count = controller.describe_candidates().pool_count
     controller.close()
-    drops = list_finish_drops(load_session(controller.session.folder).drawings[0])
+    drops = list_finish_drops(load_saved(controller.session).drawings[0])
     assert len(drops) == pool_count > 0, f"Expected {pool_count} drops saved at close, got {len(drops)}"
 
 
@@ -583,7 +587,7 @@ def test_app_no_ai_drawing_keeps_the_prompt_and_refuses_reveals(tmp_path: Path, 
     # A reload restores both prompts, and the finished drawing holds both Guidance versions, the final guidance, no captures
     # from the refused calls, and no candidate records.
     controller.finish_drawing(None, guidance_prompt="red wheels")
-    drawing = load_session(controller.session.folder).drawings[0]
+    drawing = load_saved(controller.session).drawings[0]
     assert (restored.initial_prompt, restored.guidance_prompt) == ("a car", "red wheels"), f"Unexpected view {restored}"
     texts = [version.text for version in drawing.prompt_versions]
     prompts = (drawing.initial_prompt, drawing.final_prompt)
@@ -629,11 +633,12 @@ def test_app_pause_circles_and_reveals_the_next_part_once(tmp_path: Path, sheet_
     controller.dismiss_at(webcam(sheet_frame), x=hit[0], y=hit[1], experiment="p1_car", drawing_number=1)
     show_frame()
     time.sleep(0.3)
-    assert len(drawing.record.lassos) == 1, f"Expected one proposal per pause, got {len(drawing.record.lassos)}"
+    lassos = drawing.record.lassos or ()
+    assert len(lassos) == 1, f"Expected one proposal per pause, got {len(lassos)}"
 
     # The saved drawing keeps the loop as proposed by the system.
     controller.finish_drawing(webcam(sheet_frame), guidance_prompt="")
-    saved = load_session(controller.session.folder)
+    saved = load_saved(controller.session)
     assert saved.problems == () and saved.drawings[0].lassos[0].proposed, f"Expected the proposal saved, got {saved.problems}"
     controller.close()
 

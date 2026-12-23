@@ -9,7 +9,7 @@ import re
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.fake import FakeGenerator
@@ -29,14 +29,15 @@ from tests.conftest import FAKE_FIT_PARAMS
 
 
 LOWER_LASSO: Final = ((170, 225), (330, 225), (330, 340), (170, 340))  # Below the sheet's rectangle, where the fake adds a ring
-LegacyWriter = Callable[..., dict[str, object]]  # Writes the legacy drawing with stroke suggestions into a session folder
+LegacyWriter = Callable[..., dict[str, Any]]  # Writes the legacy drawing with stroke suggestions into a session folder
 PoolMaker = Callable[[CapturedSketch, Sequence[int]], list[PooledCandidate]]  # Pools one fake candidate per seed
 
 
-def show_text(folder: Path, capsys: pytest.CaptureFixture[str]) -> str:
+def show_text(folder: Path | None, capsys: pytest.CaptureFixture[str]) -> str:
     """
     Run sketchloop dev show on a session folder and return its output with line wrapping removed.
     """
+    assert folder is not None, "The session must be saved in a folder"
     exit_code = main(["dev", "show", str(folder)])
     assert exit_code == 0, f"show must succeed, got exit code {exit_code}"
     return " ".join(capsys.readouterr().out.split())
@@ -202,8 +203,10 @@ def reveal_in_new_lasso(drawing: GuidedDrawing, captured: CapturedSketch, pool: 
     """
     capture, canvas = drawing.take_reveal_capture(captured, source=SketchSource.UPLOAD, rotation=0)
     lasso = drawing.record_lasso(LOWER_LASSO, capture.number)
-    return drawing.reveal(lasso.number, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
-                          candidates=pool)
+    revealed = drawing.reveal(lasso.number, request=RevealRequest.LASSO, baseline_capture=capture.number, canvas=canvas,
+                              candidates=pool)
+    assert revealed is not None, "A pooled candidate must reveal in the new lasso"
+    return revealed
 
 
 def test_show_prints_prompt_versions_lassos_reveals_and_candidate_events(

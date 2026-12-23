@@ -19,7 +19,7 @@ from sketchloop.domain import SketchSource
 from sketchloop.drawing import GuidedDrawing
 from sketchloop.experiments import MemoryStore, RevealRequest
 from sketchloop.pausing import GenerationCancelled
-from sketchloop.preprocessing import PaperCanvas, decode_grayscale, extract_canvas_strokes, make_paper_canvas
+from sketchloop.preprocessing import PreprocessedSketch, decode_grayscale, extract_canvas_strokes, make_paper_canvas
 
 
 CANVAS_SIZE: Final = (512, 360)
@@ -62,7 +62,7 @@ def make_generator(runner: PipelineRunner) -> SketchToLinesCandidateGenerator:
 
 
 def generate_from(captured: CapturedSketch, generator: SketchToLinesCandidateGenerator,
-                  guidance: str = "two round wheels") -> tuple[GeneratedCandidate, PaperCanvas]:
+                  guidance: str = "two round wheels") -> tuple[GeneratedCandidate, PreprocessedSketch]:
     """
     Generate a candidate from the capture's paper strokes with seed 7 and the Initial prompt "a car".
     """
@@ -93,6 +93,7 @@ def test_generator_draws_over_the_strokes_and_records_its_settings(sheet_capture
 
     # The exact prompt names the Initial prompt and the Guidance, and every setting is recorded.
     prompt = candidate.effective.prompt
+    assert isinstance(prompt, str), f"The prompt must be recorded, got {prompt}"
     assert prompt.startswith("a simple black line drawing of a car, with two round wheels, "), f"Unexpected prompt {prompt!r}"
     assert candidate.effective.negative_prompt == NEGATIVE_PROMPT, f"Got {candidate.effective.negative_prompt!r}"
     controls = candidate.effective.controls

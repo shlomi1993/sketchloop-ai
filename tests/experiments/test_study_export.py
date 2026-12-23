@@ -103,7 +103,9 @@ def test_export_writes_blinded_drawings_and_a_key(study_runs: Path, tmp_path: Pa
 
         # Each PNG decodes to the recorded canvas's pixels and holds only image chunks.
         pixels = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-        assert np.array_equal(pixels, cv2.imread(str(source), cv2.IMREAD_UNCHANGED)), f"Pixels differ for {row['experiment']}"
+        assert pixels is not None, f"The export of {row['experiment']} must decode"
+        original = cv2.imread(str(source), cv2.IMREAD_UNCHANGED)
+        assert original is not None and np.array_equal(pixels, original), f"Pixels differ for {row['experiment']}"
         assert not set(list_png_chunks(payload)) & TEXT_CHUNKS, f"Expected no text or time chunks in {row['code']}.png"
 
     # Neither file names, PNG bytes, nor the export record carry a study experiment's name or a condition.
@@ -298,4 +300,5 @@ def test_reencoding_drops_text_chunks_and_keeps_pixels() -> None:
     assert b"tEXt" in list_png_chunks(with_text), "The test image must start with a text chunk"
     assert not set(list_png_chunks(reencoded)) & TEXT_CHUNKS and b"p1_car" not in reencoded, "Re-encoding must drop text"
     decoded = cv2.imdecode(np.frombuffer(reencoded, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    assert decoded is not None, "The re-encoded image must decode"
     assert np.array_equal(decoded, pixels), "Re-encoding must keep the pixels"

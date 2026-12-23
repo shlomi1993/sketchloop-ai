@@ -12,6 +12,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from sketchloop.domain import SCHEMA_VERSION, Unavailable
 from sketchloop.experiments import (
@@ -19,7 +20,7 @@ from sketchloop.experiments import (
 from sketchloop.experiments.hardware import read_linux_cpu_name
 
 
-def answer_sysctl(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+def answer_sysctl(command: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
     """
     Stand in for sysctl on a synthetic Mac, with extra whitespace in the CPU name.
     """
@@ -27,14 +28,14 @@ def answer_sysctl(command: list[str], **options: object) -> subprocess.Completed
     return subprocess.CompletedProcess(command, 0, stdout=values[command[-1]], stderr="")
 
 
-def time_out(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+def time_out(command: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
     """
     Stand in for a sysctl call that times out.
     """
     raise subprocess.TimeoutExpired(command, 5)
 
 
-def fail_command(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+def fail_command(command: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
     """
     Stand in for a sysctl call that exits with an error.
     """
@@ -110,7 +111,7 @@ def test_session_record_has_no_machine_name(monkeypatch: pytest.MonkeyPatch) -> 
                            environment=collect_environment(), generator_setup_seconds=0.1, rerun_of=None, benchmark=None)
 
     # The machine name appears nowhere in session.json, and hardware has exactly the CPU, cores, and memory.
-    encoded = session_to_dict(record)
+    encoded: dict[str, Any] = session_to_dict(record)
     assert sentinel not in json.dumps(encoded), "session.json must not contain the machine name"
     hardware_keys = set(encoded["environment"]["hardware"])
     assert hardware_keys == {"cpu", "logical_cores", "memory_bytes"}, f"Unexpected hardware keys {hardware_keys}"

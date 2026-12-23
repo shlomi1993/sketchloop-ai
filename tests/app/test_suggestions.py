@@ -4,6 +4,7 @@ Tests for the suggestion sources the controller uses without knowing whether hid
 
 import pytest
 
+from typing import Any
 from unittest.mock import Mock
 
 from sketchloop.app.suggestions import GUIDE_LASSO_MESSAGE, GuideSuggestions, SUGGESTIONS_OFF_MESSAGE, count_sketch_resets
@@ -13,11 +14,11 @@ from sketchloop.domain import SketchLoopError
 from sketchloop.guide import Guide, GuideStatus
 
 
-def make_guide_status(**changes: object) -> GuideStatus:
+def make_guide_status(**changes: Any) -> GuideStatus:
     """
     Provide a guide status between turns with one suggestion shown, changed as given.
     """
-    fields: dict[str, object] = {
+    fields: dict[str, Any] = {
         "thinking_seconds": None,
         "typical_turn_seconds": 2.0,
         "sketching": True,

@@ -9,7 +9,7 @@ import pytest
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from typing import Final
+from typing import Any, Final
 
 from sketchloop.candidates.pool import DropReason, JobKind
 from sketchloop.candidates.reveal import CandidateFit
@@ -142,7 +142,8 @@ def test_hidden_candidate_drawing_round_trips_and_lists_its_files() -> None:
 
     # Every record and the scores' reveal numbers come back unchanged.
     assert loaded == record, "drawing.json must reload the hidden-candidate records unchanged"
-    assert drawing_to_dict(record)["captures"][4]["reveal_scores"][1]["reveal"] == 2, "Scores must name their reveal"
+    saved: dict[str, Any] = drawing_to_dict(record)
+    assert saved["captures"][4]["reveal_scores"][1]["reveal"] == 2, "Scores must name their reveal"
 
     # Candidate inputs and outputs and reveal masks are recorded files.
     paths = {image.path for image in list_drawing_images(record)}
@@ -161,7 +162,8 @@ def test_older_drawing_loads_new_keys_as_null() -> None:
     for key in ("prompt_versions", "candidate_method", "candidate_generator", "candidates", "lassos", "reveals",
                 "candidate_events"):
         del data[key]
-    first_capture = drawing_to_dict(build_record())["captures"][0]
+    newer: dict[str, Any] = drawing_to_dict(build_record())
+    first_capture = newer["captures"][0]
     data["captures"] = [{key: value for key, value in first_capture.items() if key != "reveal_scores"}]
     loaded = drawing_from_dict(data)
 
@@ -289,6 +291,7 @@ def test_decide_reveal_matches_decide_follow_on_stored_scores() -> None:
     A reveal's decision recomputes from its window's stored scores, any rule applies, and an empty window is undetermined.
     """
     record = build_record()
+    assert record.reveals is not None and record.rule is not None, "The record must hold its reveals and rule"
     dismissed, open_reveal = record.reveals
 
     # The recorded decision of the dismissed reveal recomputes, as followed from capture 6.

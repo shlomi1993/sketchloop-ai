@@ -97,10 +97,11 @@ def test_resolve_prompt_origin(make_prompt_suggestion: PromptMaker) -> None:
     shown = make_prompt_suggestion(SUGGESTED_TEXT)
     failed = fail_suggestion(make_prompt_suggestion(SUGGESTED_TEXT, "prompt-2", number=2))
     at = shown.shown_at
+    assert at is not None, "A shown suggestion must have a time"
 
     # The shown suggestion classifies the prompt, and no ID means typed.
     resolved = resolve_prompt_origin(SUGGESTED_TEXT, "prompt-1", (shown, failed), at, "outside")
-    assert resolved.kind == PromptOriginKind.SUGGESTED, f"Expected suggested, got {resolved}"
+    assert isinstance(resolved, PromptOrigin) and resolved.kind == PromptOriginKind.SUGGESTED, f"Not suggested: {resolved}"
     typed = resolve_prompt_origin("a car", None, (shown,), at, "outside")
     assert typed == PromptOrigin(kind=PromptOriginKind.TYPED, prompt_suggestion=None), f"Expected typed, got {typed}"
 

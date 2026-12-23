@@ -103,6 +103,7 @@ def test_cli_benchmark_failing_round(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert [(record.number, record.status) for record in rounds] == [(1, "failed")], f"Expected a failed round 1, got {rounds}"
 
     # Without a completed measured round, the conditions and show both say there is nothing to report.
+    assert saved.session.benchmark is not None, "A benchmark session must record its plan"
     print_benchmark_conditions(saved, summarize_benchmark(rounds, saved.session.benchmark), Console())
     show_exit = main(["dev", "show", str(folder)])
     output = " ".join(capsys.readouterr().out.split())

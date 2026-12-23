@@ -11,13 +11,13 @@ from pathlib import Path
 
 from repository_paths import MODELS_DIR
 from sketchloop.backends.fake import FakeGenerator
-from sketchloop.domain import GenerationRequest, Guidance, ImageRef
+from sketchloop.domain import ColorMode, GenerationRequest, Guidance, ImageRef
 from sketchloop.evaluation import EvaluationError
 from sketchloop.evaluators.clip import CLIP_B32_MODEL, CLIP_L14_MODEL, ClipEvaluator, compute_cosine_similarities
 from sketchloop.generation import GenerationOutput
 
 
-SKETCH = ImageRef(path="sketch.png", width=8, height=8, mode="L", media_type="image/png", sha256="a" * 64)
+SKETCH = ImageRef(path="sketch.png", width=8, height=8, mode=ColorMode.L, media_type="image/png", sha256="a" * 64)
 
 
 def generate_candidates(count: int) -> tuple[GenerationRequest, GenerationOutput]:

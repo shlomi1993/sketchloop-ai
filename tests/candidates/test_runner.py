@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import threading
 
-from collections.abc import Callable
-from typing import Final
+from collections.abc import Callable, Sequence
+from typing import Any, Final
 
 from sketchloop.candidates import CandidateGenerator, CandidateRequest, GeneratedCandidate
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator, build_instruction
@@ -17,11 +17,11 @@ from sketchloop.candidates.runner import CandidateRunner, LiveFrame, RunnerState
 from sketchloop.capture import CapturedSketch, encode_frame
 from sketchloop.domain import SketchSource
 from sketchloop.drawing import GuidedDrawing
-from sketchloop.experiments import CandidateEventKind, LassoStatus, MemoryStore, RevealRequest, WindowEnd
+from sketchloop.experiments import CandidateEvent, CandidateEventKind, LassoStatus, MemoryStore, RevealRequest, WindowEnd
 from sketchloop.follow import AlignedStrokeFollowDetector
 from sketchloop.pausing import pass_step
 from sketchloop.preprocessing import make_paper_canvas
-from tests.conftest import FAKE_FIT_PARAMS
+from tests.conftest import FAKE_FIT_PARAMS, GatedCandidateGenerator
 
 
 LOWER_LASSO: Final = ((170, 225), (330, 225), (330, 340), (170, 340))  # Below the sheet's rectangle, where the fake adds a ring
@@ -214,7 +214,7 @@ def test_runner_leaves_a_lasso_replaced_during_its_deferred_reveal(sheet_capture
     observe_once(runner, sheet_capture)
     reveal = drawing.reveal
 
-    def draw_second_lasso_first(lasso: int, **options: object) -> object:
+    def draw_second_lasso_first(lasso: int, **options: Any) -> object:
         """
         Record a second lasso that waits, as the page would while the runner reveals for the first, then reveal.
         """
@@ -263,14 +263,14 @@ def test_runner_failures_make_it_unavailable_and_fail_the_waiting_lasso(sheet_ca
     assert failed[0].message == expected, f"Unexpected message {failed[0].message}"
 
     # The runner reports why it is unavailable, and the waiting lasso failed.
-    assert status.state == RunnerState.UNAVAILABLE and "fails on seed 2" in status.problem, f"Unexpected status {status}"
+    assert status.state == RunnerState.UNAVAILABLE and "fails on seed 2" in (status.problem or ""), f"Unexpected status {status}"
     assert drawing.record.lassos[0].status == LassoStatus.FAILED, f"Expected a failed lasso, got {drawing.record.lassos}"
 
 
 @pytest.mark.sanity
 @pytest.mark.parametrize("closed", [True, False], ids=["closed", "open"])
 def test_runner_discards_a_result_that_arrives_after_close(closed: bool, sheet_capture: CapturedSketch,
-                                                           gated_candidate_generator: FakeCandidateGenerator) -> None:
+                                                           gated_candidate_generator: GatedCandidateGenerator) -> None:
     """
     A generation still running when the runner closes finishes without adding a candidate or an event.
     """
@@ -290,7 +290,7 @@ def test_runner_discards_a_result_that_arrives_after_close(closed: bool, sheet_c
     # The runner said it was generating a Start batch candidate, and only an open runner keeps the result.
     assert (generating.state, generating.job_kind) == (RunnerState.GENERATING, JobKind.BATCH), f"Got {generating}"
     assert dropped == (), f"Unexpected drops {dropped}"
-    kept = (len(runner.snapshot()), len(drawing.record.candidate_events))
+    kept = (len(runner.snapshot()), len(drawing.record.candidate_events or ()))
     assert kept == ((0, 0) if closed else (1, 1)), f"Expected {'nothing' if closed else 'one candidate'} kept, got {kept}"
 
 
@@ -304,7 +304,7 @@ def test_runner_reports_a_fault_after_generation_and_takes_the_next_job(sheet_ca
     log = drawing.log_candidate_events
     faults = [RuntimeError("The event log broke.")]
 
-    def break_once(events: object) -> None:
+    def break_once(events: Sequence[CandidateEvent]) -> None:
         """
         Raise the fault on the first call, then log as usual.
         """
@@ -364,7 +364,7 @@ def test_sketching_light_follows_a_hand_on_the_sheet_but_not_a_moving_shadow(she
     assert sketching == (False, False, True, False), f"Expected the light off, off, on, then off, got {sketching}"
 
 
-def redraw_sheet(sheet_frame: np.ndarray, draw: Callable[[np.ndarray], None]) -> CapturedSketch:
+def redraw_sheet(sheet_frame: np.ndarray, draw: Callable[[np.ndarray], object]) -> CapturedSketch:
     """
     Capture the sheet with its rectangle wiped off and something else drawn on it instead.
     """
@@ -422,24 +422,25 @@ def test_a_candidate_made_while_the_sketch_changed_is_dropped(sheet_frame: np.nd
     A candidate still being generated when the sketch changes too much is dropped as soon as it is made.
     """
 
+    sketch_changes: list[Callable[[], None]] = []
+
     class ChangingGenerator(FakeCandidateGenerator):
         """
         Test-only generator that lets the sketch change while it generates its first candidate.
         """
-        change_sketch: Callable[[], None] = staticmethod(lambda: None)
 
         def generate(self, request: CandidateRequest, strokes_payload: bytes) -> GeneratedCandidate:
             """
             Change the sketch once, then generate as the fake does.
             """
-            change, ChangingGenerator.change_sketch = ChangingGenerator.change_sketch, staticmethod(lambda: None)
-            change()
+            if sketch_changes:
+                sketch_changes.pop()()
             return super().generate(request, strokes_payload)
 
     drawing, runner, clock = start_runner(ChangingGenerator(), policy=PoolPolicy(pool_size=2))
     observe_for_two_seconds(runner, clock, sheet_capture)
     circle = redraw_sheet(sheet_frame, lambda frame: cv2.circle(frame, (320, 240), 150, (30, 30, 30), 4))
-    ChangingGenerator.change_sketch = staticmethod(lambda: observe_for_two_seconds(runner, clock, circle))
+    sketch_changes.append(lambda: observe_for_two_seconds(runner, clock, circle))
     runner.step()
 
     # The first candidate came from the rectangle, so it is generated and then dropped, and the pool stays empty.

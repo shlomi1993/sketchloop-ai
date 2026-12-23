@@ -4,7 +4,7 @@ Tests that failure descriptions redact absolute paths.
 
 import pytest
 
-from sketchloop.experiments import describe_failure
+from sketchloop.experiments import RoundStage, describe_failure
 
 
 @pytest.mark.sanity
@@ -21,5 +21,5 @@ def test_failure_message_hides_paths() -> None:
 
     # Only the first line is kept, with each absolute path replaced.
     for message, expected in cases:
-        failure = describe_failure("generation", OSError(f"{message}\nsecond line"))
+        failure = describe_failure(RoundStage.GENERATION, OSError(f"{message}\nsecond line"))
         assert failure.message == expected and failure.error == "OSError", f"Unexpected failure record {failure}"

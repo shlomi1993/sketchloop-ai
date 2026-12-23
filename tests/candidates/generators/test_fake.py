@@ -10,6 +10,7 @@ import pytest
 from sketchloop.candidates import CandidateGenerationError, CandidateRequest
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator, build_instruction, describe_fake_transform
 from sketchloop.domain import ColorMode, ExecutionKind, ImageRef
+from sketchloop.preprocessing import decode_grayscale
 
 
 def encode_strokes(width: int = 512, height: int = 360) -> tuple[ImageRef, bytes]:
@@ -28,7 +29,7 @@ def decode_output(payload: bytes) -> np.ndarray:
     """
     Decode output bytes to a grayscale array.
     """
-    return cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    return decode_grayscale(payload)
 
 
 @pytest.mark.sanity

@@ -14,6 +14,7 @@ import threading
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from sketchloop.page.settings import SettingsServer
 from sketchloop.preprocessing import crop_to_focus_area, rotate_image
@@ -35,7 +36,7 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings
         thread.join()
 
 
-def send(server: SettingsServer, path: str, request: object = None, **headers: str) -> tuple[int, dict[str, object], str]:
+def send(server: SettingsServer, path: str, request: object = None, **headers: str) -> tuple[int, dict[str, Any], str]:
     """
     Send one request as the page does, with any headers replaced, and return the status, JSON reply, and security policy.
     """

@@ -8,8 +8,10 @@ import sys
 from pathlib import Path
 
 from rich.console import Console
+from typing import Any
 
 from sketchloop.app import AppController
+from sketchloop.app.views import DrawingView
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.candidates.generators.fake import FakeCandidateGenerator
 from sketchloop.cli import main
@@ -34,7 +36,7 @@ def test_guides_need_temporary_runs_and_a_registered_key() -> None:
 
 
 def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                    launches: list[tuple[AppController, dict[str, object]]]) -> None:
+                                    launches: list[tuple[AppController, dict[str, Any]]]) -> None:
     """
     sketchloop start launches with telemetry off and takes its components from --config.
     """
@@ -53,7 +55,7 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     exit_code = main(["start", *fakes, "--runs-dir", str(runs_dir)])
     diffusers_calls: list[tuple[object, Path]] = []
 
-    def record_diffusers(model_dir: Path = Path("models"), *, mode: object = None, **options: object) -> FakeGenerator:
+    def record_diffusers(model_dir: Path = Path("models"), *, mode: Any = None, **options: Any) -> FakeGenerator:
         """
         Record the diffusers mode and models folder, and return a fake so no model loads.
         """
@@ -111,7 +113,7 @@ def test_cli_ui_launches_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.sanity
 def test_cli_ui_warns_about_stand_ins(capsys: pytest.CaptureFixture[str],
-                                      launches: list[tuple[AppController, dict[str, object]]]) -> None:
+                                      launches: list[tuple[AppController, dict[str, Any]]]) -> None:
     """
     The page prints a warning for each stand-in before it opens.
     """
@@ -124,14 +126,14 @@ def test_cli_ui_warns_about_stand_ins(capsys: pytest.CaptureFixture[str],
 
 
 def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                            launches: list[tuple[AppController, dict[str, object]]]) -> None:
+                                                            launches: list[tuple[AppController, dict[str, Any]]]) -> None:
     """
     A full set of page settings opens the drawing at launch in a temporary folder deleted at stop, and a partial set opens none.
     """
-    seen: list[tuple[Path, bool, object]] = []
+    seen: list[tuple[Path | None, bool, DrawingView | None]] = []
     stub_launch = sys.modules["sketchloop.page.server"].launch_app
 
-    def record_open_drawing(controller: AppController, **options: object) -> None:
+    def record_open_drawing(controller: AppController, **options: Any) -> None:
         """
         Record where the drawing is saved and what is open while the page would be served.
         """
@@ -139,7 +141,7 @@ def test_cli_opens_the_configured_drawing_in_temporary_runs(tmp_path: Path, monk
         seen.append((controller.store.root, controller.store.root.exists(), controller.latest_drawing()))
 
     # The file names the experiment and condition, and the flags add the Initial prompt, orientation, and debug views.
-    sys.modules["sketchloop.page.server"].launch_app = record_open_drawing
+    monkeypatch.setattr("sketchloop.page.server.launch_app", record_open_drawing)
     config = tmp_path / "page.toml"
     config.write_text('[ui]\nexperiment = "debug"\ncondition = "ai"\n', encoding="utf-8")
     page_flags = ["--orientation", "portrait", "--show-hidden-images", "--show-sketching-light", "--temporary-runs"]
@@ -198,7 +200,7 @@ def test_sketching_light_loads_the_palm_detector_only_in_debug(tmp_path: Path) -
 
 
 def test_loading_settings_serves_the_page_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                launches: list[tuple[AppController, dict[str, object]]]) -> None:
+                                                launches: list[tuple[AppController, dict[str, Any]]]) -> None:
     """
     A settings file loaded on the page closes the controller and serves a new page with it, and a refused file changes nothing.
     """
@@ -215,7 +217,7 @@ def test_loading_settings_serves_the_page_again(tmp_path: Path, monkeypatch: pyt
         if settings.ui.experiment == "remote":
             raise SketchLoopError("The guide cannot run here.")
 
-    def load_second_file(controller: AppController, **options: object) -> None:
+    def load_second_file(controller: AppController, **options: Any) -> None:
         """
         Try a file whose guide cannot run, then load the second file, as the person would on the first page.
         """
@@ -232,7 +234,7 @@ def test_loading_settings_serves_the_page_again(tmp_path: Path, monkeypatch: pyt
 
     # The page is served twice, once per file, and the flag still wins over the second file.
     monkeypatch.setattr("sketchloop.cli.serve.make_guide_factory", refuse_remote)
-    sys.modules["sketchloop.page.server"].launch_app = load_second_file
+    monkeypatch.setattr("sketchloop.page.server.launch_app", load_second_file)
     exit_code = main(["start", "--config", str(tmp_path / "first.toml"), "--orientation", "landscape"])
     shown = [(options["page_settings"].experiment, options["page_settings"].orientation) for _, options in launches]
     assert exit_code == 0 and shown == [("first", "landscape"), ("second", "landscape")], f"Unexpected pages {shown}"
@@ -241,7 +243,7 @@ def test_loading_settings_serves_the_page_again(tmp_path: Path, monkeypatch: pyt
 
 def test_a_close_that_times_out_stops_the_command_before_other_settings_load(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-        launches: list[tuple[AppController, dict[str, object]]]) -> None:
+        launches: list[tuple[AppController, dict[str, Any]]]) -> None:
     """
     A controller whose workers outlast its close stops the command with an error, so no second page or model starts.
     """
@@ -250,7 +252,7 @@ def test_a_close_that_times_out_stops_the_command_before_other_settings_load(
     stub_launch = sys.modules["sketchloop.page.server"].launch_app
     freed: list[None] = []
 
-    def load_second_file(controller: AppController, **options: object) -> None:
+    def load_second_file(controller: AppController, **options: Any) -> None:
         """
         Load the second file from the first page only, as the person would, so a regression ends instead of looping.
         """
@@ -261,7 +263,7 @@ def test_a_close_that_times_out_stops_the_command_before_other_settings_load(
     # The first controller's close times out while the person asked for other settings.
     monkeypatch.setattr(AppController, "close", lambda controller: False)
     monkeypatch.setattr("sketchloop.cli.serve.free_device_memory", lambda: freed.append(None))
-    sys.modules["sketchloop.page.server"].launch_app = load_second_file
+    monkeypatch.setattr("sketchloop.page.server.launch_app", load_second_file)
     exit_code = main(["start", "--backend", "fake", "--config", str(tmp_path / "first.toml")])
 
     # The command fails with the reason, and neither frees memory for nor serves the second file.

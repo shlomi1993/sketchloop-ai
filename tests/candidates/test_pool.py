@@ -117,6 +117,7 @@ def test_top_up_runs_one_at_a_time_until_full_even_while_drawing() -> None:
     scheduler = drained_scheduler()
     settled_at = settle(scheduler, 1.0)
     running = scheduler.take_job(settled_at, pool_count=2)
+    assert running is not None, "A job must be taken"
 
     # Only one job runs at a time.
     assert running.kind == JobKind.TOP_UP, f"Expected a top-up job, got {running}"
@@ -150,6 +151,7 @@ def test_new_batch_replaces_unstarted_batch_jobs() -> None:
     """
     scheduler = CandidateScheduler(POLICY)
     running = scheduler.take_job(0.0, pool_count=0)
+    assert running is not None, "A job must be taken"
     settled_at = settle(scheduler, 0.5)
     scheduler.record_change(1_000)
     scheduler.finish_job(running, settled_at, succeeded=True)
