@@ -192,3 +192,43 @@ def test_configured_command_keeps_windows_paths(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(claude_guide, "os", SimpleNamespace(name="nt"))
     parts = split_command('"C:\\Program Files\\codex.exe" --debug')
     assert parts == ["C:\\Program Files\\codex.exe", "--debug"], f"Expected the Windows path kept, got {parts}"
+
+
+@pytest.mark.sanity
+def test_claude_session_rotation_carries_notes() -> None:
+    """
+    When a Claude session reaches its turn limit and rotates, the new session's first prompt carries prior turn notes.
+    """
+    prompts: list[str] = []
+
+    class RecordingProcess:
+        """
+        Minimal in-memory stand-in process that records each turn's prompt text and replies with a note.
+        """
+        is_cancelled = False
+
+        def ask(self, content: list[dict[str, object]], timeout_seconds: float) -> dict[str, object]:
+            """
+            Record the text block and return a valid guide reply carrying a memorable note.
+            """
+            text = "\n".join(str(block["text"]) for block in content if block.get("type") == "text")
+            prompts.append(text)
+            return {"result": json.dumps({"sketching": "pausing", "note": f"keep wheelbase {len(prompts)}",
+                                          "remove": [], "show": []})}
+
+        def kill(self) -> None:
+            """
+            No-op kill for the in-memory process.
+            """
+
+        def close(self) -> None:
+            """
+            No-op close for the in-memory process.
+            """
+
+    guide = ClaudeGuide([sys.executable], model="opus", initial_prompt="a car", canvas_size=(512, 360), folder=None,
+                        turns_per_session=1, start_process=lambda *args: RecordingProcess())
+    blank = np.full((360, 512), 255, dtype=np.uint8)
+    guide._take_turn(blank, [], [], "")
+    guide._take_turn(blank, [], [], "")
+    assert len(prompts) == 2 and "keep wheelbase 1" in prompts[1], f"Rotated session missed carried notes: {prompts}"

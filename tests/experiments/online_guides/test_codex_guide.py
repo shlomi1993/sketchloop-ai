@@ -16,10 +16,10 @@ from dataclasses import replace
 from pathlib import Path
 
 from sketchloop.cli.serve import make_guide_factory
-from sketchloop.experiments.online_guides.claude_guide import (GuideReply, GuideReplyError, GuideSketching,
+from sketchloop.experiments.online_guides.claude_guide import (GuideReply, GuideReplyError, GuideShape, GuideSketching,
                                                                GuideSuggestion, describe_place, draw_guide_overlay,
                                                                find_suggestion_at)
-from sketchloop.experiments.online_guides.codex_guide import (CODEX_WARNING, CodexGuide, CodexProcess,
+from sketchloop.experiments.online_guides.codex_guide import (CODEX_WARNING, CodexGuide, CodexPhase, CodexProcess,
                                                               choose_completion_box, find_drawing_ink,
                                                               make_image_strokes, measure_tracking_distance,
                                                               track_sketch_ink)
@@ -549,3 +549,57 @@ def test_codex_models_come_from_its_catalog(monkeypatch: pytest.MonkeyPatch, cat
     monkeypatch.setattr(subprocess, "run", lambda *arguments, **options: reply)
     models = [(model.name, model.label) for model in CodexGuide.list_models()]
     assert models == expected, f"Expected {expected}, got {models}"
+
+
+@pytest.mark.sanity
+@pytest.mark.parametrize("max_suggestions", [1, 3])
+def test_fast_refinement_replaces_young_preview_atomically(max_suggestions: int) -> None:
+    """
+    A valid refinement replaces its own young preview atomically below 10 s while preserving refusal, drawing, and age guards.
+    """
+    now = [0.0]
+    guide = CodexGuide([sys.executable], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None,
+                       max_suggestions=max_suggestions, idle_seconds=60.0, clock=lambda: now[0])
+    preview = GuideSuggestion(id="preview", label="curved frame", shapes=(GuideShape(polyline=((40, 40), (120, 40))),))
+    raster = np.zeros((360, 512), np.uint8)
+    raster[60:80, 60:120] = 200
+    refined = GuideSuggestion(id="refined", label="curved frame", shapes=(), image="refined.png", raster=raster)
+    competing = GuideSuggestion(id="other", label="other frame", shapes=(GuideShape(polyline=((40, 90), (120, 90))),))
+
+    # Show the quick preview at t=0, which queues refinement.
+    guide._reply_phase = CodexPhase.QUICK
+    draft = GuideReply(sketching=GuideSketching.PAUSING, note="draft", remove=(), show=(preview,))
+    assert guide._apply_reply(draft, 1, None) == [], "Preview must not be held"
+    assert guide._refinement_pending, "Quick preview must queue refinement"
+
+    # Below 10 s, a refused refinement, a refinement while drawing, and a competing quick concept all keep the preview.
+    now[0] = 5.0
+    guide._reply_phase = CodexPhase.REFINE
+    refused = GuideReply(sketching=GuideSketching.PAUSING, note="bad image", remove=(("preview", "outdated"),), show=(),
+                         refused=("Image was blank.",))
+    assert guide._apply_reply(refused, 2, None), "Expected refusal message in held"
+    assert [item.id for item in guide.list_suggestions()] == ["preview"] and guide._refinement_pending, "Refusal dropped preview"
+
+    drawing_reply = GuideReply(sketching=GuideSketching.DRAWING, note="drawing", remove=(("preview", "outdated"),),
+                               show=(refined,))
+    assert guide._apply_reply(drawing_reply, 3, None), "Expected drawing hold message"
+    assert [item.id for item in guide.list_suggestions()] == ["preview"] and guide._refinement_pending, "Drawing replaced preview"
+
+    guide._reply_phase = CodexPhase.QUICK
+    compete = GuideReply(sketching=GuideSketching.PAUSING, note="competing", remove=(), show=(competing,))
+    assert guide._apply_reply(compete, 4, None), "Expected age hold"
+    assert [item.id for item in guide.list_suggestions()] == ["preview"], "Competing concept replaced young preview"
+
+    # A valid refinement below 10 s replaces the preview atomically with honest outdated provenance and clears pending state.
+    guide._reply_phase = CodexPhase.REFINE
+    refine_reply = GuideReply(sketching=GuideSketching.PAUSING, note="refined", remove=(), show=(refined,))
+    held = guide._apply_reply(refine_reply, 5, None)
+    shown = guide.list_suggestions()
+    assert held == [] and not guide._refinement_pending, f"Unexpected held={held} pending={guide._refinement_pending}"
+    assert len(shown) == 1 and shown[0].id == "refined" and shown[0].raster is not None, f"Expected single raster, got {shown}"
+    assert guide._log["suggestions"]["preview"]["removed_reason"] == "outdated", "Preview must record outdated provenance"
+
+    # Once refined, a competing raster below 10 s still obeys the minimum display guard.
+    swap = GuideReply(sketching=GuideSketching.PAUSING, note="swap", remove=(), show=(replace(refined, id="refined-2"),))
+    assert guide._apply_reply(swap, 6, None), "Young raster must be kept"
+    assert [item.id for item in guide.list_suggestions()] == ["refined"], "Young raster was replaced before 10 s"

@@ -790,9 +790,10 @@ class CodexGuide(ClaudeGuide):
                     raise
 
         if self._turn_revision != self._request_revision:
-            if self._process is not None:
-                self._process.close()
-                self._process = None
+            with self._condition:
+                if self._process is not None:
+                    self._process.close()
+                    self._process = None
             result["cancelled"] = True
         return result
 
@@ -805,14 +806,17 @@ class CodexGuide(ClaudeGuide):
         requested = any(event in REQUEST_EVENTS for event in events)
 
         # Give a useful preview first, then refine it once, retaining existing work during the long image turn.
-        if requested or not suggestions:
-            self._reply_phase = CodexPhase.QUICK
-        elif self._refinement_pending and any(suggestion.image is None and (suggestion.shapes or suggestion.raster is not None)
-                                               for suggestion in suggestions):
-            self._reply_phase = CodexPhase.REFINE
-        else:
-            self._reply_phase = CodexPhase.OBSERVE
-        return f"{text}{PHASE_LINE}{self._reply_phase}\nFollow this phase's tool and reply rules."
+        has_preview = any(suggestion.image is None and (suggestion.shapes or suggestion.raster is not None)
+                          for suggestion in suggestions)
+        with self._condition:
+            if requested or not suggestions:
+                self._reply_phase = CodexPhase.QUICK
+            elif self._refinement_pending and has_preview:
+                self._reply_phase = CodexPhase.REFINE
+            else:
+                self._reply_phase = CodexPhase.OBSERVE
+            phase = self._reply_phase
+        return f"{text}{PHASE_LINE}{phase}\nFollow this phase's tool and reply rules."
 
     def describe(self) -> GuideStatus:
         """
@@ -891,7 +895,8 @@ class CodexGuide(ClaudeGuide):
         alpha[self._paper_ink] = 0
         return replace(placed, shapes=(), raster=alpha)
 
-    def _apply_reply(self, reply: GuideReply, turn: int, reference_map: np.ndarray | None) -> list[str]:
+    def _apply_reply(self, reply: GuideReply, turn: int, reference_map: np.ndarray | None,
+                     allow_early_removal: frozenset[str] = frozenset()) -> list[str]:
         """
         Apply a reply as one concept that replaces the previous one, and queue its pencil refinement.
         """
@@ -900,27 +905,36 @@ class CodexGuide(ClaudeGuide):
             self._refinement_pending = False
             return super()._apply_reply(replace(reply, show=(), remove=()), turn, None)
 
-        # Replace a coherent concept atomically, keeping the previous one if generation failed or drawing holds the new one.
+        # Replace a coherent concept atomically, letting a valid refinement replace its own young preview directly.
+        early_removals = allow_early_removal
         if reply.show and reply.sketching != GuideSketching.DRAWING:
             removals = dict(reply.remove)
+            refining_preview = self._reply_phase == CodexPhase.REFINE and reply.show[0].raster is not None
+            refined_previews = {suggestion_id for suggestion_id, suggestion in self._suggestions.items()
+                                if refining_preview and suggestion.raster is None}
             protected = any(self._seconds() - suggestion.shown_at < MIN_SHOWN_SECONDS
-                            and removals.get(suggestion.id) != "followed" for suggestion in self._suggestions.values())
+                            and removals.get(suggestion.id) != "followed"
+                            and suggestion.id not in refined_previews
+                            for suggestion in self._suggestions.values())
             if protected:
                 reply = replace(reply, show=(), refused=(*reply.refused, "The app kept the young completion. Try it first."))
             else:
+                early_removals = early_removals | frozenset(refined_previews)
                 for suggestion_id in self._suggestions:
                     removals.setdefault(suggestion_id, "outdated")
                 reply = replace(reply, show=reply.show[:1], remove=tuple(removals.items()))
         elif reply.show or reply.refused:
             reply = replace(reply, remove=tuple(removal for removal in reply.remove if removal[1] != "outdated"))
-        held = super()._apply_reply(reply, turn, reference_map)
+        held = super()._apply_reply(reply, turn, reference_map, allow_early_removal=early_removals)
         accepted = [suggestion for suggestion in self._suggestions.values() if suggestion.turn == turn]
 
-        # Queue one pencil refinement only after a new quick concept has actually reached the page.
+        # Queue one refinement after a quick concept lands, and clear it only once a refinement succeeds or is declined cleanly.
         if accepted and accepted[0].raster is None:
             self._refinement_pending = True
             self._events.append("Refine the visible quick concept as a pencil image at a pause.")
-        elif self._reply_phase == CodexPhase.REFINE and reply.sketching != GuideSketching.DRAWING:
+        elif any(suggestion.raster is not None for suggestion in accepted):
+            self._refinement_pending = False
+        elif self._reply_phase == CodexPhase.REFINE and reply.sketching != GuideSketching.DRAWING and not held:
             self._refinement_pending = False
         return held
 

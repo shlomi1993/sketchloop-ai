@@ -1131,7 +1131,8 @@ class ClaudeGuide(Guide):
         self._session_turns += 1
         return self._process.ask(content, self.timeout_seconds)
 
-    def _apply_reply(self, reply: GuideReply, turn: int, reference_map: np.ndarray | None) -> list[str]:
+    def _apply_reply(self, reply: GuideReply, turn: int, reference_map: np.ndarray | None,
+                     allow_early_removal: frozenset[str] = frozenset()) -> list[str]:
         """
         Apply a reply's removals and new suggestions with the lock held, keeping young suggestions and holding new ones
         while the person draws, and return what was held back.
@@ -1140,6 +1141,7 @@ class ClaudeGuide(Guide):
             reply (GuideReply): The reply.
             turn (int): The turn's number, whose frame new suggestions are placed in.
             reference_map (np.ndarray | None): Stroke map of the turn's frame, None when the reply shows nothing.
+            allow_early_removal (frozenset[str], optional): Suggestion IDs permitted to leave before the minimum display time.
 
         Returns:
             list[str]: One sentence per action held back, for Claude's next turn.
@@ -1148,7 +1150,7 @@ class ClaudeGuide(Guide):
         now = self._seconds()
         held = list(reply.refused)
 
-        # A suggestion leaves early only when drawn, so a moving view or a second thought cannot make it flicker.
+        # A suggestion leaves early only when drawn or explicitly replaced by a refinement, so it never flickers.
         for suggestion_id, reason in reply.remove:
             suggestion = self._suggestions.get(suggestion_id)
             if suggestion is None:
@@ -1156,7 +1158,7 @@ class ClaudeGuide(Guide):
 
             reason = reason if reason in REMOVAL_REASONS else "outdated"
             age = now - suggestion.shown_at
-            if reason != "followed" and age < MIN_SHOWN_SECONDS:
+            if reason != "followed" and suggestion_id not in allow_early_removal and age < MIN_SHOWN_SECONDS:
                 held.append(f"The app kept {suggestion_id}, since a suggestion stays {MIN_SHOWN_SECONDS:.0f} s unless drawn.")
                 continue
 
@@ -1236,7 +1238,8 @@ class ClaudeGuide(Guide):
         Send one turn, apply its reply, and log it, counting a failure toward stopping.
         """
         number = len(self._log["turns"]) + 1
-        carried = list(self._notes) if self._process is None and self._notes else []
+        rotating = self._process is not None and self._session_turns >= self._turns_per_session
+        carried = list(self._notes) if (self._process is None or rotating) and self._notes else []
         text = self._describe_turn(events, suggestions, guidance, carried)
         flattened = flatten_shading(gray)
         started = self._clock()
