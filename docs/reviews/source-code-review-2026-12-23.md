@@ -3,7 +3,8 @@
 Date: 2026-12-23  
 Reviewed source revision: `3ebce7737636cd3377c7148fe890beda692a71ca`  
 Scope: all 87 tracked files under `src`, comprising 80 Python modules and seven browser assets. Generated package metadata and bytecode are excluded.  
-Disposition: **fix F01 and F02 before collecting participant data, and F03 before relying on research recording pairs for analysis.**
+Disposition: **fix F01 and F02 before collecting participant data, and F03 before relying on research recording pairs for analysis.**  
+Status: **resolved on 2026-12-23.** Every finding and follow-up risk is fixed or removed with its code, as the resolution below records.
 
 ## Assessment
 
@@ -12,6 +13,25 @@ The project has useful component boundaries, explicit records, and a substantial
 The existing full check passes with **368 tests**. The findings below come from additional synthetic probes that exercise cases the existing suite does not cover. A passing suite therefore does not resolve these findings.
 
 The recommended work consists of focused fixes and regression tests. The architecture does not need a broad rewrite. Preserve readable interfaces and meaningful validation while removing the specific duplication or coupling identified below.
+
+## Resolution
+
+The findings were fixed in this order, each with regression tests, and the full offline suite passed with 393 tests afterwards, with 4 Node tests skipped where Node cannot start.
+
+| Item | Resolution | Commit |
+| --- | --- | --- |
+| F01 | A mask that fills the whole image is thinned inside a background frame, so `find_skeleton` ends, and every other skeleton is byte-identical | `439ae60` |
+| F02 | An image piece is scored against its follow target, the hidden image's eight longest traced lines that the sketch lacks, and a piece with no such lines is decided as undetermined, per [ADR 0042](../decisions/0042-follow-target-for-image-pieces.md). The replay script rescores older pieces | `44be81b`, `bcdfc69` |
+| F03 | A research recording's camera frame and sketch view come from one frame | `5e170c8` |
+| F04 | A reply shape with a number that is not finite or lies far beyond any canvas is skipped, and any unexpected error in a guide turn fails only that turn | `ab3be41` |
+| F05 | A round that fails in evaluation or saving keeps its candidates, effective settings, seeds, and any finished scores, per the amendment to [ADR 0011](../decisions/0011-session-records-and-subcommands.md#amendment-failed-rounds-keep-what-they-generated) | `47f5f05` |
+| F06 | Removed with the Hailo backend, whose settings no longer exist, as the amendment to [ADR 0037](../decisions/0037-continue-with-hidden-images.md#amendment-the-hailo-backend-is-removed) records | `8ea0355` |
+| Hailo worker without a deadline | Removed with the Hailo backend | `8ea0355` |
+| Codex stop on Windows | The turn's whole process tree is stopped with `taskkill`, which a test checks on the Windows CI runner | `e4426e1` |
+| Copied start command on Windows | A path with spaces is quoted with double quotes, which cmd, PowerShell, and POSIX shells all read, and a drive letter needs no quotes | `e4426e1` |
+| Rotation `0` warning | Switching the sketch source passes the rotation choices, so Gradio accepts 0, and the page and app tests no longer emit it | `8412bb6` |
+
+The three readability opportunities were left for later at the owner's decision, since none is a defect and the page refactor is risky before the study.
 
 ## Prioritized findings
 
