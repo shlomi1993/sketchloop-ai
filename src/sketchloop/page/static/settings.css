@@ -160,7 +160,7 @@ textarea { display: block; min-height: 112px; max-height: 60vh; line-height: 1.5
 /* Focus area picker, on a drawn table or the live camera. */
 .camera { position: relative; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 12px; background: #4d5257;
           touch-action: none; cursor: crosshair; }
-.camera svg, .camera video { position: absolute; inset: 0; width: 100%; height: 100%; }
+.camera svg, .camera video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
 .camera video.turned { transform: rotate(180deg); }
 .camera i { position: absolute; border: 3px solid #fff; border-radius: 5px; box-shadow: 0 0 0 999px #101214a6;
             pointer-events: none; }

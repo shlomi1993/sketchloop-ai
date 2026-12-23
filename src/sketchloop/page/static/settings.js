@@ -440,6 +440,28 @@ function placeArea(area) {
     Object.assign(box.style, {left, top, width, height});
 }
 
+// Size and rotate the camera video so its visible frame fills the focus-area picker at every rotation.
+function layoutCamera(video, rotation) {
+    const picker = find("#focus_area");
+    if (!picker) return;
+
+    const swapped = rotation === 90 || rotation === 270;
+    const rawWidth = video.videoWidth || 4;
+    const rawHeight = video.videoHeight || 3;
+    picker.style.aspectRatio = swapped ? `${rawHeight} / ${rawWidth}` : `${rawWidth} / ${rawHeight}`;
+    video.classList.toggle("turned", rotation === 180);
+    if (swapped) {
+        Object.assign(video.style, {
+            left: "50%", top: "50%", right: "auto", bottom: "auto",
+            width: `${(rawWidth / rawHeight) * 100}%`,
+            height: `${(rawHeight / rawWidth) * 100}%`,
+            transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
+        });
+    } else {
+        Object.assign(video.style, {left: "", top: "", right: "", bottom: "", width: "", height: "", transform: ""});
+    }
+}
+
 // Show the live camera in the focus area, turned as the drawing page turns it.
 function attachCamera() {
     const video = find("#focus_area video");
@@ -450,14 +472,8 @@ function attachCamera() {
     const rotation = configured === "" || configured == null ? (draft.source === "webcam" ? 180 : 0) : Number(configured);
     video.srcObject = state.camera;
     video.hidden = false;
-    video.classList.toggle("turned", rotation === 180);
-    video.style.transform = rotation && rotation !== 180 ? `rotate(${rotation}deg)` : "";
-    video.onloadedmetadata = () => {
-        const swapped = rotation === 90 || rotation === 270;
-        const width = swapped ? video.videoHeight : video.videoWidth;
-        const height = swapped ? video.videoWidth : video.videoHeight;
-        find("#focus_area").style.aspectRatio = `${width} / ${height}`;
-    };
+    layoutCamera(video, rotation);
+    video.onloadedmetadata = () => layoutCamera(video, rotation);
     video.play().catch(() => {});
 }
 
