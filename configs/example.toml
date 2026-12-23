@@ -2,10 +2,10 @@
 # other files on purpose, so use it to learn the settings, not for the study. It needs no webcam: upload a picture from
 # sketch-examples/ on the page. To start your own file, press Duplicate in sketchloop config, or copy this one to
 # configs/local.toml, which Git ignores. Command-line flags override these values, and a line left out uses its default.
-# The settings of the online AI guides are in claude.toml and codex.toml, and those of the accelerator in hailo.toml.
+# The settings of the online AI guides are in claude.toml and codex.toml.
 
 [generator]
-backend = "t2i-adapter"  # diffusers, t2i-adapter, fake, which needs no model, or hailo-image
+backend = "t2i-adapter"  # diffusers, t2i-adapter, or fake, which needs no model
 
 [generator.diffusers]  # also used by the t2i-adapter backend
 mode = "fast"  # fast or quality, and when omitted quality on a GPU and fast on a CPU

@@ -20,9 +20,8 @@ def test_file_values_resolve_against_the_file(tmp_path: Path) -> None:
     config = tmp_path / "config" / "sketchloop.toml"
     config.parent.mkdir()
     lines = ["[models]", 'dir = "weights"', "[drawing]", "canvas_width = 1024", "canvas_height = 256",
-             "save_interval_seconds = 3", "[storage]", 'export_dir = "exports"',
-             "[candidates]", "pool_size = 8", "settle_seconds = 2", "[debug]", 'guide = "codex"', 'guide_model = "local-model"',
-             "[generator.hailo]", 'worker_python = "hailo-venv/bin/python"', ""]
+             "save_interval_seconds = 3", "[storage]", 'export_dir = "exports"', "[candidates]", "pool_size = 8",
+             "settle_seconds = 2", "[debug]", 'guide = "codex"', 'guide_model = "local-model"', ""]
     config.write_text("\n".join(lines), encoding="utf-8")
     settings = load_settings(config)
 
@@ -37,11 +36,9 @@ def test_file_values_resolve_against_the_file(tmp_path: Path) -> None:
     candidates = settings.candidates
     assert (candidates.generator, candidates.pool_size, candidates.settle_seconds) == ("fake", 8, 2.0), f"Got {candidates}"
 
-    # The guide's choice and model are read, its command is left to the guide's default, and the Hailo worker resolves.
+    # The guide's choice and model are read, and its command is left to the guide's default.
     debug = settings.debug
     assert (debug.guide, debug.guide_model, debug.guide_command) == ("codex", "local-model", None), f"Got {debug}"
-    worker = settings.generator.hailo.worker_python
-    assert worker == config.parent / "hailo-venv" / "bin" / "python", f"Hailo worker not resolved, got {worker}"
 
 
 # Settings file texts with one mistake each, a canvas off the latent grid, a too-short save interval, a task key, a removed

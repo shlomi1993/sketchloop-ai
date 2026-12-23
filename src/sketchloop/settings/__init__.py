@@ -4,7 +4,7 @@ Settings records, TOML loading, and file-management helpers.
 
 from sketchloop.settings.config import (CANVAS_SIDE_KEYS, CANVAS_SIDE_RANGE_PIXELS, CHOICES, CandidateSettings,
                                         CaptureSettings, DebugSettings, DiffusersSettings, DrawingSettings,
-                                        EvaluatorSettings, GeneratorSettings, HailoSettings, MAX_POOL_SIZE, MINIMUMS,
+                                        EvaluatorSettings, GeneratorSettings, MAX_POOL_SIZE, MINIMUMS,
                                         MIN_SAVE_INTERVAL_SECONDS, ModelsSettings, ORIENTATIONS, PAGE_SOURCES,
                                         POSITIVE_KEYS, PreprocessingSettings, Record, RunSettings, SIDEBAR_SIDES,
                                         Settings, SettingsError, StorageSettings, UiSettings, build_record,
@@ -24,7 +24,6 @@ __all__ = [
     "DrawingSettings",
     "EvaluatorSettings",
     "GeneratorSettings",
-    "HailoSettings",
     "MAX_POOL_SIZE",
     "MINIMUMS",
     "MIN_SAVE_INTERVAL_SECONDS",

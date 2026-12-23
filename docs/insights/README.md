@@ -9,7 +9,7 @@ The study in [ADR 0021](../decisions/0021-guided-sketching-and-user-study.md) ne
 | 3 | [Hidden images](hidden-images.md) | A lasso reveals part of an image made in the background | About 0.6 s for a reveal, images ready ahead | Yes | The current best, used for the study |
 | 4 | [Claude guide](claude-guide.md) | A Claude Code session suggests curved strokes on its own | 1 to 6 s per turn | No, frames go to Anthropic | Good judgment and placement, simple strokes, debug only |
 | 5 | [Codex guide](codex-guide.md) | A Codex session previews a concept, then a pencil image | About 15 s to an outline, about 60 s to the image | No, frames go to OpenAI | Rich concepts, too slow and remote, debug only |
-| 6 | [Hailo-10H accelerator](hailo-accelerator.md) | Hidden images or a local guide on the Hailo-10H | Not faster than the Apple GPU | Yes | Parked until a ControlNet is compiled for it |
+| 6 | [Hailo-10H accelerator](hailo-accelerator.md) | Hidden images or a local guide on the Hailo-10H | Not faster than the Apple GPU | Yes | Removed, useful only with a ControlNet compiled for it |
 | 7 | [Antigravity guide](antigravity-guide.md) | Curved strokes from an Antigravity session, tried by hand with no adapter | Not measured | No, frames go to Google | Placement looked close on one frame, no verified transport, no adapter |
 
 ## What the approaches taught
@@ -22,16 +22,15 @@ The study in [ADR 0021](../decisions/0021-guided-sketching-and-user-study.md) ne
 
 ## Decision
 
-The study continues with hidden images from `sketch-to-image`, as recorded in [ADR 0037](../decisions/0037-continue-with-hidden-images.md). The Claude and Codex guides stay as debug-only experiments, and the Hailo-10H is parked, with a ControlNet compiled for it kept as an option for later.
+The study continues with hidden images from `sketch-to-image`, as recorded in [ADR 0037](../decisions/0037-continue-with-hidden-images.md). The Claude and Codex guides stay as debug-only experiments, and the Hailo-10H backend was removed from the code, with [its note](hailo-accelerator.md) recording how to restore it and what a ControlNet compiled for it would need.
 
 ## Running, removing, and restoring an experiment
 
-Each experiment lives under `src/sketchloop/experiments/`, the guides in `online_guides/` and the Hailo backend in `hailo/`, has a settings file in `configs/`, and has one line in `experiments/catalog.py`, which imports its class so that it registers by its key. The app, the page, and the settings never name an experiment, so it can be removed by deleting its module, its tests, its settings file, and its catalog line, and restored by bringing them back. A settings file that names a removed experiment fails at startup with the registered choices.
+Each experiment lives under `src/sketchloop/experiments/`, the guides in `online_guides/`, has a settings file in `configs/`, and has one line in `experiments/catalog.py`, which imports its class so that it registers by its key. The app, the page, and the settings never name an experiment, so it can be removed by deleting its module, its tests, its settings file, and its catalog line, and restored by bringing them back. A settings file that names a removed experiment fails at startup with the registered choices.
 
 | Experiment | Settings file | Modules under `experiments/` | Chosen by |
 | --- | --- | --- | --- |
 | Claude guide | `configs/claude.toml` | `online_guides/claude_guide.py` | `[debug] guide = "claude"` |
 | Codex guide | `configs/codex.toml` | `online_guides/codex_guide.py`, which builds on `claude_guide.py` | `[debug] guide = "codex"` |
-| Hailo-10H images | `configs/hailo.toml` | `hailo/hailo_image.py` and `hailo/hailo_image_worker.py` | `[generator] backend = "hailo-image"` |
 
 Run one with `scripts/restart_server.sh <settings file>`. The tests mirror these folders under `tests/experiments/`, and no core test names an experiment. Deleting the Claude guide also removes the Codex guide, which reuses its turn loop. The trial scripts, raw outputs, and measured device speeds stay in ignored `data/` folders, as the [privacy policy](../PRIVACY.md) requires.

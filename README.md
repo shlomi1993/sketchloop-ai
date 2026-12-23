@@ -148,6 +148,22 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [call graph](docs/call-graph
 | [T2I-Adapter sketch](https://huggingface.co/TencentARC/t2iadapter_sketch_sd15v2) | Optional second backend | Apache 2.0 |
 | [CLIP](https://huggingface.co/openai/clip-vit-base-patch32) | Optional prompt-match scores | MIT |
 
+## Experiments
+
+Seven ways of guiding a sketch were tried before the study settled on hidden images. [The insights](docs/insights/README.md) record what each one taught.
+
+| # | Approach | Outcome |
+| --- | --- | --- |
+| 1 | [Image suggestions on click](docs/insights/image-suggestions-on-click.md) | Too slow, and it designed for the person |
+| 2 | [Stroke suggestions on click](docs/insights/stroke-suggestions-on-click.md) | Faster, but the parts were rarely useful |
+| 3 | [Hidden images](docs/insights/hidden-images.md) | **Used for the study** |
+| 4 | [Claude guide](docs/insights/claude-guide.md) | Kept as a debug-only experiment, since frames go to Anthropic |
+| 5 | [Codex guide](docs/insights/codex-guide.md) | Kept as a debug-only experiment, since frames go to OpenAI |
+| 6 | [Hailo-10H accelerator](docs/insights/hailo-accelerator.md) | Removed from the code, see below |
+| 7 | [Antigravity guide](docs/insights/antigravity-guide.md) | Tried by hand, with no adapter |
+
+**Hailo-10H accelerator.** This experiment made hidden images on a Hailo-10H AI accelerator attached to the Mac, so the Apple GPU stayed free and nothing left the machine. Hailo offers Stable Diffusion 1.5 for the device, but without ControlNet. So the sketch could only serve as the starting point of each image. At low strength the images repeated the sketch, and at high strength they moved the object away from the strokes, so a lasso showed the wrong place. The device was also not faster than the Apple GPU, and its small local vision model could not judge the drawing or place parts. The backend was removed in commit [`COMMIT`](https://github.com/shlomi1993/sketchloop-ai/commit/COMMIT), and the last code is in [`c2b7a50`](https://github.com/shlomi1993/sketchloop-ai/tree/c2b7a50/src/sketchloop/experiments/hailo). [Its note](docs/insights/hailo-accelerator.md) explains the design, the measurements, how to restore it, and what a ControlNet compiled for the device would need.
+
 ## Development
 
 The installer also installs the development tools and turns on the Git hooks, which check every commit and push.

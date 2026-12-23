@@ -16,14 +16,14 @@ This plan defines the verification suites for SketchLoop AI before running the u
 
 - **V1 (Offline):** Requires only the installed development environment (`python install.py`). Any privacy, syntax, TOML, Markdown-link, Ruff, or pytest failure exits non-zero and prints the failing check.
 - **V2 (Camera):** Requires a connected webcam (index 0) aimed at a physical A4 sheet. This operational smoke check verifies rectification geometry and stationary false-palm behavior only. It does **not** calibrate hand detection or inferred follow under real hand movement, which remain gated on the user-study pilot (S02).
-- **V3 and V4 (Models and Study E2E):** Require locally downloaded weights in `models/` (`stable-diffusion-v1-5`, `sd-controlnet-scribble`, `clip-vit-base-patch32`, and optional `palm_detection_mediapipe`). Hailo-10H model tests skip automatically when no Hailo device is attached.
+- **V3 and V4 (Models and Study E2E):** Require locally downloaded weights in `models/` (`stable-diffusion-v1-5`, `sd-controlnet-scribble`, `clip-vit-base-patch32`, and optional `palm_detection_mediapipe`).
 - **V5 (Browser UI):** Requires Chrome with remote debugging enabled or manual browser inspection against the local `127.0.0.1` server.
 
 ## 3. Pass / Fail Criteria
 
 - **V1 (Offline):** Zero privacy findings, zero lint or link errors, and 100% of offline tests passing under `python scripts/check.py --all`.
 - **V2 (Camera):** Camera opens cleanly; 10 consecutive frames produce valid `360×512` (portrait) or `512×360` (landscape) canvases; stabilizer geometry drift stays within 2 px; strokes extract cleanly; zero false palms on a stationary empty-hand sheet.
-- **V3 (Models and Replay):** All non-Hailo `@pytest.mark.model` tests pass; repeated `SketchToImageCandidateGenerator.start()` calls run warm-up only once; `sketchloop dev show` reports zero checksum or schema problems; `sketchloop dev rerun` links cleanly to the parent iteration (without claiming general cross-device determinism).
+- **V3 (Models and Replay):** All `@pytest.mark.model` tests pass; repeated `SketchToImageCandidateGenerator.start()` calls run warm-up only once; `sketchloop dev show` reports zero checksum or schema problems; `sketchloop dev rerun` links cleanly to the parent iteration (without claiming general cross-device determinism).
 - **V4 (Study E2E):** Both AI and no-AI drawings finish with zero integrity problems in `sketchloop dev show`; the no-AI drawing refuses all AI calls; `sketchloop study summary` lists both drawings accurately; `sketchloop study export` writes blinded 6-character PNGs with no overlays and keeps `key.csv` separate; `scripts/replay_drawing.py` runs cleanly on the saved drawing.
 - **V5 (Browser UI):** Both `sketchloop start` and `sketchloop config` load with zero uncaught console or page errors; a Without AI drawing hides Suggest and Guidance; a With AI drawing shows them; the Settings editor lists, validates, and opens configs cleanly.
 

@@ -43,8 +43,6 @@ class ExperimentalGenerator(Generator, Approach):
     """
     label: ClassVar[str]  # Name people read, such as on the settings page
     note: ClassVar[str] = ""  # What the person should know before choosing it
-    settings_table: ClassVar[str | None] = None  # Settings table with the backend's own options, None without any
-    max_side_pixels: ClassVar[int | None] = None  # Longest canvas side it takes, None without a limit
 
     @classmethod
     @abstractmethod

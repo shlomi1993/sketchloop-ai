@@ -8,9 +8,7 @@ from typing import Any, Final
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, TorchPrecision
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
-from sketchloop.components import ExperimentalGenerator
 from sketchloop.domain import Rotation
-from sketchloop.experiments.approaches import list_approaches
 from sketchloop.settings import Settings
 
 
@@ -114,12 +112,6 @@ LISTED_SETTINGS: Final = (
                     methods=IMAGE_METHODS,
                     choices=((None, "Automatic", "float16 on a GPU, float32 on a CPU."),
                              *((str(precision), str(precision), words) for precision, words in PRECISION_WORDS.items()))),
-    ListedSetting(key="generator.hailo.steps", group="Hidden images", title="Steps", note="More steps take longer.",
-                    methods=IMAGE_METHODS),
-    ListedSetting(key="generator.hailo.strength", group="Hidden images", title="Change from the sketch", step=0.05,
-                    note="In our trial 0.5 repeated the sketch and 0.8 moved the object. Up to 1.", methods=IMAGE_METHODS),
-    ListedSetting(key="generator.hailo.worker_python", group="Hidden images", title="Python of the Hailo software",
-                    note="A relative path starts from the settings folder.", methods=IMAGE_METHODS),
 )
 
 
@@ -138,13 +130,4 @@ def list_engines(key: str) -> tuple[str, ...] | None:
     """
     Return the image engines that use a listed setting, or None for one that does not depend on the engine.
     """
-    table = key.rpartition(".")[0]
-    if table == "generator.diffusers":
-        return DIFFUSERS_BACKENDS
-
-    # An experimental engine names the table of its own options.
-    if table.startswith("generator."):
-        engines = list_approaches(ExperimentalGenerator).items()
-        return tuple(name for name, engine in engines if engine.settings_table == table)
-
-    return None
+    return DIFFUSERS_BACKENDS if key.rpartition(".")[0] == "generator.diffusers" else None

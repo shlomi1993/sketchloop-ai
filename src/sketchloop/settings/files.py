@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator
-from sketchloop.components import FAKE_BACKEND, ExperimentalGenerator, check_component_names
+from sketchloop.components import FAKE_BACKEND, check_component_names
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import EXPERIMENT_NAME_RULE, StudyCondition, is_experiment_name
 from sketchloop.experiments.approaches import list_approaches
@@ -24,8 +24,7 @@ from sketchloop.guide import Guide
 from sketchloop.preprocessing import find_focus_area_problem
 from sketchloop.settings import (Settings, SettingsError, UiSettings, check_candidate_settings, convert_value, find_value_type,
                                  override_settings, parse_settings)
-from sketchloop.settings.listed import (CANVAS_HEIGHT_KEY, CANVAS_WIDTH_KEY, DIFFUSERS_BACKENDS, LISTED_SETTINGS,
-                                        SuggestionMethod, find_default, list_engines)
+from sketchloop.settings.listed import DIFFUSERS_BACKENDS, LISTED_SETTINGS, SuggestionMethod, find_default, list_engines
 
 
 SUFFIX: Final = ".toml"
@@ -37,7 +36,7 @@ TABLE_LINE: Final = re.compile(r"\s*\[([A-Za-z0-9_.-]+)\]\s*(?:#.*)?")
 KEY_LINE: Final = re.compile(r"\s*([A-Za-z0-9_-]+)\s*=")
 
 # Tables in the order a file lists them, as the settings records declare them.
-TABLE_ORDER: Final = ("generator", "generator.diffusers", "generator.hailo", *(item.name for item in fields(Settings)[1:]))
+TABLE_ORDER: Final = ("generator", "generator.diffusers", *(item.name for item in fields(Settings)[1:]))
 
 
 class SettingsFileError(SketchLoopError):
@@ -421,18 +420,7 @@ def check_listed(form: SettingsForm) -> dict[str, str]:
 
         settings = override_settings(settings, {key: value})
 
-    if errors:
-        return errors
-
-    # An engine with a fixed input size refuses a larger paper once drawing starts, so say it here.
-    uses_engine = form.method == SuggestionMethod.IMAGE and form.kind == IMAGE_KIND
-    engine = list_approaches(ExperimentalGenerator).get(form.engine)
-    if uses_engine and engine is not None and engine.max_side_pixels is not None:
-        for key in (CANVAS_WIDTH_KEY, CANVAS_HEIGHT_KEY):
-            if form.listed[key] > engine.max_side_pixels:
-                errors[key] = f"{engine.label} takes at most {engine.max_side_pixels} pixels."
-
-    return errors | check_together(settings, relevant)
+    return errors or check_together(settings, relevant)
 
 
 def check_form(form: SettingsForm) -> dict[str, str]:

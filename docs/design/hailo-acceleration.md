@@ -1,6 +1,6 @@
 # Hailo-10H acceleration
 
-This is the plan and the trial's results. The backend was later kept as a removable experiment, described in [the insights](../insights/hailo-accelerator.md), with tracked settings in `configs/hailo.toml`.
+This is the plan and the trial's results. The backend was later kept as a removable experiment with tracked settings in `configs/hailo.toml`, then removed from the code on 2026-12-23. [The insight note](../insights/hailo-accelerator.md) describes what was built and how to restore it.
 
 Status: Phase 0 done on 2026-12-11, and it failed its gate. Nothing is built in the application.
 
@@ -74,7 +74,7 @@ Continue to Phase 1 if a strength keeps the sketch's layout well enough for a la
 
 - **Worker:** a worker process runs in the Python 3.12 environment and speaks JSON lines over its standard input and output. The binding is built for Python 3.12 and linked to the local HailoRT build, and a separate process keeps it out of the project's environment, as the Klein worker did in [ADR 0031](../decisions/0031-hidden-candidates-and-klein-worker.md).
 - **Generator:** a `hailo-image` candidate generator sends the sketch and prompts to the worker and places the returned image on the canvas, as `sketch-to-image` does. It records the HEF hashes, the strength, the steps, and the seed.
-- **Settings:** a `[hailo]` section names the worker's Python and the HEF folder. [hailo.toml](../../configs/hailo.toml) turns it on.
+- **Settings:** a `[hailo]` section names the worker's Python and the HEF folder. `configs/hailo.toml` turns it on.
 - **Tests:** the offline checks use a fake worker. A separate hardware test needs the module.
 - **Decision record:** an ADR records the accelerator and the worker, since study mode could use the generator, as it runs locally.
 

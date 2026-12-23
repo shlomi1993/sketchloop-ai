@@ -52,7 +52,7 @@ def watcher(monkeypatch: pytest.MonkeyPatch) -> None:
         """
         return {"watcher": SimpleNamespace(default_model="big")} if base is Guide else {}
 
-    for module in ("settings.listed", "components", "settings.files"):
+    for module in ("components", "settings.files"):
         monkeypatch.setattr(f"sketchloop.{module}.list_approaches", list_stand_ins)
 
 

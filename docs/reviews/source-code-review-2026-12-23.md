@@ -155,7 +155,7 @@ A costly real generation can consequently finish successfully and leave no inspe
 
 ### F06 — Align Hailo settings validation with backend limits
 
-**Location:** [settings/config.py](../../src/sketchloop/settings/config.py#L291), `check_range`, compared with [hailo_image.py](../../src/sketchloop/experiments/hailo/hailo_image.py#L145), the backend's `ControlSpec` defaults.
+**Location:** [settings/config.py](../../src/sketchloop/settings/config.py#L291), `check_range`, compared with `hailo_image.py`, since removed, the backend's `ControlSpec` defaults.
 
 The settings parser and editor accept Hailo step counts above 50 and strengths below 0.05. The backend rejects those same values during construction because its controls allow 1–50 steps and strength 0.05–1. A file can therefore be presented as usable and saved successfully, yet fail before the drawing page opens.
 
@@ -194,7 +194,7 @@ Avoid broad renaming, extra inheritance, compressed expressions, or a new framew
 
 These observations are **not included in the six confirmed defects**:
 
-- [HailoWorker._read](../../src/sketchloop/experiments/hailo/hailo_image.py#L88) waits on blocking pipe reads without a parent-side deadline, including the startup handshake. Test a worker that remains alive but stops replying, then verify shutdown releases its process and generation lock. The device inference timeout does not by itself bound every protocol wait.
+- Removed with the Hailo backend: `HailoWorker._read` waits on blocking pipe reads without a parent-side deadline, including the startup handshake. Test a worker that remains alive but stops replying, then verify shutdown releases its process and generation lock. The device inference timeout does not by itself bound every protocol wait.
 - [CodexProcess._stop_process](../../src/sketchloop/experiments/online_guides/codex_guide.py#L534) terminates a process group on POSIX but only the immediate process on Windows. Test cancellation and timeout with a helper process that inherits output pipes on Windows. A remaining helper could prevent `communicate()` from returning after cancellation.
 - [settings.js](../../src/sketchloop/page/static/settings.js#L335) formats copied start commands with POSIX shell quoting. Verify paths containing spaces or apostrophes in the supported Windows shells and provide shell-appropriate commands where needed.
 

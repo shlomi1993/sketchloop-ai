@@ -41,7 +41,6 @@ Every section folds under its title, which says how many of its settings differ 
 | A drawing that starts by itself needs a valid name and a prompt | The server would not open it |
 | A listed setting is written only when it applies and differs from its default | A file shows what was really chosen |
 | A batch fits in the suggestions kept ready, and a pause lasts at least one look at the webcam | The server would refuse the file |
-| The paper fits the image engine | An engine with a fixed input size would fail on the first image |
 | An unusable file is listed with its problem and can only be deleted | Guessing at it could lose settings |
 | A value the page does not offer, such as an unlisted model, stays chosen | Opening a file must not change it |
 | A name must follow the experiment naming rules, and be free in any letter case | File systems on macOS and Windows ignore case |
@@ -56,4 +55,4 @@ Every section folds under its title, which says how many of its settings differ 
 | `static/settings.html`, `.css`, `.js` | The page, which never decides what a choice writes |
 | `cli/config.py` | The command |
 
-A new guide appears by itself with its `name`, `default_model`, and `list_models`, and a new experimental engine with its `label`, `note`, `settings_table`, and `max_side_pixels`.
+A new guide appears by itself with its `name`, `default_model`, and `list_models`, and a new experimental engine with its `label` and `note`.
