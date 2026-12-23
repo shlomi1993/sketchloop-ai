@@ -16,9 +16,9 @@ from sketchloop.candidates.pool import JobKind, PooledCandidate
 from sketchloop.candidates.reveal import RevealParams, decode_candidate, fill_lasso
 from sketchloop.capture import CapturedSketch
 from sketchloop.domain import SketchSource
-from sketchloop.pausing import GenerationCancelled
 from sketchloop.drawing import GuidedDrawing
 from sketchloop.experiments import MemoryStore, RevealRequest
+from sketchloop.pausing import GenerationCancelled
 from sketchloop.preprocessing import PaperCanvas, decode_grayscale, extract_canvas_strokes, make_paper_canvas
 
 

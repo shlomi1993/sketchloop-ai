@@ -130,14 +130,22 @@ def test_generator_identity_is_public_without_loading_weights(recording_runner: 
     """
     Fake, Diffusers, and T2I-Adapter generators expose public identity before loading weights, matching output provenance.
     """
-    for generator in (
-        FakeGenerator(),
-        DiffusersSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU, runner=recording_runner()),
-        T2IAdapterSketchGenerator(mode=GenerationMode.QUALITY, device=TorchDevice.CPU, runner=recording_runner()),
-    ):
-        wrapped = SketchToImageCandidateGenerator(generator)
-        assert wrapped.identity == generator.identity, f"Wrapper identity must match backend identity for {generator}"
-        assert generator.identity.adapter, f"Expected non-empty adapter name for {generator}"
+    # The fake backend's wrapper reports the backend's own identity.
+    fake = FakeGenerator()
+    assert SketchToImageCandidateGenerator(fake).identity == fake.identity, "The wrapper must report the fake's identity"
+
+    # Reading a real backend's identity runs no pipeline, and the candidate it makes records that same identity.
+    strokes = np.full(CANVAS_SIZE[::-1], 255, dtype=np.uint8)
+    cv2.rectangle(strokes, (100, 80), (299, 199), 0, 1)
+    strokes_ref, payload = encode_png(strokes, "strokes.png")
+    for backend_class in (DiffusersSketchGenerator, T2IAdapterSketchGenerator):
+        runner = recording_runner()
+        wrapped = SketchToImageCandidateGenerator(backend_class(mode=GenerationMode.QUALITY, device=TorchDevice.CPU,
+                                                                runner=runner))
+        identity = wrapped.identity
+        assert identity.adapter and runner.calls == [], f"Reading {backend_class.__name__}'s identity must not generate"
+        result = wrapped.generate(CandidateRequest(strokes=strokes_ref, prompt="a car", seed=7, guidance=""), payload)
+        assert result.generator == identity, f"{backend_class.__name__} recorded {result.generator}, not {identity}"
 
 
 @pytest.mark.sanity
