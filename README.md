@@ -8,11 +8,10 @@
 
 <p align="center">
   <b>Draw on paper. Let AI suggest what comes next. Keep drawing.</b><br><br>
-  <a href="https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml"><img src="https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml/badge.svg" alt="CI tests"></a>
-  <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, and Linux">
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.11%2B-blue" alt="Python 3.11+"></a>
+  <a href="https://docs.pytest.org"><img src="https://img.shields.io/badge/Tested%20with-Pytest-0A9EDC?logo=pytest&logoColor=white" alt="Tested with Pytest"></a>
   <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" alt="Ruff"></a>
-  <a href="https://docs.pytest.org"><img src="https://img.shields.io/badge/tested%20with-pytest-0A9EDC?logo=pytest&logoColor=white" alt="Tested with pytest"></a>
+  <a href="https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml"><img src="https://github.com/shlomi1993/sketchloop-ai/actions/workflows/checks.yml/badge.svg" alt="CI tests"></a>
   <br>
   <a href="https://pytorch.org"><img src="https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white" alt="PyTorch"></a>
   <a href="https://huggingface.co/docs/diffusers"><img src="https://img.shields.io/badge/Diffusers-FFD21E?logo=huggingface&logoColor=black" alt="Diffusers"></a>
@@ -24,6 +23,10 @@
 # SketchLoop AI
 
 SketchLoop is a Python research library and local browser page for designing with a pencil, a webcam, and generative AI. A webcam watches the paper. With AI on, the person circles an area of the sketch on screen and sees a suggestion of how to continue there. SketchLoop records each drawing, so you can later check whether the person followed each suggestion, and can record the camera and the sketch view once a second for research.
+
+<p align="center">
+  <img src="assets/study-page.png" alt="The SketchLoop page with a webcam sketch of a chair, a revealed seat suggestion, and numbered notes on each control">
+</p>
 
 ```mermaid
 flowchart LR
@@ -143,24 +146,58 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [call graph](docs/call-graph
 
 ## Development
 
+The installer also installs the development tools and turns on the Git hooks, which check every commit and push.
+
+**Layout**
+
+| Folder | Holds |
+| --- | --- |
+| `src/sketchloop/` | The library, with the controller in `app/`, the hidden images in `candidates/`, the browser page in `page/`, settings in `settings/`, and records and set-aside approaches in `experiments/` |
+| `tests/` | Offline tests that mirror `src/` |
+| `configs/` | Settings files for the study, debugging, and examples |
+| `scripts/` | The check script, the model download, and research tools |
+| `docs/` | Requirements, architecture, decisions, and the current status |
+
+**Making a change**
+
+Pick a task from the [roadmap](docs/ROADMAP.md), write the smallest complete change with its tests, and follow the code style in [AGENTS.md](AGENTS.md), which coding agents also start from. Record a lasting design choice as a [decision](docs/decisions/), and never commit what [PRIVACY.md](docs/PRIVACY.md) lists.
+
+**Checks**
+
 ```sh
-python scripts/check.py           # privacy guard, lint, and the sanity tests
-python scripts/check.py --staged  # the same with only the staged files' tests, as the pre-commit hook runs it
-python scripts/check.py --all     # the same with every offline test, as the pre-push hook and CI run it
-python -m pytest -m model         # real-model tests, after downloading the weights
+python scripts/check.py           # lint, privacy guard, and quick tests
+python scripts/check.py --staged  # tests of staged files only, before each commit
+python scripts/check.py --all     # every offline test, before each push and in CI
+python -m pytest -m model         # real-model tests, after the download
 ```
 
-The checks need no camera, GPU, network, or model weights. CI runs all of them on Windows, macOS, and Ubuntu with Python 3.11 and 3.12. A [manual workflow](docs/DEVELOPMENT.md#windows-model-check) runs the real model and the benchmark on GitHub's Windows runner. Coding agents start from [AGENTS.md](AGENTS.md), and [PRIVACY.md](docs/PRIVACY.md) lists what must never be committed.
+The checks need no camera, GPU, network, or model weights. CI runs them on Windows, macOS, and Ubuntu with Python 3.11 and 3.12, and a [manual workflow](docs/DEVELOPMENT.md#windows-model-check) runs the real model on GitHub's Windows runner. [The development guide](docs/DEVELOPMENT.md) has the details.
 
 ## Documentation
 
-[Status](docs/STATUS.md) · [Roadmap](docs/ROADMAP.md) · [Requirements](docs/PROJECT.md) · [Architecture](docs/ARCHITECTURE.md) · [Experiment records](docs/EXPERIMENTS.md) · [Study guide](docs/STUDY-GUIDE.md) · [Development](docs/DEVELOPMENT.md) · [Decisions](docs/decisions/) · [References](docs/REFERENCES.md)
+1. [Status](docs/STATUS.md)
+2. [Roadmap](docs/ROADMAP.md)
+3. [Requirements](docs/PROJECT.md)
+4. [Architecture](docs/ARCHITECTURE.md)
+5. [Experiment records](docs/EXPERIMENTS.md)
+6. [Study guide](docs/STUDY-GUIDE.md)
+7. [Development](docs/DEVELOPMENT.md)
+8. [Decisions](docs/decisions/)
+9. [References](docs/REFERENCES.md)
 
 ## Troubleshooting
 
 - **Conda's `(base)` shows too:** run `conda deactivate`, then activate again.
 - **Wrong Python:** `python -c "import sys; print(sys.prefix)"` should print `sketchloop-ai-venv`.
 - **Slow generation:** use `--mode fast`, and close memory-heavy apps on a 16 GB Mac.
+- **`python3` opens the Microsoft Store on Windows:** use `py -3`, or `sketchloop-ai-venv\Scripts\python.exe` after installing.
+- **A model is missing:** run `python scripts/download_models.py --config` with the same settings file you start with.
+- **No camera picture:** choose Stream in the Camera control under the camera, and allow camera access in the browser.
+- **The sketch is tilted or cut off:** keep all four corners of the paper in the camera's view.
+- **"An experiment named ... already exists":** each name is used once, so choose a new one. `recordings` is reserved for recordings.
+- **Port 7860 is busy:** start with `GRADIO_SERVER_PORT=7870 sketchloop start`, or set the variable first on Windows.
+- **The server stopped by itself:** it stops about 8 seconds after the last tab closes. Run `sketchloop start` again, and an open drawing is still on disk.
+- **A commit or push is refused:** the Git hooks need a GitHub noreply email, set with `git config user.email <id>+<user>@users.noreply.github.com`.
 
 ## License
 
