@@ -2,7 +2,7 @@
 The page's wording and status lines: the texts the participant and the experimenter see, and the functions that choose them.
 """
 
-from typing import Final
+from typing import Final, TypeGuard
 
 from sketchloop.app.views import CandidateStatusView, DrawingView, RevealOutcome
 from sketchloop.candidates.runner import RunnerState
@@ -66,14 +66,14 @@ EXTRA_TABS_NOTICE: Final = "**SketchLoop is open in {count} tabs.** Close the ot
 
 
 
-def is_drawing_open(view: DrawingView | None) -> bool:
+def is_drawing_open(view: DrawingView | None) -> TypeGuard[DrawingView]:
     """
     Tell whether a drawing is open and so takes suggestions.
     """
     return view is not None and view.is_open
 
 
-def offers_ai_help(view: DrawingView | None) -> bool:
+def offers_ai_help(view: DrawingView | None) -> TypeGuard[DrawingView]:
     """
     Tell whether a drawing is open with AI help, so the participant can draw a lasso and ask for another suggestion.
     """

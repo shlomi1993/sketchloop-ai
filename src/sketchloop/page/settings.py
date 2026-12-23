@@ -12,7 +12,7 @@ from dataclasses import asdict, replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator
@@ -67,7 +67,8 @@ def describe_options() -> dict[str, object]:
     engines += [{"key": key, "label": engine.label, "note": engine.note, "words": engine.note, "hasMode": False}
                 for key, engine in list_approaches(ExperimentalGenerator).items()]
     guides = [{"key": key, "name": guide.name, "warning": guide.warning, "defaultModel": guide.default_model,
-               "models": [asdict(model) for model in guide.list_models()]} for key, guide in list_approaches(Guide).items()]
+               "models": [asdict(model) for model in guide.list_models()]}  # pyright: ignore[reportAbstractUsage]
+              for key, guide in list_approaches(Guide).items()]
 
     # A path left to its default is empty on the page, so its default is sent as the example to show.
     defaults = {setting.key: find_default(setting.key) for setting in LISTED_SETTINGS}
@@ -123,27 +124,27 @@ class SettingsServer(ThreadingHTTPServer):
         default_runs_dir = str(Settings().storage.runs_dir.absolute())
         return {"folder": folder.folder.as_posix(), "files": files, "defaultRunsDir": default_runs_dir, **self.options}
 
-    def check(self, request: Mapping[str, object]) -> dict[str, object]:
+    def check(self, request: Mapping[str, Any]) -> dict[str, object]:
         """
         Return what must be fixed in the page's choices before saving.
         """
         return {"errors": check_form(make_form(request["form"]))}
 
-    def create(self, request: Mapping[str, object]) -> dict[str, object]:
+    def create(self, request: Mapping[str, Any]) -> dict[str, object]:
         """
         Create a file and return it.
         """
         with self.write_lock:
             return asdict(self.folder.create(request["name"], request["source"] or None))
 
-    def save(self, request: Mapping[str, object]) -> dict[str, object]:
+    def save(self, request: Mapping[str, Any]) -> dict[str, object]:
         """
         Save the page's choices into a file and return it as saved.
         """
         with self.write_lock:
             return asdict(self.folder.save(request["name"], make_form(request["form"]), request["version"]))
 
-    def delete(self, request: Mapping[str, object]) -> dict[str, object]:
+    def delete(self, request: Mapping[str, Any]) -> dict[str, object]:
         """
         Delete a file.
         """
@@ -165,7 +166,7 @@ class SettingsRequestHandler(BaseHTTPRequestHandler):
     """
     Answers the page's requests, refusing any that another website could have sent.
     """
-    server: SettingsServer
+    server: SettingsServer  # pyright: ignore[reportIncompatibleVariableOverride]
     timeout = 30  # Seconds before a stalled connection is dropped
 
     def log_message(self, format: str, *args: object) -> None:
@@ -248,7 +249,8 @@ class SettingsRequestHandler(BaseHTTPRequestHandler):
         except ValueError:
             request = None
         is_complete = isinstance(request, dict) and request.keys() == names
-        if not is_complete or not all(isinstance(request[name], str) for name in names - {"form"}):
+        text_names = names - {"form"}
+        if not isinstance(request, dict) or not is_complete or not all(isinstance(request[name], str) for name in text_names):
             self._refuse(HTTPStatus.BAD_REQUEST, "The page sent an incomplete request. Reload it.")
             return
 

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from html import escape
 from pathlib import Path
-from typing import Final, TypeAlias
+from typing import Any, Final, TypeAlias, TypeGuard
 
 from sketchloop.app import STALE_DRAWING_MESSAGE, AppController
 from sketchloop.app.frames import FrameInput, NO_FRAME_MESSAGE
@@ -193,7 +193,7 @@ def read_page_json(payload: str, unreadable: object = None) -> object:
         return unreadable
 
 
-def is_point(value: object) -> bool:
+def is_point(value: object) -> TypeGuard[list[int | float]]:
     """
     Tell whether a value is a pair of finite numbers, as ui.js writes a pointer position.
     """
@@ -287,13 +287,13 @@ def build_study_drawing_outputs(view: DrawingView | None, candidates: CandidateS
     shows_ai = offers_ai_help(view)
     has_lasso = shows_ai and candidates is not None and (candidates.latest_lasso is not None or candidates.guided)
     another = gr.Button(visible=shows_ai, interactive=has_lasso)
-    sketch_update: dict[str, object] = {"value": None} if clear_sketch else {}
+    sketch_update: dict[str, Any] = {"value": None} if clear_sketch else {}
     sketch_view = gr.Image(elem_classes=[LASSO_CLASS] if shows_ai else [], **sketch_update)
 
     # Lock the name and condition gray while a drawing is open, showing the open drawing's name as a placeholder and its
     # condition as the choice, and leave the next drawing an empty choice, so no tab can start it with a stale value.
     locked = [LOCKED_FIELD_CLASS] if is_open else []
-    name_update: dict[str, object] = {"value": ""} if is_open else {}
+    name_update: dict[str, Any] = {"value": ""} if is_open else {}
     name_box = gr.Textbox(info=FINISH_FIRST_MESSAGE if is_open else EXPERIMENT_NAME_HINT, interactive=not is_open,
                           placeholder=view.experiment if view is not None and is_open else "", elem_classes=locked,
                           **name_update)
@@ -324,6 +324,7 @@ def decode_preview(payload: bytes) -> np.ndarray:
     Decode encoded preview bytes into an RGB image for display.
     """
     image = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert image is not None, "Preview bytes come from the controller's own encoding."
     return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
@@ -436,15 +437,15 @@ class SketchPage:
 
         # Read the frame and its arrival time together.
         with self.frame_lock:
-            frame_age_seconds = time.monotonic() - self.latest_frame_time
-            is_fresh = self.latest_frame is not None and frame_age_seconds <= max_age_seconds
-            return (self.latest_frame, frame_age_seconds) if is_fresh else None
+            frame, frame_age_seconds = self.latest_frame, time.monotonic() - self.latest_frame_time
+            is_fresh = frame is not None and frame_age_seconds <= max_age_seconds
+            return (frame, frame_age_seconds) if frame is not None and is_fresh else None
 
     def toggle_source(self, choice: str) -> tuple[gr.Image, gr.Radio, gr.Image, gr.Dropdown]:
         """
         Show the input for the chosen source, with the Camera control beside the webcam, and reset the rotation.
         """
-        rotation_choice = gr.Dropdown(choices=list(Rotation), value=DEFAULT_ROTATION_BY_SOURCE[choice])
+        rotation_choice = gr.Dropdown(choices=list(Rotation), value=DEFAULT_ROTATION_BY_SOURCE[SketchSource(choice)])
         is_webcam = choice == SketchSource.WEBCAM
         return gr.Image(visible=is_webcam), gr.Radio(visible=is_webcam), gr.Image(visible=not is_webcam), rotation_choice
 
@@ -517,7 +518,7 @@ class SketchPage:
         """
         return json.dumps(self.controller.focus_area)
 
-    def change_focus_area(self, payload: str | None) -> tuple[object, ...]:
+    def change_focus_area(self, payload: str | None) -> tuple[Any, ...]:
         """
         Apply a focus area dragged on the camera view, or clear it, after ui.js asked before restarting an open drawing.
 
@@ -525,7 +526,7 @@ class SketchPage:
             payload (str | None): The focus area as a JSON list of four fractions, or null to clear it.
 
         Returns:
-            tuple[object, ...]: The shared focus area and an emptied change box.
+            tuple[Any, ...]: The shared focus area and an emptied change box.
         """
         # Ignore anything but null or a list, which ui.js never sends, and let the controller check the list's values.
         area = read_page_json(payload or "null", unreadable=payload)
@@ -702,7 +703,7 @@ class SketchPage:
         initial = gr.Textbox(value=settings.initial_prompt or "", interactive=True, elem_classes=[])
         return condition, start, initial
 
-    def build_drawing_state(self, view: DrawingView | None, **options: bool) -> tuple[object, ...]:
+    def build_drawing_state(self, view: DrawingView | None, **options: bool) -> tuple[Any, ...]:
         """
         Build the drawing outputs with the candidate status, then Start, the drawing signature, and both prompt boxes.
 
@@ -711,7 +712,7 @@ class SketchPage:
             **options (bool): Output flags passed on to the study drawing outputs.
 
         Returns:
-            tuple[object, ...]: Values for the drawing outputs in page order.
+            tuple[Any, ...]: Values for the drawing outputs in page order.
         """
         # The drawing outputs with the open drawing's candidate status, then Start, the signature, and both prompts.
         candidates = self.controller.describe_candidates()
@@ -729,7 +730,7 @@ class SketchPage:
             outputs = (*outputs[:4], condition, *outputs[5:])
         return *outputs, start, sign_drawing(view), initial, guidance
 
-    def start_study_drawing(self, name: str | None, condition: str | None, initial_prompt: str | None = "") -> tuple[object, ...]:
+    def start_study_drawing(self, name: str | None, condition: str | None, initial_prompt: str | None = "") -> tuple[Any, ...]:
         """
         Start a study drawing with the Initial prompt as typed, which the controller refuses when blank.
 
@@ -739,7 +740,7 @@ class SketchPage:
             initial_prompt (str | None, optional): Initial prompt as typed. Defaults to "".
 
         Returns:
-            tuple[object, ...]: Drawing controls, both prompts, and the panel update.
+            tuple[Any, ...]: Drawing controls, both prompts, and the panel update.
         """
         # Refuse a start without a condition before creating any record.
         if not condition:
@@ -751,7 +752,7 @@ class SketchPage:
         self.gesture_problem = ""
         return *self.build_drawing_state(view, clear_sketch=True), gr.skip()
 
-    def submit_guidance(self, guidance_prompt: str | None, shown_drawing: tuple[str | None, int, bool, int]) -> None:
+    def submit_guidance(self, guidance_prompt: str | None, shown_drawing: tuple[str | None, int, bool]) -> None:
         """
         Save a Guidance prompt edit for the drawing this tab shows, so an old tab cannot change another experiment.
         """
@@ -768,7 +769,7 @@ class SketchPage:
             self.submit_guidance(guidance_prompt, shown_drawing)
 
     def press_finish(self, choice: str, upload_path: str | None, rotation_degrees: int, guidance_prompt: str | None,
-                     shown_drawing: DrawingSignature) -> tuple[object, ...]:
+                     shown_drawing: DrawingSignature) -> tuple[Any, ...]:
         """
         Save the final sketch and, with AI, the Guidance prompt on one press, leaving the drawing open if saving fails.
 
@@ -780,7 +781,7 @@ class SketchPage:
             shown_drawing (DrawingSignature): Drawing signature used to reject stale actions.
 
         Returns:
-            tuple[object, ...]: Finished drawing controls, both prompts, and the sketch update.
+            tuple[Any, ...]: Finished drawing controls, both prompts, and the sketch update.
         """
         # A tab that shows no open drawing, or shows a stale drawing from before a restart, cannot finish another one.
         if shown_drawing is None or not shown_drawing[2]:
@@ -833,7 +834,7 @@ class SketchPage:
         return (gr.Markdown(value=status, elem_classes=[LASSO_PENDING_CLASS] if pending else []),
                 gr.Button(visible=shows_ai, interactive=has_lasso), (status, shows_ai, has_lasso))
 
-    def refresh_progress(self, shown_progress: str | None) -> tuple[object, ...]:
+    def refresh_progress(self, shown_progress: str | None) -> tuple[Any, ...]:
         """
         Follow the ready count and share done, empty outside a drawing with AI and changed only when they change.
 
@@ -841,7 +842,7 @@ class SketchPage:
             shown_progress (str | None): Progress HTML the tab shows now.
 
         Returns:
-            tuple[object, ...]: The progress HTML and its new value, or skips when unchanged.
+            tuple[Any, ...]: The progress HTML and its new value, or skips when unchanged.
         """
         # Follow the ready count and share done, empty outside a drawing with AI and changed only when they change.
         progress = describe_candidate_progress(self.controller.latest_drawing(), self.controller.describe_candidates())
@@ -850,7 +851,7 @@ class SketchPage:
 
         return gr.HTML(value=progress), progress
 
-    def refresh_help(self, shown_help: HelpSignature | None) -> tuple[object, ...]:
+    def refresh_help(self, shown_help: HelpSignature | None) -> tuple[Any, ...]:
         """
         Update the status and Another suggestion only when their signature changed.
         """
@@ -868,7 +869,7 @@ class SketchPage:
         return self.tabs.is_last_closed_long_ago()
 
     def refresh_status(self, shown_help: HelpSignature | None, shown_progress: str | None,
-                       request: gr.Request | None = None) -> tuple[object, ...]:
+                       request: gr.Request | None = None) -> tuple[Any, ...]:
         """
         Follow a waiting lasso, the ready count, the orientation, and the focus area on one tick, with few requests per tab.
 
@@ -878,7 +879,7 @@ class SketchPage:
             request (gr.Request | None, optional): The tab's request, which names its session. Defaults to None.
 
         Returns:
-            tuple[object, ...]: Status, Another suggestion, its signature, the progress, its text, orientation, and focus area.
+            tuple[Any, ...]: Status, Another suggestion, its signature, the progress, its text, orientation, and focus area.
         """
         self.tabs.note(request)
         return (*self.refresh_help(shown_help), *self.refresh_progress(shown_progress), self.show_canvas_orientation(),
@@ -891,7 +892,7 @@ class SketchPage:
         return describe_sketching_light(self.controller.describe_candidates().sketching)
 
     def show_after_reveal(self, choice: str, upload_path: str | None, rotation_degrees: int,
-                          calm_line: str | None = None) -> tuple[object, ...]:
+                          calm_line: str | None = None) -> tuple[Any, ...]:
         """
         Show the changed overlay at once with the new status and button, or a refusal's calm line as the status.
 
@@ -902,7 +903,7 @@ class SketchPage:
             calm_line (str | None, optional): Line that replaces the status after a refusal, or None. Defaults to None.
 
         Returns:
-            tuple[object, ...]: The status, the preview, the Another suggestion button, and their signature.
+            tuple[Any, ...]: The status, the preview, the Another suggestion button, and their signature.
         """
         # Show the changed overlay at once rather than at the next frame tick, with the new status and button.
         preview = self.refresh_study_preview(choice, upload_path, rotation_degrees)
@@ -914,7 +915,7 @@ class SketchPage:
         return gr.Markdown(value=calm_line, elem_classes=[]), preview, another, signature
 
     def reveal_calmly(self, reveal: Callable[[FrameInput | None], object], choice: str, upload_path: str | None,
-                      rotation_degrees: int) -> tuple[object, ...]:
+                      rotation_degrees: int) -> tuple[Any, ...]:
         """
         Run a lasso, click, or Another suggestion with the current sketch, telling the participant only calm lines.
 
@@ -925,7 +926,7 @@ class SketchPage:
             rotation_degrees (int): Degrees to turn the sketch clockwise.
 
         Returns:
-            tuple[object, ...]: The status, sketch view, Another suggestion, and its signature.
+            tuple[Any, ...]: The status, sketch view, Another suggestion, and its signature.
         """
         # A stopped camera shows on the experimenter's alert through the save timer, so the participant only keeps drawing.
         sketch, frame_age_seconds = self.find_sketch(choice, upload_path)
@@ -949,7 +950,7 @@ class SketchPage:
         return self.show_after_reveal(choice, upload_path, rotation_degrees, NO_OTHER_STATUS if found_nothing else None)
 
     def handle_gesture(self, payload: str | None, choice: str, upload_path: str | None, rotation_degrees: int,
-                       shown_drawing: DrawingSignature) -> tuple[object, ...]:
+                       shown_drawing: DrawingSignature) -> tuple[Any, ...]:
         """
         Reveal a suggestion inside a lasso, or hide the piece under a click, then show the result.
 
@@ -961,7 +962,7 @@ class SketchPage:
             shown_drawing (DrawingSignature): Drawing shown in the tab, used to reject stale gestures.
 
         Returns:
-            tuple[object, ...]: The status, sketch view, Another suggestion, its signature, and an emptied gesture box.
+            tuple[Any, ...]: The status, sketch view, Another suggestion, its signature, and an emptied gesture box.
         """
         # Never drop a gesture silently. One that cannot be read, or from a tab showing no open drawing, is named in the
         # terminal, and the participant is asked to circle again while the save timer brings the tab up to date.
@@ -976,6 +977,8 @@ class SketchPage:
         kind, position = gesture
         shown = {"experiment": shown_drawing[0], "drawing_number": shown_drawing[1]}
         if kind == "lasso":
+            assert isinstance(position, list), "A lasso gesture names its points."
+
             def reveal(frame: FrameInput | None) -> object:
                 """
                 Ask the controller to reveal a piece in the drawn lasso from this frame.
@@ -984,12 +987,16 @@ class SketchPage:
 
         # A left click on a piece shows the next suggestion in its lasso, and a right click hides it.
         elif kind == "click":
+            assert isinstance(position, tuple), "A click gesture names one position."
+
             def reveal(frame: FrameInput | None) -> object:
                 """
                 Ask the controller for the next suggestion under the click from this frame.
                 """
                 return self.controller.show_next_at(frame, x=position[0], y=position[1], **shown)
         else:
+            assert isinstance(position, tuple), "A right click gesture names one position."
+
             def reveal(frame: FrameInput | None) -> object:
                 """
                 Ask the controller to dismiss the piece under the click from this frame.
@@ -999,7 +1006,7 @@ class SketchPage:
         return *self.reveal_calmly(reveal, choice, upload_path, rotation_degrees), ""
 
     def stream_gesture(self, payload: str | None, choice: str, upload_path: str | None, rotation_degrees: int,
-                       shown_drawing: DrawingSignature) -> Iterator[tuple[object, ...]]:
+                       shown_drawing: DrawingSignature) -> Iterator[tuple[Any, ...]]:
         """
         Handle a gesture, first showing the sketch view without the piece a right click hides, before its record is saved.
 
@@ -1011,13 +1018,14 @@ class SketchPage:
             shown_drawing (DrawingSignature): Drawing shown in the tab, used to reject stale gestures.
 
         Returns:
-            Iterator[tuple[object, ...]]: The early view after a hit, then the result handle_gesture gives.
+            Iterator[tuple[Any, ...]]: The early view after a hit, then the result handle_gesture gives.
         """
         # A right click on a piece takes it off the view at once, since saving the dismiss capture takes a moment more.
         gesture = parse_pointer_payload(payload)
-        if gesture is not None and gesture[0] == "dismiss" and shown_drawing is not None and shown_drawing[2]:
+        clicked_at = gesture[1] if gesture is not None and gesture[0] == "dismiss" else None
+        if isinstance(clicked_at, tuple) and shown_drawing is not None and shown_drawing[2]:
             try:
-                hidden = self.controller.hide_piece_at(*gesture[1], experiment=shown_drawing[0], drawing_number=shown_drawing[1])
+                hidden = self.controller.hide_piece_at(*clicked_at, experiment=shown_drawing[0], drawing_number=shown_drawing[1])
             except SketchLoopError:
                 hidden = None
             if hidden is not None:
@@ -1026,7 +1034,7 @@ class SketchPage:
         yield self.handle_gesture(payload, choice, upload_path, rotation_degrees, shown_drawing)
 
     def show_another(self, choice: str, upload_path: str | None, rotation_degrees: int,
-                     shown_drawing: DrawingSignature) -> tuple[object, ...]:
+                     shown_drawing: DrawingSignature) -> tuple[Any, ...]:
         """
         Replace the latest lasso's piece with one from another candidate, then show the result.
 
@@ -1037,7 +1045,7 @@ class SketchPage:
             shown_drawing (DrawingSignature): Drawing shown in the tab, used to reject stale presses.
 
         Returns:
-            tuple[object, ...]: The status, sketch view, Another suggestion, and its signature.
+            tuple[Any, ...]: The status, sketch view, Another suggestion, and its signature.
         """
         # With an AI guide, Suggest asks it for a suggestion at once.
         candidates = self.controller.describe_candidates()
@@ -1160,7 +1168,7 @@ class SketchPage:
         self.reported_problem = problem
 
     def save_study_capture(self, choice: str, upload_path: str | None, rotation_degrees: int, shown_notice: str | None,
-                           shown_drawing: DrawingSignature) -> tuple[object, ...]:
+                           shown_drawing: DrawingSignature) -> tuple[Any, ...]:
         """
         Save the open drawing when due, flag a failed save or a stopped webcam, and follow drawing changes from other tabs.
 
@@ -1172,7 +1180,7 @@ class SketchPage:
             shown_drawing (DrawingSignature): The drawing state this tab's participant status and buttons show.
 
         Returns:
-            tuple[object, ...]: The problem, drawing controls, and prompt fields, each a skip when unchanged.
+            tuple[Any, ...]: The problem, drawing controls, and prompt fields, each a skip when unchanged.
         """
         # Save when due, then name any problem once in the terminal.
         self.save_due_capture(choice, upload_path, rotation_degrees)
@@ -1182,7 +1190,7 @@ class SketchPage:
 
         # Update the problem and the panel only when the problem changes, so ticks never flicker.
         if (shown_notice or "") == problem:
-            notice_updates: tuple[object, ...] = (gr.skip(), gr.skip())
+            notice_updates: tuple[Any, ...] = (gr.skip(), gr.skip())
         else:
             notice_updates = (gr.Markdown(value=problem), style_experimenter_panel(bool(problem)))
 
@@ -1197,14 +1205,14 @@ class SketchPage:
         prompts = (gr.skip(), gr.skip()) if same_drawing else (initial, guidance)
         return (*notice_updates, *state, *prompts)
 
-    def restore_study_view(self, request: gr.Request | None = None) -> tuple[object, ...]:
+    def restore_study_view(self, request: gr.Request | None = None) -> tuple[Any, ...]:
         """
         Show the latest drawing on page load, and count the tab as open.
         """
         self.tabs.note(request)
         return self.build_drawing_state(self.controller.latest_drawing())
 
-    def show_newest_hidden_image(self, shown_id: str | None) -> tuple[object, ...]:
+    def show_newest_hidden_image(self, shown_id: str | None) -> tuple[Any, ...]:
         """
         Show the newest hidden image once a new one is generated, and leave the hidden images view alone otherwise.
 
@@ -1212,7 +1220,7 @@ class SketchPage:
             shown_id (str | None): ID of the newest hidden image the view showed, or None.
 
         Returns:
-            tuple[object, ...]: The image, its position, and the newest ID, or skips when nothing is new.
+            tuple[Any, ...]: The image, its position, and the newest ID, or skips when nothing is new.
         """
         newest = self.controller.find_newest_hidden_id()
         if newest == shown_id:
@@ -1306,8 +1314,8 @@ class SketchPage:
         # The sidebar starts open, and ui.js folds it to a rail on request while it stays mounted, so the camera keeps
         # streaming. It holds the brand, the page options, the experiment, the suggestions, the drawing's actions, and the
         # camera with its settings, from the top down.
-        with gr.Sidebar(label=EXPERIMENTER_LABEL, width=SIDEBAR_WIDTH, position=settings.sidebar_side,
-                        elem_id="experimenter-sidebar"):
+        sidebar_side = "right" if settings.sidebar_side == "right" else "left"
+        with gr.Sidebar(label=EXPERIMENTER_LABEL, width=SIDEBAR_WIDTH, position=sidebar_side, elem_id="experimenter-sidebar"):
             with gr.Column(elem_id="experimenter", elem_classes="card") as panel:
                 # The logo, title, and fold button stay at the top, then the Settings menu and the theme choices.
                 gr.HTML(build_sidebar_brand(), elem_id="sidebar-brand")

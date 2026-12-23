@@ -8,15 +8,18 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass, replace
 from pathlib import Path
-from typing import Final, TypeVar, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Final, TypeVar, get_args, get_origin
 
 from sketchloop.domain import CanvasOrientation, Rotation, SketchLoopError
 from sketchloop.experiments import EXPERIMENT_NAME_RULE, StudyCondition, is_experiment_name
 from sketchloop.experiments.drawings import CANVAS_GRID_PIXELS
 from sketchloop.preprocessing import find_focus_area_problem
 
+# The protocol of a dataclass exists only for type checkers.
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
-Record = TypeVar("Record")  # A settings dataclass, replaced by a copy of the same type
+Record = TypeVar("Record", bound="DataclassInstance")  # A settings dataclass, replaced by a copy of the same type
 
 # Smallest accepted value of each integer key that has one.
 MINIMUMS: Final[dict[str, int]] = {
@@ -281,20 +284,20 @@ def describe_type(value_type: type) -> str:
     return names[value_type]
 
 
-def find_value_type(field_type: object) -> type:
+def find_value_type(field_type: Any) -> type:
     """
     Return the type a field holds, ignoring None in an optional field such as int | None.
     """
     return next(value_type for value_type in (get_args(field_type) or (field_type,)) if value_type is not type(None))
 
 
-def check_range(key: str, value: object, label: str) -> None:
+def check_range(key: str, value: Any, label: str) -> None:
     """
     Check a value against the limits of its key, for the keys that have them.
 
     Args:
         key (str): Dotted key, such as run.candidates.
-        value (object): Value read from the file, already of the right type.
+        value (Any): Value read from the file, already of the right type.
         label (str): Settings file name used in messages.
     """
     if key in MINIMUMS and value < MINIMUMS[key]:
@@ -350,13 +353,13 @@ def check_candidate_settings(settings: Settings, label: str) -> None:
         raise SettingsError(f"{label}: candidates.settle_seconds must be at least ui.capture_interval_seconds ({interval}), got {candidates.settle_seconds}.")  # noqa: E501
 
 
-def convert_value(key: str, value: object, value_type: type, folder: Path, label: str) -> object:
+def convert_value(key: str, value: Any, value_type: type, folder: Path, label: str) -> object:
     """
     Check one value's type and range, and convert it to the field's type.
 
     Args:
         key (str): Dotted key, such as run.candidates.
-        value (object): Value read from the file.
+        value (Any): Value read from the file.
         value_type (type): Type the field holds.
         folder (Path): Folder of the settings file, which relative paths are resolved against.
         label (str): Settings file name used in messages.
@@ -388,7 +391,7 @@ def convert_value(key: str, value: object, value_type: type, folder: Path, label
 
     # Resolve a relative folder against the file's folder, so the file works from any working folder.
     if value_type is Path:
-        return folder / value
+        return folder / str(value)
 
     return float(value) if value_type is float else value
 

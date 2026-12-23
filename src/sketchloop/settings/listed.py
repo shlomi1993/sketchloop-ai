@@ -4,7 +4,7 @@ The settings most files never change, as a table the settings page shows them fr
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator, TorchPrecision
 from sketchloop.backends.t2i_adapter import T2IAdapterSketchGenerator
@@ -123,11 +123,11 @@ LISTED_SETTINGS: Final = (
 )
 
 
-def find_default(key: str) -> object:
+def find_default(key: str) -> Any:
     """
     Return the built-in value of a setting by its dotted key.
     """
-    value: object = Settings()
+    value: Any = Settings()
     for part in key.split("."):
         value = getattr(value, part)
 

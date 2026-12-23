@@ -12,7 +12,7 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from sketchloop.backends.diffusers import DiffusersSketchGenerator
 from sketchloop.components import FAKE_BACKEND, ExperimentalGenerator, check_component_names
@@ -46,7 +46,7 @@ class SettingsFileError(SketchLoopError):
     """
 
 
-def make_listed_defaults() -> dict[str, object]:
+def make_listed_defaults() -> dict[str, Any]:
     """
     Return the built-in value of every listed setting by its key, with empty text for a path left to its default.
     """
@@ -67,7 +67,7 @@ class SettingsForm:
     guide_model: str = ""  # Model of the AI guide
     source: str = UiSettings().source  # Sketch source the page starts with
     orientation: str = UiSettings().orientation  # Paper orientation the page starts with
-    focus_area: tuple[float, float, float, float] | None = None  # Part of the picture to find the paper in, None for all
+    focus_area: tuple[float, ...] | None = None  # Part of the picture to find the paper in, None for all
     open_drawing: bool = False  # Start with a drawing open, which takes the next three
     experiment: str = ""  # Experiment name of that drawing
     condition: str = StudyCondition.AI  # Study condition of that drawing
@@ -78,7 +78,7 @@ class SettingsForm:
     show_sketching_light: bool = False  # Show the light that turns green while the person draws
     show_outlines: bool = False  # Show suggestions as lines, when the method makes images
     propose_areas: bool = False  # Circle and reveal the next part at each pause, when the method makes images
-    listed: dict[str, object] = field(default_factory=make_listed_defaults)  # Listed settings by key
+    listed: dict[str, Any] = field(default_factory=make_listed_defaults)  # Listed settings by key
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -93,11 +93,11 @@ class SettingsFile:
     problem: str | None  # Why the file cannot be used, None when it can
 
 
-def flatten_table(table: Mapping[str, object], prefix: str = "") -> dict[str, object]:
+def flatten_table(table: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
     """
     Return a parsed TOML table's values by dotted key, such as "generator.diffusers.mode".
     """
-    values: dict[str, object] = {}
+    values: dict[str, Any] = {}
     for name, value in table.items():
         values.update(flatten_table(value, f"{prefix}{name}.") if isinstance(value, dict) else {f"{prefix}{name}": value})
 
@@ -111,12 +111,12 @@ def find_default_guide() -> str:
     return next(iter(list_approaches(Guide)), "")
 
 
-def read_form(values: Mapping[str, object]) -> SettingsForm:
+def read_form(values: Mapping[str, Any]) -> SettingsForm:
     """
     Read a valid settings file's values into the page's choices.
 
     Args:
-        values (Mapping[str, object]): The file's values by dotted key.
+        values (Mapping[str, Any]): The file's values by dotted key.
 
     Returns:
         SettingsForm: The choices, with defaults for what the file leaves out or does not use.
@@ -172,7 +172,7 @@ def list_relevant_settings(form: SettingsForm) -> list[str]:
     return relevant
 
 
-def list_form_values(form: SettingsForm) -> dict[str, object]:
+def list_form_values(form: SettingsForm) -> dict[str, Any]:
     """
     Return the value of every setting the page manages, by dotted key, with None for one the file should leave out.
 
@@ -180,7 +180,7 @@ def list_form_values(form: SettingsForm) -> dict[str, object]:
         form (SettingsForm): The page's choices.
 
     Returns:
-        dict[str, object]: The values, where a setting the other choices make irrelevant is None.
+        dict[str, Any]: The values, where a setting the other choices make irrelevant is None.
     """
     is_image, is_guide = form.method == SuggestionMethod.IMAGE, form.method == SuggestionMethod.GUIDE
     uses_engine = is_image and form.kind == IMAGE_KIND
@@ -217,7 +217,7 @@ def format_toml(value: object) -> str:
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
-def write_tables(values: Mapping[str, object]) -> str:
+def write_tables(values: Mapping[str, Any]) -> str:
     """
     Write values by dotted key as TOML tables, in the order the settings records declare them.
     """
@@ -229,7 +229,7 @@ def write_tables(values: Mapping[str, object]) -> str:
     return "\n".join(f"[{table}]\n" + "\n".join(tables[table]) + "\n" for table in sorted(tables, key=TABLE_ORDER.index))
 
 
-def edit_lines(text: str, changes: Mapping[str, object]) -> str:
+def edit_lines(text: str, changes: Mapping[str, Any]) -> str:
     """
     Change, add, and remove one-line values in TOML text, leaving every other line as it is.
 
@@ -238,7 +238,7 @@ def edit_lines(text: str, changes: Mapping[str, object]) -> str:
 
     Args:
         text (str): The file's text.
-        changes (Mapping[str, object]): New value by dotted key, or None to remove the key.
+        changes (Mapping[str, Any]): New value by dotted key, or None to remove the key.
 
     Returns:
         str: The edited text, which the caller checks, since values can span lines in ways this does not follow.
@@ -272,7 +272,7 @@ def edit_lines(text: str, changes: Mapping[str, object]) -> str:
 
     # Add each new key after its table's last one, from the bottom up, so the line numbers above stay right.
     added = {key: value for key, value in remaining.items() if value is not None}
-    for table in sorted(last_key_at, key=last_key_at.get, reverse=True):
+    for table in sorted(last_key_at, key=lambda name: last_key_at[name], reverse=True):
         new_lines = [f"{key.rpartition('.')[2]} = {format_toml(value)}" for key, value in added.items()
                      if key.rpartition(".")[0] == table]
         added = {key: value for key, value in added.items() if key.rpartition(".")[0] != table}
@@ -296,13 +296,13 @@ def edit_lines(text: str, changes: Mapping[str, object]) -> str:
     return (newline * 2).join(part for part in (body, new_tables) if part) + newline
 
 
-def find_meaning(key: str, values: Mapping[str, object]) -> object:
+def find_meaning(key: str, values: Mapping[str, Any]) -> object:
     """
     Return what a setting is set to by these values, which is its default when they leave it out.
 
     Args:
         key (str): Dotted key, such as "ui.source".
-        values (Mapping[str, object]): Values by dotted key, where None means left out.
+        values (Mapping[str, Any]): Values by dotted key, where None means left out.
 
     Returns:
         object: The value that applies.
@@ -311,7 +311,7 @@ def find_meaning(key: str, values: Mapping[str, object]) -> object:
         return values[key]
 
     # A guide's model is the one default that depends on another setting.
-    guide_class = list_approaches(Guide).get(values.get("debug.guide"))
+    guide_class = list_approaches(Guide).get(values.get("debug.guide") or "")
     if key == "debug.guide_model" and guide_class is not None:
         return guide_class.default_model
 
@@ -667,4 +667,5 @@ def make_form(data: object) -> SettingsForm:
     if not is_complete or not all(is_writable(value) for value in listed.values()):
         raise SettingsFileError("The page sent a wrong value. Reload it.")
 
-    return SettingsForm(**data | {"focus_area": tuple(float(number) for number in area) if area is not None else None})
+    choices: dict[str, Any] = data | {"focus_area": tuple(float(number) for number in area) if area is not None else None}
+    return SettingsForm(**choices)

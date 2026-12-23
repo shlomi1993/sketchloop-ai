@@ -7,7 +7,8 @@ import threading
 import time
 import webbrowser
 
-from typing import Final
+from gradio.themes import Default
+from typing import Final, Literal
 
 from sketchloop.app import AppController
 from sketchloop.page.tabs import RECONNECT_WAIT_SECONDS
@@ -25,10 +26,10 @@ FAVICON_PATH: Final = STATIC_DIR / "sketchloop-icon-light.svg"
 SERVER_HOST: Final = "127.0.0.1"
 
 # The study page's only footer link, leaving out the API, runs, and settings pages.
-STUDY_FOOTER_LINKS: Final = ["gradio"]
+STUDY_FOOTER_LINKS: Final[list[dict[str, str] | Literal["api", "gradio", "settings", "runs"]]] = ["gradio"]
 
 # A neutral look, so the images stand out.
-THEME: Final = gr.themes.Default(primary_hue="indigo", neutral_hue="slate", radius_size="lg")
+THEME: Final = Default(primary_hue="indigo", neutral_hue="slate", radius_size="lg")
 
 
 def open_tab_unless_reconnected(app: gr.Blocks, page: SketchPage) -> None:
@@ -37,6 +38,7 @@ def open_tab_unless_reconnected(app: gr.Blocks, page: SketchPage) -> None:
     """
     # Do not reopen a tab the person already closed during the startup wait.
     if page.tabs.has_never_connected():
+        assert app.local_url is not None, "A launched page has its address."
         webbrowser.open(app.local_url)
 
 
@@ -54,9 +56,11 @@ def serve_app(app: gr.Blocks, controller: AppController, page: SketchPage) -> No
     """
     # Show only the "Built with Gradio" footer link and keep no call history, so participants find no API or settings pages.
     head = f"<script>{SCRIPT_PATH.read_text(encoding='utf-8')}</script>"
+    runs_root = controller.store.root
+    assert runs_root is not None, "The page saves its drawings in a folder."
     app.launch(server_name=SERVER_HOST, share=False, ssr_mode=False, inbrowser=False, theme=THEME,
                css_paths=[STYLESHEET_PATH], head=head, favicon_path=FAVICON_PATH,
-               allowed_paths=[str(controller.store.root.resolve())], max_file_size="20mb", show_error=False,
+               allowed_paths=[str(runs_root.resolve())], max_file_size="20mb", show_error=False,
                footer_links=STUDY_FOOTER_LINKS, run_history=False, prevent_thread_lock=True)
 
     # A tab left open by the previous server reloads by itself, so open a new one only when none came back.
