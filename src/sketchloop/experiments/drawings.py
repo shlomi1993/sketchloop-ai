@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final, TypeVar
+from typing import Any, Final, TypeVar, cast
 
 from sketchloop.candidates.pool import DropReason, JobKind
 from sketchloop.candidates.reveal import CandidateFit
@@ -210,6 +210,7 @@ class CaptureRecord:
         # A filled mask belongs to a canvas and has its size.
         if self.filled is not None:
             require(self.canvas is not None, f"Capture {self.number} has a filled mask without a canvas.")
+            assert self.canvas is not None, "A filled mask's canvas was checked above."
             same_size = (self.filled.width, self.filled.height) == (self.canvas.width, self.canvas.height)
             require(same_size and self.filled.mode == ColorMode.L, f"Capture {self.number} filled mask must be L, canvas-sized.")
         object.__setattr__(self, "steps", tuple(self.steps))
@@ -402,6 +403,7 @@ class SuggestionRecord:
         colors = self.part_colors
         require(colors == expected_colors, f"Suggestion {self.number} part colors must be {expected_colors}, got {colors}.")
         if self.result is not None:
+            assert self.request is not None and self.overlay is not None, "Checked above for a shown suggestion."
             check_result_fits_request(self.number, self.request, self.result, self.overlay)
         object.__setattr__(self, "timings_seconds", freeze_timings(self.timings_seconds, f"Suggestion {self.number}"))
         self._check_decision()
@@ -418,6 +420,8 @@ class SuggestionRecord:
         require(self.window is None or self.status == SuggestionStatus.SHOWN, f"Failed suggestion {number} has no window.")
         require((self.window is None) == (self.decision is None), f"Suggestion {number} has a decision exactly when its window ended.")  # noqa: E501
         if self.window is not None:
+            assert self.shown_at is not None and self.decision is not None, "Checked above for a shown suggestion."
+            assert self.result is not None, "Checked above for a shown suggestion."
             require(self.window.ended_at >= self.shown_at, f"Suggestion {number} window cannot end before it was shown.")
             decided, parts = len(self.decision.parts), len(self.result.parts)
             require(decided == parts, f"Suggestion {number} decision covers {decided} parts, not its {parts}.")
@@ -665,6 +669,7 @@ class RevealRecord:
         if self.window is not None:
             require(self.window.end != WindowEnd.NEXT_SUGGESTION, f"Reveal {number} window cannot end by next_suggestion.")
             require(self.window.ended_at >= self.shown_at, f"Reveal {number} window cannot end before it was shown.")
+            assert self.decision is not None, "A reveal with a window has a decision, checked above."
             require(len(self.decision.parts) == 1, f"Reveal {number} decision must cover its one piece.")
 
         # A right click hides a piece after it was shown, and its window may end later.
@@ -722,7 +727,7 @@ class CandidateEvent:
         require(self.change_share is None or is_share(self.change_share), "Candidate event change_share must be from 0 to 1.")
 
 
-def check_numbered(records: tuple[object, ...], label: str) -> None:
+def check_numbered(records: tuple[Any, ...], label: str) -> None:
     """
     Require the records to be numbered from 1 without gaps.
     """
@@ -879,7 +884,7 @@ class DrawingRecord:
                 number, reveal = scores.suggestion, reveals.get(scores.suggestion)
                 require(self.follow_detector is not None, f"Capture {capture.number} has reveal scores but no follow method.")
                 in_window = reveal is not None and (reveal.window is None or capture.number <= (reveal.window.last_capture or 0))
-                require(in_window and reveal.shown_at <= capture.at, f"Capture {capture.number} is scored against reveal {number}, which was not open.")  # noqa: E501
+                require(in_window and reveal is not None and reveal.shown_at <= capture.at, f"Capture {capture.number} is scored against reveal {number}, which was not open.")  # noqa: E501
                 parts = scores.parts
                 require(parts is None or not scores.alignment.converged or len(parts) == 1, f"Capture {capture.number} must score reveal {number}'s one piece.")  # noqa: E501
                 scored.setdefault(number, set()).add(capture.number)
@@ -938,6 +943,7 @@ class DrawingRecord:
         require((final_prompt is None) == (origin is None), "A drawing has a final prompt origin exactly when it has one.")
         if isinstance(origin, PromptOrigin):
             require(isinstance(final_prompt, str), "A final prompt origin needs its final prompt.")
+            assert isinstance(final_prompt, str) and self.ended_at is not None, "Checked above for an ended drawing."
             check_prompt_origin(origin, final_prompt, self.ended_at, prompt_suggestions, "Final prompt origin")
 
     def _check_captures(self) -> None:
@@ -985,6 +991,7 @@ class DrawingRecord:
             if suggestion.status == SuggestionStatus.SHOWN:
                 baseline = self.captures[suggestion.baseline_capture - 1]
                 valid_baseline = baseline.trigger == CaptureTrigger.SUGGESTION and baseline.canvas is not None
+                assert suggestion.shown_at is not None, "A shown suggestion's time shown was checked when it was built."
                 require(valid_baseline and baseline.at <= suggestion.shown_at,
                         f"Suggestion {number} baseline must be a suggestion capture with a canvas, taken before it was shown.")
 
@@ -997,7 +1004,7 @@ class DrawingRecord:
         """
         # Scores need the method that made them, and each names the latest suggestion shown before its capture.
         shown = [suggestion for suggestion in self.suggestions if suggestion.status == SuggestionStatus.SHOWN]
-        part_counts = {suggestion.number: len(suggestion.result.parts) for suggestion in shown}
+        part_counts = {suggestion.number: len(suggestion.result.parts) for suggestion in shown if suggestion.result}
         for capture in self.captures:
             if capture.follow is None:
                 continue
@@ -1050,7 +1057,8 @@ class DrawingRecord:
             None: No return value.
         """
         # The window holds the captures after the suggestion's press, up to the next shown suggestion's press when there is one.
-        number, window = suggestion.number, suggestion.window
+        number, window, decision = suggestion.number, suggestion.window, suggestion.decision
+        assert window is not None and decision is not None, "Only an ended window with its decision is checked."
         last = window.last_capture
         first_possible = suggestion.baseline_capture + 1
         valid_last = last is None or first_possible <= last <= len(self.captures)
@@ -1063,7 +1071,7 @@ class DrawingRecord:
         scored = [capture.number for capture in self.captures if capture.follow and capture.follow.suggestion == number]
         inside = set(range(first_possible, (last or 0) + 1))
         require(set(scored) <= inside, f"Suggestion {number} has scored captures {scored} outside its window.")
-        deciding = [part.deciding_capture for part in suggestion.decision.parts if part.deciding_capture is not None]
+        deciding = [part.deciding_capture for part in decision.parts if part.deciding_capture is not None]
         require(set(deciding) <= set(scored), f"Suggestion {number} is decided by captures {deciding} outside its window.")
 
 
@@ -1149,14 +1157,14 @@ def steps_to_list(steps: tuple[PreprocessingStep, ...]) -> list[dict[str, object
     return [{"name": step.name, "params": {name: plain_value(value) for name, value in step.params.items()}} for step in steps]
 
 
-def steps_from_list(data: list[Mapping[str, object]]) -> tuple[PreprocessingStep, ...]:
+def steps_from_list(data: list[Mapping[str, Any]]) -> tuple[PreprocessingStep, ...]:
     """
     Rebuild preprocessing steps.
     """
     return tuple(PreprocessingStep(name=step["name"], params=step["params"]) for step in data)
 
 
-def image_or_none(data: Mapping[str, object] | None) -> ImageRef | None:
+def image_or_none(data: Mapping[str, Any] | None) -> ImageRef | None:
     """
     Rebuild an image reference, or None when the record holds none.
     """
@@ -1185,7 +1193,7 @@ def encode_tolerance_scores(scores: Mapping[int, float | Unavailable]) -> dict[s
     return {str(tolerance): encode_value(value) for tolerance, value in scores.items()}
 
 
-def decode_tolerance_scores(data: Mapping[str, object]) -> dict[int, object]:
+def decode_tolerance_scores(data: Mapping[str, Any]) -> dict[Any, Any]:
     """
     Decode tolerance keys to integers and restore unavailable score values.
     """
@@ -1208,7 +1216,7 @@ def part_scores_to_dict(scores: PartScores) -> dict[str, object]:
     }
 
 
-def part_scores_from_dict(data: Mapping[str, object]) -> PartScores:
+def part_scores_from_dict(data: Mapping[str, Any]) -> PartScores:
     """
     Rebuild one part's scores through their validating constructor.
     """
@@ -1231,7 +1239,7 @@ def capture_scores_to_dict(scores: CaptureScores) -> dict[str, object]:
     }
 
 
-def capture_scores_from_dict(data: Mapping[str, object]) -> CaptureScores:
+def capture_scores_from_dict(data: Mapping[str, Any]) -> CaptureScores:
     """
     Rebuild a capture's scores through their validating constructors.
     """
@@ -1257,7 +1265,7 @@ def follow_method_to_dict(method: FollowMethod) -> dict[str, object]:
     return {"method": method.name, "version": method.version, "params": {name: plain_value(value) for name, value in method.params.items()}}  # noqa: E501
 
 
-def follow_method_from_dict(data: Mapping[str, object] | None) -> FollowMethod | None:
+def follow_method_from_dict(data: Mapping[str, Any] | None) -> FollowMethod | None:
     """
     Rebuild the drawing's follow method, or None when the record holds none.
     """
@@ -1271,7 +1279,7 @@ def rule_to_dict(rule: FollowRule) -> dict[str, object]:
     return asdict(rule)
 
 
-def rule_from_dict(data: Mapping[str, object] | None) -> FollowRule | None:
+def rule_from_dict(data: Mapping[str, Any] | None) -> FollowRule | None:
     """
     Rebuild a follow rule, or None when the record holds none.
     """
@@ -1285,7 +1293,7 @@ def window_to_dict(window: SuggestionWindow) -> dict[str, object]:
     return {"ended_at": window.ended_at.isoformat(), "end": window.end, "last_capture": window.last_capture}
 
 
-def window_from_dict(data: Mapping[str, object] | None) -> SuggestionWindow | None:
+def window_from_dict(data: Mapping[str, Any] | None) -> SuggestionWindow | None:
     """
     Rebuild how a suggestion's window ended, or None while it is open or in older drawings.
     """
@@ -1309,7 +1317,7 @@ def decision_to_dict(decision: FollowDecision) -> dict[str, object]:
     }
 
 
-def decision_from_dict(data: Mapping[str, object] | None) -> FollowDecision | None:
+def decision_from_dict(data: Mapping[str, Any] | None) -> FollowDecision | None:
     """
     Rebuild a follow decision through its validating constructors, or None while undecided.
     """
@@ -1317,7 +1325,8 @@ def decision_from_dict(data: Mapping[str, object] | None) -> FollowDecision | No
         return None
 
     parts = tuple(PartDecision(**part) for part in data["parts"])
-    return FollowDecision(method=data["method"], method_version=data["method_version"], rule=rule_from_dict(data["rule"]),
+    rule = cast(FollowRule, rule_from_dict(data["rule"]))
+    return FollowDecision(method=data["method"], method_version=data["method_version"], rule=rule,
                           result=data["result"], parts=parts, reason=data["reason"])
 
 
@@ -1330,14 +1339,14 @@ def reveal_scores_to_dict(scores: CaptureScores) -> dict[str, object]:
     return {"reveal": data.pop("suggestion")} | data
 
 
-def reveal_scores_from_dict(data: Mapping[str, object]) -> CaptureScores:
+def reveal_scores_from_dict(data: Mapping[str, Any]) -> CaptureScores:
     """
     Restore reveal scores, reading the reveal number from reveal.
     """
     return capture_scores_from_dict({"suggestion": data["reveal"]} | dict(data))
 
 
-def records_or_none(data: list[Mapping[str, object]] | None, convert: Callable[[Mapping[str, object]], RecordT]) -> tuple[RecordT, ...] | None:  # noqa: E501
+def records_or_none(data: list[Mapping[str, Any]] | None, convert: Callable[[Mapping[str, Any]], RecordT]) -> tuple[RecordT, ...] | None:  # noqa: E501
     """
     Convert a list of records, or return None for a drawing saved before the list existed.
     """
@@ -1375,12 +1384,12 @@ def capture_to_dict(capture: CaptureRecord) -> dict[str, object]:
     }
 
 
-def capture_from_dict(data: Mapping[str, object]) -> CaptureRecord:
+def capture_from_dict(data: Mapping[str, Any]) -> CaptureRecord:
     """
     Rebuild a capture through its validating constructor.
 
     Args:
-        data (Mapping[str, object]): Serialized capture.
+        data (Mapping[str, Any]): Serialized capture.
 
     Returns:
         CaptureRecord: The validated capture.
@@ -1412,7 +1421,7 @@ def stroke_request_to_dict(request: StrokeSuggestionRequest) -> dict[str, object
     }
 
 
-def stroke_request_from_dict(data: Mapping[str, object]) -> StrokeSuggestionRequest:
+def stroke_request_from_dict(data: Mapping[str, Any]) -> StrokeSuggestionRequest:
     """
     Rebuild a stroke suggestion request through its validating constructor.
     """
@@ -1454,12 +1463,12 @@ def stroke_suggestion_to_dict(result: StrokeSuggestion, part_colors: tuple[str, 
     }
 
 
-def stroke_suggestion_from_dict(data: Mapping[str, object]) -> tuple[StrokeSuggestion, tuple[str, ...]]:
+def stroke_suggestion_from_dict(data: Mapping[str, Any]) -> tuple[StrokeSuggestion, tuple[str, ...]]:
     """
     Rebuild a suggester's result and the overlay color of each part.
 
     Args:
-        data (Mapping[str, object]): Serialized result.
+        data (Mapping[str, Any]): Serialized result.
 
     Returns:
         tuple[StrokeSuggestion, tuple[str, ...]]: The validated result and the part colors.
@@ -1506,12 +1515,12 @@ def suggestion_to_dict(suggestion: SuggestionRecord) -> dict[str, object]:
     }
 
 
-def suggestion_from_dict(data: Mapping[str, object]) -> SuggestionRecord:
+def suggestion_from_dict(data: Mapping[str, Any]) -> SuggestionRecord:
     """
     Rebuild a suggestion through its validating constructor.
 
     Args:
-        data (Mapping[str, object]): Serialized suggestion.
+        data (Mapping[str, Any]): Serialized suggestion.
 
     Returns:
         SuggestionRecord: The validated suggestion.
@@ -1555,7 +1564,7 @@ def candidate_to_dict(candidate: CandidateRecord) -> dict[str, object]:
     }
 
 
-def candidate_from_dict(data: Mapping[str, object]) -> CandidateRecord:
+def candidate_from_dict(data: Mapping[str, Any]) -> CandidateRecord:
     """
     Restore a candidate record from JSON data.
     """
@@ -1583,7 +1592,7 @@ def lasso_to_dict(lasso: LassoRecord) -> dict[str, object]:
     }
 
 
-def lasso_from_dict(data: Mapping[str, object]) -> LassoRecord:
+def lasso_from_dict(data: Mapping[str, Any]) -> LassoRecord:
     """
     Restore a lasso record from JSON data.
     """
@@ -1625,7 +1634,7 @@ def reveal_to_dict(reveal: RevealRecord) -> dict[str, object]:
     }
 
 
-def reveal_from_dict(data: Mapping[str, object]) -> RevealRecord:
+def reveal_from_dict(data: Mapping[str, Any]) -> RevealRecord:
     """
     Restore a reveal record from JSON data.
     """
@@ -1643,14 +1652,14 @@ def reveal_from_dict(data: Mapping[str, object]) -> RevealRecord:
                         target_pixels=data.get("target_pixels"))
 
 
-def backend_or_none(data: Mapping[str, object] | None) -> BackendIdentity | None:
+def backend_or_none(data: Mapping[str, Any] | None) -> BackendIdentity | None:
     """
     Restore an optional backend identity, None when the drawing has none.
     """
     return None if data is None else backend_from_dict(data)
 
 
-def study_from_dict(data: Mapping[str, object] | None) -> DrawingStudy | None:
+def study_from_dict(data: Mapping[str, Any] | None) -> DrawingStudy | None:
     """
     Restore an optional drawing study condition from JSON data.
     """
@@ -1658,12 +1667,12 @@ def study_from_dict(data: Mapping[str, object] | None) -> DrawingStudy | None:
     return None if data is None else DrawingStudy(condition=data["condition"])
 
 
-def final_prompt_origin_from_dict(data: Mapping[str, object]) -> PromptOrigin | Unavailable | None:
+def final_prompt_origin_from_dict(data: Mapping[str, Any]) -> PromptOrigin | Unavailable | None:
     """
     Restore the final prompt origin while distinguishing null from an older missing field.
 
     Args:
-        data (Mapping[str, object]): Serialized data to decode or encode.
+        data (Mapping[str, Any]): Serialized data to decode or encode.
 
     Returns:
         PromptOrigin | Unavailable | None: Final origin, null when absent, or unavailable for older records.
@@ -1720,12 +1729,12 @@ def drawing_to_dict(record: DrawingRecord) -> dict[str, object]:
     }
 
 
-def drawing_from_dict(data: Mapping[str, object]) -> DrawingRecord:
+def drawing_from_dict(data: Mapping[str, Any]) -> DrawingRecord:
     """
     Rebuild a drawing record through the validating constructors.
 
     Args:
-        data (Mapping[str, object]): Contents of drawing.json.
+        data (Mapping[str, Any]): Contents of drawing.json.
 
     Returns:
         DrawingRecord: The validated drawing record.

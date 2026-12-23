@@ -96,8 +96,10 @@ def is_experiment_name(name: object) -> bool:
     """
     Tell whether a name follows the experiment naming rules exactly, without surrounding spaces.
     """
-    is_portable = isinstance(name, str) and bool(EXPERIMENT_NAME_PATTERN.fullmatch(name))
-    return is_portable and name.lower() not in RESERVED_EXPERIMENT_NAMES
+    if not isinstance(name, str):
+        return False
+
+    return bool(EXPERIMENT_NAME_PATTERN.fullmatch(name)) and name.lower() not in RESERVED_EXPERIMENT_NAMES
 
 
 def check_experiment_name(name: str) -> str:
@@ -289,7 +291,8 @@ class RoundRecord:
         require(self.status in list(RoundStatus), f"Round status must be complete or failed, got {self.status!r}.")
         object.__setattr__(self, "status", RoundStatus(self.status))
         require((self.status == RoundStatus.COMPLETE) == complete, "Round status must be complete exactly when it has a result.")
-        require(not complete or self.request is self.iteration.request, "A complete round's request must be its iteration's.")
+        same_request = not complete or self.iteration is None or self.request is self.iteration.request
+        require(same_request, "A complete round's request must be its iteration's.")
         require(self.started_at.utcoffset() is not None, "Round started_at must be timezone-aware.")
         require_known_source(self.source)
         require(all(math.isfinite(score) for score in self.scores.values()), "Scores must be finite numbers.")

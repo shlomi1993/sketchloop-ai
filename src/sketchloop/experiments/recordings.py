@@ -116,8 +116,9 @@ class FrameRecorder:
             number = self.frame_count + 1
             camera_path = f"camera/frame-{number:05d}.jpg"
             write_bytes_atomic(self.folder / camera_path, encode_frame_jpeg(camera, CAMERA_JPEG_QUALITY)[1])
-            sketch_path = None if sketch_png is None else f"sketch/frame-{number:05d}.png"
-            if sketch_path is not None:
+            sketch_path = None
+            if sketch_png is not None:
+                sketch_path = f"sketch/frame-{number:05d}.png"
                 write_bytes_atomic(self.folder / sketch_path, sketch_png)
 
             # Append the pair's line, so a recording cut off by a crash keeps every pair saved before it.

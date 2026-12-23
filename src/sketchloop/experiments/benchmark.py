@@ -74,7 +74,7 @@ def list_varying_settings(records: Sequence[RoundRecord]) -> tuple[str, ...]:
     """
     Name the effective controls, other than seeds, whose values differ across completed rounds.
     """
-    controls = [record.iteration.result.effective.controls for record in records]
+    controls = [record.iteration.result.effective.controls for record in records if record.iteration is not None]
     names = sorted({name for round_controls in controls for name in round_controls} - {"seeds"})
     return tuple(name for name in names if len({round_controls.get(name) for round_controls in controls}) > 1)
 

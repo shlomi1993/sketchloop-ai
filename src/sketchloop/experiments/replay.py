@@ -21,10 +21,11 @@ def rebuild_request(record: RoundRecord, capabilities: GeneratorCapabilities) ->
         GenerationRequest: The request to repeat, with every declared control set to its recorded effective value.
     """
     # Pin every control the generator declares, so changed defaults cannot leak into the rerun.
+    assert record.iteration is not None and record.request is not None, "Only a completed round is repeated."
     request, result = record.request, record.iteration.result
     effective = result.effective.controls
-    controls: dict[str, ControlValue] = {spec.name: effective[spec.name] for spec in capabilities.controls
-                                         if not isinstance(effective.get(spec.name, Unavailable("absent")), Unavailable)}
+    recorded = {spec.name: effective.get(spec.name, Unavailable("absent")) for spec in capabilities.controls}
+    controls: dict[str, ControlValue] = {name: value for name, value in recorded.items() if not isinstance(value, Unavailable)}
 
     # Candidate seeds count up from the first one, so the first seed restores them all.
     first_seed = result.candidates[0].seed
@@ -60,6 +61,7 @@ def describe_conditions(record: RoundRecord, environment: Environment) -> dict[s
     Returns:
         dict[str, object]: Value by name.
     """
+    assert record.iteration is not None, "Only a completed round has conditions to compare."
     result = record.iteration.result
     backend, effective = result.backend, result.effective
     conditions: dict[str, object] = {

@@ -199,7 +199,11 @@ def find_missing_reason(record: DrawingRecord) -> str | None:
         return NO_FINAL_FRAME_REASON
 
     final = record.captures[record.final_capture - 1]
-    return f"final frame has no canvas: {final.failure.message}" if final.canvas is None else None
+    if final.canvas is not None:
+        return None
+
+    assert final.failure is not None, "A capture without a canvas has its failure."
+    return f"final frame has no canvas: {final.failure.message}"
 
 
 def plan_export_entry(saved: SavedSession, record: DrawingRecord) -> tuple[ExportEntry, bytes | None]:
@@ -213,6 +217,7 @@ def plan_export_entry(saved: SavedSession, record: DrawingRecord) -> tuple[Expor
     Returns:
         tuple[ExportEntry, bytes | None]: Planned entry and final canvas bytes, or None when missing.
     """
+    assert record.study is not None and saved.session.name is not None, "A study drawing belongs to a named experiment."
     experiment, condition = saved.session.name, record.study.condition
     reason = find_missing_reason(record)
     final = record.captures[record.final_capture - 1] if record.final_capture else None
@@ -226,6 +231,7 @@ def plan_export_entry(saved: SavedSession, record: DrawingRecord) -> tuple[Expor
         return replace(entry, status=status), None
 
     # Read the canvas only from inside its drawing folder, and only when it still matches its recorded checksum.
+    assert canvas is not None, "A drawing with no missing reason has its final canvas."
     drawing_folder = saved.folder / f"drawing-{record.number}"
     target = drawing_folder / canvas.path
     inside = target.resolve().is_relative_to(drawing_folder.resolve())

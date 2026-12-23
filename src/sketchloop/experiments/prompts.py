@@ -144,6 +144,7 @@ def classify_prompt_origin(prompt: str, suggestion: PromptSuggestionRecord | Non
         return PromptOrigin(kind=PromptOriginKind.TYPED, prompt_suggestion=None)
 
     require(suggestion.text is not None, f"Prompt suggestion {suggestion.number} failed, so no prompt can come from it.")
+    assert suggestion.text is not None, "Checked above."
     same = prompt.strip() == suggestion.text.strip()
     return PromptOrigin(kind=PromptOriginKind.SUGGESTED if same else PromptOriginKind.EDITED, prompt_suggestion=suggestion.id)
 
@@ -181,6 +182,7 @@ def resolve_prompt_origin(prompt: str, suggestion_id: str | None, suggestions: I
         return Unavailable(missing_reason)
 
     # A suggestion shown after the use cannot have been in the box, which only a clock change could cause.
+    assert suggestion.shown_at is not None, "A shown suggestion has its time shown."
     if suggestion.shown_at > used_at:
         return Unavailable(SHOWN_LATER_REASON)
 
@@ -228,6 +230,7 @@ def check_prompt_origin(origin: PromptOrigin | Unavailable, prompt: str | None, 
 
     suggestion = find_shown_suggestion(suggestions, origin.prompt_suggestion)
     require(suggestion is not None, f"{label} names prompt suggestion {origin.prompt_suggestion}, which is not a shown one of its record.")  # noqa: E501
+    assert suggestion is not None and suggestion.shown_at is not None, "Checked above for a shown suggestion."
     number = suggestion.number
     require(suggestion.shown_at <= used_at, f"{label} names prompt suggestion {number}, shown after its prompt was used.")
     if prompt is not None:

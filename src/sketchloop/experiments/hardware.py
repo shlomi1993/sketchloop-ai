@@ -55,8 +55,8 @@ def read_windows_cpu_name() -> str | Unavailable:
 
     windows_cpu_key: Final = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
     try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, windows_cpu_key) as key:
-            value, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, windows_cpu_key) as key:  # pyright: ignore[reportAttributeAccessIssue]
+            value, _ = winreg.QueryValueEx(key, "ProcessorNameString")  # pyright: ignore[reportAttributeAccessIssue]
     except OSError:
         return Unavailable("the Windows registry has no processor name")
 

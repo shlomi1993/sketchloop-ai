@@ -7,6 +7,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime
+from typing import Any
 
 from sketchloop.domain import (SCHEMA_VERSION, BackendIdentity, Candidate, EffectiveSettings, GenerationRequest,
                                GenerationResult, Guidance, ImageRef, Iteration, SelectionEvent, Unavailable, require)
@@ -24,14 +25,14 @@ def encode_value(value: object) -> object:
     return {"unavailable": value.reason} if isinstance(value, Unavailable) else value
 
 
-def decode_value(value: object) -> object:
+def decode_value(value: Any) -> Any:
     """
     Turn {"unavailable": reason} back into Unavailable and leave other values unchanged.
     """
     return Unavailable(value["unavailable"]) if isinstance(value, dict) else value
 
 
-def parse_time(text: object) -> datetime:
+def parse_time(text: Any) -> datetime:
     """
     Parse an ISO 8601 time, rejecting values that are not text.
     """
@@ -39,12 +40,12 @@ def parse_time(text: object) -> datetime:
     return datetime.fromisoformat(text)
 
 
-def image_from_dict(data: Mapping[str, object]) -> ImageRef:
+def image_from_dict(data: Mapping[str, Any]) -> ImageRef:
     """
     Rebuild an image reference, refusing paths that leave the folder of its record.
 
     Args:
-        data (Mapping[str, object]): Serialized image reference.
+        data (Mapping[str, Any]): Serialized image reference.
 
     Returns:
         ImageRef: The validated image reference.
@@ -74,7 +75,7 @@ def request_to_dict(request: GenerationRequest) -> dict[str, object]:
     }
 
 
-def request_from_dict(data: Mapping[str, object]) -> GenerationRequest:
+def request_from_dict(data: Mapping[str, Any]) -> GenerationRequest:
     """
     Rebuild a generation request through its validating constructors.
     """
@@ -97,7 +98,7 @@ def backend_to_dict(backend: BackendIdentity) -> dict[str, object]:
     }
 
 
-def backend_from_dict(data: Mapping[str, object]) -> BackendIdentity:
+def backend_from_dict(data: Mapping[str, Any]) -> BackendIdentity:
     """
     Rebuild an adapter and model identity through its validating constructor.
     """
@@ -116,7 +117,7 @@ def effective_to_dict(effective: EffectiveSettings) -> dict[str, object]:
     }
 
 
-def effective_from_dict(data: Mapping[str, object]) -> EffectiveSettings:
+def effective_from_dict(data: Mapping[str, Any]) -> EffectiveSettings:
     """
     Rebuild effective settings, turning each unavailable value back into Unavailable.
     """
@@ -142,12 +143,12 @@ def prompt_origin_to_dict(origin: PromptOrigin | Unavailable) -> dict[str, objec
     return {"kind": origin.kind, "prompt_suggestion": origin.prompt_suggestion}
 
 
-def prompt_origin_from_dict(data: Mapping[str, object] | None) -> PromptOrigin | Unavailable:
+def prompt_origin_from_dict(data: Mapping[str, Any] | None) -> PromptOrigin | Unavailable:
     """
     Restore a prompt origin or an unavailable reason.
 
     Args:
-        data (Mapping[str, object] | None): Serialized data to decode or encode.
+        data (Mapping[str, Any] | None): Serialized data to decode or encode.
 
     Returns:
         PromptOrigin | Unavailable: Validated origin or an unavailable reason.
@@ -182,12 +183,12 @@ def prompt_suggestion_to_dict(record: PromptSuggestionRecord) -> dict[str, objec
     }
 
 
-def prompt_suggestion_from_dict(data: Mapping[str, object]) -> PromptSuggestionRecord:
+def prompt_suggestion_from_dict(data: Mapping[str, Any]) -> PromptSuggestionRecord:
     """
     Restore a recorded prompt suggestion through its validating constructor.
 
     Args:
-        data (Mapping[str, object]): Serialized data to decode or encode.
+        data (Mapping[str, Any]): Serialized data to decode or encode.
 
     Returns:
         PromptSuggestionRecord: Validated prompt suggestion record.
@@ -202,7 +203,7 @@ def prompt_suggestion_from_dict(data: Mapping[str, object]) -> PromptSuggestionR
                                   failure=failure)
 
 
-def prompt_suggestions_or_none(data: list[Mapping[str, object]] | None) -> tuple[PromptSuggestionRecord, ...] | None:
+def prompt_suggestions_or_none(data: list[Mapping[str, Any]] | None) -> tuple[PromptSuggestionRecord, ...] | None:
     """
     Restore prompt suggestions while preserving the absence of older records.
     """
@@ -233,12 +234,12 @@ def result_to_dict(result: GenerationResult) -> dict[str, object]:
     return {"backend": backend, "effective": effective, "candidates": candidates}
 
 
-def result_from_dict(data: Mapping[str, object]) -> GenerationResult:
+def result_from_dict(data: Mapping[str, Any]) -> GenerationResult:
     """
     Rebuild a generation result through its validating constructors.
 
     Args:
-        data (Mapping[str, object]): Serialized result.
+        data (Mapping[str, Any]): Serialized result.
 
     Returns:
         GenerationResult: The validated result.
@@ -296,7 +297,7 @@ def round_to_dict(record: RoundRecord) -> dict[str, object]:
     }
 
 
-def check_schema_version(data: Mapping[str, object]) -> None:
+def check_schema_version(data: Mapping[str, Any]) -> None:
     """
     Refuse a record written in a schema version this code cannot read.
     """
@@ -305,12 +306,12 @@ def check_schema_version(data: Mapping[str, object]) -> None:
         raise ExperimentRecordError(f"has schema version {version}, but this sketchloop reads {SCHEMA_VERSION}. Upgrade it.")
 
 
-def round_from_dict(data: Mapping[str, object]) -> RoundRecord:
+def round_from_dict(data: Mapping[str, Any]) -> RoundRecord:
     """
     Rebuild a round record through the validating domain constructors.
 
     Args:
-        data (Mapping[str, object]): Contents of round.json.
+        data (Mapping[str, Any]): Contents of round.json.
 
     Returns:
         RoundRecord: The validated round record.
@@ -321,7 +322,7 @@ def round_from_dict(data: Mapping[str, object]) -> RoundRecord:
     input_data, request_data, result_data = data["input"], data["request"], data["result"]
     request = request_from_dict(request_data) if request_data is not None else None
     iteration = None
-    if result_data is not None:
+    if result_data is not None and request is not None:
         iteration = Iteration(id=data["iteration_id"], parent_id=data["parent_id"], request=request,
                               result=result_from_dict(result_data))
 
@@ -364,7 +365,7 @@ def hardware_to_dict(hardware: Hardware | Unavailable) -> dict[str, object]:
     }
 
 
-def hardware_from_dict(data: Mapping[str, object]) -> Hardware | Unavailable:
+def hardware_from_dict(data: Mapping[str, Any]) -> Hardware | Unavailable:
     """
     Rebuild hardware facts, checking for a whole unavailable record first, since decode_value treats any dict as one.
     """
@@ -409,12 +410,12 @@ def session_to_dict(record: SessionRecord) -> dict[str, object]:
     }
 
 
-def session_from_dict(data: Mapping[str, object]) -> SessionRecord:
+def session_from_dict(data: Mapping[str, Any]) -> SessionRecord:
     """
     Rebuild a session record from the contents of session.json.
 
     Args:
-        data (Mapping[str, object]): Contents of session.json.
+        data (Mapping[str, Any]): Contents of session.json.
 
     Returns:
         SessionRecord: The validated session record.
