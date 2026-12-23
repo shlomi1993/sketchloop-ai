@@ -258,6 +258,24 @@ def test_the_export_appears_only_when_complete(study_runs: Path, tmp_path: Path,
     assert sorted(path.name for path in tmp_path.iterdir()) == ["export", "runs"], "No temporary folder may remain"
 
 
+def test_export_into_empty_current_directory_succeeds_and_cleans_staging(study_runs: Path, tmp_path: Path,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Exporting to Path('.') populates an empty current directory with PNGs, key, and metadata without leftover staging folders.
+    """
+    destination = tmp_path / "cwd-export"
+    destination.mkdir()
+    monkeypatch.chdir(destination)
+    result = export_study_drawings(study_runs, Path("."), make_code=make_code_sequence("CCCCCC", "DDDDDD"))
+
+    # The current directory holds the blinded PNGs, key, and export record, and no partial sibling folder remains.
+    pngs = sorted(path.name for path in (destination / DRAWINGS_FOLDER).glob("*.png"))
+    assert len(result.entries) >= 2 and pngs == ["CCCCCC.png", "DDDDDD.png"], f"Unexpected exported PNGs: {pngs}"
+    assert (destination / KEY_FILE).is_file() and (destination / EXPORT_FILE).is_file(), "Missing key or export metadata"
+    siblings = sorted(path.name for path in tmp_path.iterdir())
+    assert siblings == ["cwd-export", "runs"], f"Expected no leftover staging folder, got {siblings}"
+
+
 def insert_text_chunk(payload: bytes, text: bytes) -> bytes:
     """
     Insert a tEXt chunk with the given text into a PNG.

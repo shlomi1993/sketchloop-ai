@@ -406,6 +406,35 @@ def code_and_encode(planned: list[tuple[ExportEntry, bytes | None]],
     return tuple(entries), payloads
 
 
+def place_export_folder(temporary: Path, resolved_output: Path) -> None:
+    """
+    Move a completed staging folder into the resolved destination, preserving an empty current working directory.
+    """
+    # Removing the process's current working directory fails on POSIX and Windows, so move staged entries into it instead.
+    if resolved_output.exists() and Path.cwd().resolve() == resolved_output:
+        moved: list[Path] = []
+        try:
+            for item in temporary.iterdir():
+                target = resolved_output / item.name
+                item.rename(target)
+                moved.append(target)
+            temporary.rmdir()
+        except BaseException:
+            for target in moved:
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+                else:
+                    target.unlink(missing_ok=True)
+            raise
+
+        return
+
+    # Replace an existing empty output folder, which Windows cannot rename onto directly.
+    if resolved_output.exists():
+        resolved_output.rmdir()
+    temporary.rename(resolved_output)
+
+
 def export_study_drawings(runs_dir: Path, output: Path, *, match: str = "*",
                           make_code: Callable[[], str] = make_export_code) -> StudyExport:
     """
@@ -431,22 +460,20 @@ def export_study_drawings(runs_dir: Path, output: Path, *, match: str = "*",
         missing = "; ".join(f"{entry.experiment} drawing {entry.drawing}: {entry.reason}" for entry, _ in planned)
         raise ExportError(f"No study drawing has a usable final canvas: {missing}.")
 
-    # Write into a temporary sibling folder and rename it at the end, so a partial export never looks complete.
-    temporary = output.with_name(f"{output.name}.partial-{secrets.token_hex(4)}")
+    # Write into a temporary sibling folder and move it into place at the end, so a partial export never looks complete.
+    resolved_output = output.resolve()
+    temporary = resolved_output.with_name(f"{resolved_output.name}.partial-{secrets.token_hex(4)}")
     step = "re-encoding the drawings"
     try:
         entries, payloads = code_and_encode(planned, make_code)
         step = "creating the folder"
-        output.parent.mkdir(parents=True, exist_ok=True)
+        resolved_output.parent.mkdir(parents=True, exist_ok=True)
         temporary.mkdir()
         step = "writing the files"
         write_export(temporary, entries, payloads, build_export_record(entries, found, match))
 
-        # Replace an empty output folder, which Windows cannot rename onto.
         step = "renaming the folder"
-        if output.exists():
-            output.rmdir()
-        temporary.rename(output)
+        place_export_folder(temporary, resolved_output)
     except BaseException as error:
         # Remove the partial folder, and turn an unexpected failure into one line.
         shutil.rmtree(temporary, ignore_errors=True)

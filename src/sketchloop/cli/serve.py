@@ -5,13 +5,12 @@ The ui subcommand, which creates the backend once and serves the browser page on
 import argparse
 import faulthandler
 import os
-import shutil
 import signal
 import tempfile
 import threading
 
 from collections.abc import Generator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -168,7 +167,7 @@ def serve_settings_switch(args: argparse.Namespace) -> Generator[SettingsSwitch 
 
     current = args.settings_file.stem if args.settings_file is not None else None
     with SettingsServer(SettingsFolder(folder)) as server:
-        threading.Thread(target=server.serve_forever, name="settings-page", daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, name="settings-page", daemon=True).start()
         try:
             yield SettingsSwitch(server.folder, server.url, current, read_usable_settings)
         finally:
@@ -187,42 +186,35 @@ def serve_drawing_page(settings: Settings, console: Console, settings_switch: Se
     # Import Gradio only for this command, so the other commands start without loading it.
     from sketchloop.page.server import launch_app
 
-    # With temporary runs, keep every record in a folder deleted at exit, so trying the page never adds to the runs folder.
-    temporary_dir = Path(tempfile.mkdtemp(prefix="sketchloop-runs-")) if settings.debug.temporary_runs else None
-    if temporary_dir is not None:
-        settings = replace(settings, storage=replace(settings.storage, runs_dir=temporary_dir))
-        console.print("Runs are saved in a temporary folder that is deleted when the server stops.")
+    with ExitStack() as stack:
+        # With temporary runs, keep every record in a folder deleted at exit, so trying the page never adds to the runs folder.
+        if settings.debug.temporary_runs:
+            temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix="sketchloop-runs-", ignore_cleanup_errors=True))
+            settings = replace(settings, storage=replace(settings.storage, runs_dir=Path(temporary)))
+            console.print("Runs are saved in a temporary folder that is deleted when the server stops.")
 
-    # Start the candidate generator in the background, so its model loads while the page opens.
-    controller = make_controller(settings, console)
-    controller.generator_starter.start()
+        # Start the candidate generator in the background, so its model loads while the page opens.
+        controller = stack.enter_context(closing(make_controller(settings, console)))
+        controller.generator_starter.start()
 
-    # Tell the experimenter which stand-ins are in use before the page opens.
-    announce_study_mode(controller, console)
+        # Tell the experimenter which stand-ins are in use before the page opens.
+        announce_study_mode(controller, console)
 
-    # Start in the orientation and focus area asked for, before any drawing opens.
-    controller.set_canvas_orientation(settings.ui.orientation)
-    controller.set_focus_area(settings.ui.focus_area)
+        # Start in the orientation and focus area asked for, before any drawing opens.
+        controller.set_canvas_orientation(settings.ui.orientation)
+        controller.set_focus_area(settings.ui.focus_area)
 
-    # Stop on a terminate signal as on Ctrl+C, so the cleanup below runs and temporary runs are deleted. Only the main
-    # thread can set a handler, and the previous one comes back after serving.
-    previous_terminate = None
-    if threading.current_thread() is threading.main_thread():
-        previous_terminate = signal.getsignal(signal.SIGTERM)
-        signal.signal(signal.SIGTERM, signal.default_int_handler)
+        # Stop on a terminate signal as on Ctrl+C, so cleanup runs and temporary runs are deleted. Only the main
+        # thread can set a handler, and the previous one comes back after serving.
+        if threading.current_thread() is threading.main_thread():
+            previous_terminate = signal.getsignal(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
+            stack.callback(signal.signal, signal.SIGTERM, previous_terminate)
 
-    # Open the configured drawing, which the page shows as started, then serve until the person stops the server, and
-    # stop any runner and the candidate generator's worker even when the drawing cannot open.
-    try:
+        # Open the configured drawing, which the page shows as started, then serve until the person stops the server.
         open_configured_drawing(controller, settings.ui, console)
         launch_app(controller, page_settings=settings.ui, show_hidden_images=settings.debug.show_hidden_images,
                    show_sketching_light=settings.debug.show_sketching_light, settings_switch=settings_switch)
-    finally:
-        if previous_terminate is not None:
-            signal.signal(signal.SIGTERM, previous_terminate)
-        controller.close()
-        if temporary_dir is not None:
-            shutil.rmtree(temporary_dir, ignore_errors=True)
 
 
 def launch_ui(args: argparse.Namespace, console: Console) -> None:

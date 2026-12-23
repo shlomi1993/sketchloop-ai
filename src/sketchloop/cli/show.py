@@ -325,7 +325,8 @@ def print_prompt_versions(record: DrawingRecord, console: Console) -> None:
 
     # Single-Prompt drawings start their versions with the Initial prompt, and later drawings with an empty Guidance prompt.
     label = "Prompt"
-    if record.initial_prompt is not None and record.initial_prompt != record.prompt_versions[0].text:
+    first_version = record.prompt_versions[0].text if record.prompt_versions else None
+    if record.initial_prompt is not None and record.initial_prompt != first_version:
         console.print(f"Initial prompt: {quote_prompt(record.initial_prompt)}", markup=False, soft_wrap=True)
         label = "Guidance"
 
