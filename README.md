@@ -14,7 +14,7 @@
 
 # SketchLoop AI
 
-SketchLoop is a Python research library and local browser page for designing with a pencil, a webcam, and generative AI. A webcam watches the paper. With AI on, the person circles an area of the sketch on screen and sees a suggestion of how to continue there. SketchLoop records each drawing, so you can later check whether the person followed each suggestion.
+SketchLoop is a Python research library and local browser page for designing with a pencil, a webcam, and generative AI. A webcam watches the paper. With AI on, the person circles an area of the sketch on screen and sees a suggestion of how to continue there. SketchLoop records each drawing, so you can later check whether the person followed each suggestion, and can record the camera and the sketch view once a second for research.
 
 ```mermaid
 flowchart LR
@@ -59,13 +59,16 @@ sketchloop start --config configs/study.toml
 
 ## Using the page
 
+The sketch fills the screen, and every control sits in the sidebar beside it.
+
 1. **Experimenter:** type an experiment name such as `participant1_car`, choose With AI or Without AI, type an Initial prompt, and press **Start drawing**.
 2. **Participant:** draws on paper. With AI, they circle an area on screen to see a suggestion there.
    - **✦ Suggest** shows another suggestion in the latest circle. The button fills up as the next suggestion is prepared.
    - A left click on a piece shows the next suggestion in its place, and a right click hides it.
+   - The **Guidance prompt** steers the next suggestions once they press **Send** in its corner.
 3. **Finish:** press **Finish Drawing** to save the final sketch.
 
-The page saves the sketch every second while a drawing is open. The **?** icon on the sketch shows the current status, and problems appear in a red popup. Everything runs on your machine and is served only to 127.0.0.1. See [the study guide](docs/STUDY-GUIDE.md) for the full procedure.
+The **Camera** control under the camera view chooses **Off**, **Stream**, which shows the sketch, or **Record**, which also saves a camera frame and the sketch view each second into `runs/recordings/` while a red REC timer runs. The page saves the sketch every second while a drawing is open. The **?** icon on the sketch shows the current status, **System messages** in the sidebar names the drawing and its state, and problems appear in a red popup. Everything runs on your machine and is served only to 127.0.0.1. See [the study guide](docs/STUDY-GUIDE.md) for the full procedure.
 
 ## Commands
 
@@ -132,27 +135,17 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [call graph](docs/call-graph
 ## Development
 
 ```sh
-python scripts/check.py        # privacy guard, lint, and the sanity tests
-python scripts/check.py --all  # the same with every offline test, as the pre-push hook and CI run it
-python -m pytest -m model      # real-model tests, after downloading the weights
+python scripts/check.py           # privacy guard, lint, and the sanity tests
+python scripts/check.py --staged  # the same with only the staged files' tests, as the pre-commit hook runs it
+python scripts/check.py --all     # the same with every offline test, as the pre-push hook and CI run it
+python -m pytest -m model         # real-model tests, after downloading the weights
 ```
 
-The checks need no camera, GPU, network, or model weights. CI runs all of them on Python 3.11 and 3.12. Coding agents start from [AGENTS.md](AGENTS.md), and [PRIVACY.md](docs/PRIVACY.md) lists what must never be committed.
-
-## Project status
-
-| Task | Status |
-| --- | --- |
-| T01 to T08: capture, generation, rounds, records, page, modularity, and performance | ✅ Done |
-| T09 and T10: guided sketching and study mode | 🟡 Built, pilot pending |
-| T11: user study with five participants | ⬜ Planned |
-| T12 and T13: final documentation and contingency | ⬜ Planned |
-
-The current state and next step are in [STATUS.md](docs/STATUS.md), and the plan is in [ROADMAP.md](docs/ROADMAP.md).
+The checks need no camera, GPU, network, or model weights. CI runs all of them on Windows, macOS, and Ubuntu with Python 3.11 and 3.12. A [manual workflow](docs/DEVELOPMENT.md#windows-model-check) runs the real model and the benchmark on GitHub's Windows runner. Coding agents start from [AGENTS.md](AGENTS.md), and [PRIVACY.md](docs/PRIVACY.md) lists what must never be committed.
 
 ## Documentation
 
-[Requirements](docs/PROJECT.md) · [Architecture](docs/ARCHITECTURE.md) · [Experiment records](docs/EXPERIMENTS.md) · [Study guide](docs/STUDY-GUIDE.md) · [Development](docs/DEVELOPMENT.md) · [Decisions](docs/decisions/) · [References](docs/REFERENCES.md)
+[Status](docs/STATUS.md) · [Roadmap](docs/ROADMAP.md) · [Requirements](docs/PROJECT.md) · [Architecture](docs/ARCHITECTURE.md) · [Experiment records](docs/EXPERIMENTS.md) · [Study guide](docs/STUDY-GUIDE.md) · [Development](docs/DEVELOPMENT.md) · [Decisions](docs/decisions/) · [References](docs/REFERENCES.md)
 
 ## Troubleshooting
 
