@@ -450,11 +450,12 @@ time.sleep(60)
 """  # A turn's command that starts a helper sharing its output pipes, as Codex's tool host does
 
 
-def test_stopping_a_turn_ends_a_helper_that_holds_its_output(tmp_path: Path) -> None:
+def test_stopping_a_turn_ends_a_helper_that_holds_its_output(fake_codex: Callable) -> None:
     """
     Stopping a turn also ends the helper its command started, on every system, so reading the turn's output returns.
     """
-    codex = CodexProcess(["codex"], "test", "prompt", None, images_root=tmp_path)
+    command, _, images_root = fake_codex([WAIT_REPLY])
+    codex = CodexProcess(command, "test", "prompt", None, images_root=images_root)
     process = subprocess.Popen([sys.executable, "-c", HELPER_HOLDING_PIPES], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                text=True, start_new_session=os.name != "nt")
     try:
@@ -464,6 +465,7 @@ def test_stopping_a_turn_ends_a_helper_that_holds_its_output(tmp_path: Path) -> 
         process.communicate(timeout=20)
     finally:
         process.kill()
+        codex.close()
 
     # The output closed well before the helper's own minute ran out.
     elapsed = time.monotonic() - started

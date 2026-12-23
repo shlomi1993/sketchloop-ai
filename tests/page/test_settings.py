@@ -196,7 +196,8 @@ document.getElementById("out").textContent = JSON.stringify(out);
     chrome_args = [chrome, "--headless=new", "--disable-gpu", "--dump-dom"]
     if sys.platform.startswith("linux"):
         chrome_args.append("--no-sandbox")
-    dom = subprocess.check_output([*chrome_args, probe_path.as_uri()], text=True, stderr=subprocess.DEVNULL, timeout=20)
+    # A cold headless Chrome can take over 20 s to start on a CI runner, so allow a minute.
+    dom = subprocess.check_output([*chrome_args, probe_path.as_uri()], text=True, stderr=subprocess.DEVNULL, timeout=60)
     match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
     assert match is not None, "Expected headless Chrome probe output in DOM"
 
