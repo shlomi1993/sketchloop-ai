@@ -44,6 +44,7 @@ CAPTURE_DUE_SHARE: Final = 0.8  # An interval capture is due once this share of 
 STALE_DRAWING_MESSAGE: Final = "This drawing is no longer open. Reload the page."
 NO_INITIAL_PROMPT_MESSAGE: Final = "Enter an Initial prompt that names what you will draw, then start the drawing."
 RECORDING_FAILED_MESSAGE: Final = "Recording stopped, since a frame could not be saved: {error} Choose Record to start again."
+RECORDING_END_FAILED_MESSAGE: Final = "The recording stopped, but its end could not be saved: {error} Its saved frames are kept."
 
 
 class AppController:
@@ -591,8 +592,15 @@ class AppController:
         """
         with self._recording_lock:
             recorder, self._recorder = self._recorder, None
-        if recorder is not None:
+        if recorder is None:
+            return
+
+        # A summary that cannot be written, as on a full disk, must not stop a shutdown or a stream handler, and keeps an
+        # earlier problem, which names the first cause.
+        try:
             recorder.stop(end)
+        except (SketchLoopError, OSError) as error:
+            self.recording_problem = self.recording_problem or RECORDING_END_FAILED_MESSAGE.format(error=error)
 
     def record_frame(self, camera: np.ndarray, sketch_png: bytes | None, frame_age_seconds: float) -> bool:
         """

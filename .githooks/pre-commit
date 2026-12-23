@@ -1,6 +1,6 @@
 #!/bin/sh
-# Before every commit, run the identity check and the quick check, which runs the privacy guard, Ruff, the sanity tests, and
-# the test files of the staged changes, and refuse the commit when one fails. install.py turns this hook on.
+# Before every commit, run the identity check and the quick check, which runs the privacy guard, Ruff, and the test files of
+# the staged changes, and refuse the commit when one fails. install.py turns this hook on.
 
 python=sketchloop-ai-venv/bin/python
 [ -x "$python" ] || python=sketchloop-ai-venv/Scripts/python.exe

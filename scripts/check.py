@@ -22,6 +22,12 @@ from repository_paths import REPOSITORY_ROOT
 # Each test process takes about 4 s to import the tests, and more processes slow the tests that wait on threads.
 MAX_TEST_WORKERS = 6
 
+# Files whose tests live in a file of another name.
+TEST_FILES_BY_NAME = {
+    "install.py": "tests/test_installer.py",
+    "scripts/identity_check.py": "tests/test_git_hooks.py",
+}
+
 
 def find_test_file(name: str) -> str | None:
     """
@@ -33,14 +39,22 @@ def find_test_file(name: str) -> str | None:
     Returns:
         str | None: Repository-relative path of an existing test file, or None when no test file covers it.
     """
-    # Tests cover themselves, the page's static files have page tests, and other files have the mirrored test file.
+    # Tests cover themselves, the page's static files and modules without their own file have page tests, a few files have
+    # tests of another name, and other files have the mirrored test file.
     path = PurePosixPath(name)
-    if path.parts[0] == "tests":
+    page_tests = PurePosixPath("tests", "page", "test_ui.py")
+    if name in TEST_FILES_BY_NAME:
+        candidate = PurePosixPath(TEST_FILES_BY_NAME[name])
+    elif path.parts[0] == "tests":
         candidate = path if path.name.startswith("test_") and path.suffix == ".py" else None
     elif path.parts[:4] == ("src", "sketchloop", "page", "static"):
-        candidate = PurePosixPath("tests", "page", "test_settings.py" if path.stem == "settings" else "test_ui.py")
+        candidate = PurePosixPath("tests", "page", "test_settings.py") if path.stem == "settings" else page_tests
     elif path.parts[:2] == ("src", "sketchloop") and path.suffix == ".py":
         candidate = PurePosixPath("tests", *path.parts[2:-1], f"test_{path.stem}.py")
+
+        # Page modules without their own test file, such as status.py and tabs.py, are tested through the page tests.
+        if path.parts[2] == "page" and not (REPOSITORY_ROOT / candidate).is_file():
+            candidate = page_tests
     elif path.parts[0] == "scripts" and path.suffix == ".py":
         candidate = PurePosixPath("tests", "scripts", f"test_{path.stem}.py")
     elif path.parts[0] == ".githooks":
@@ -77,7 +91,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     tests = parser.add_mutually_exclusive_group()
     tests.add_argument("--all", action="store_true", help="run every offline test, as CI and the pre-push hook do, not only the sanity tests")  # noqa: E501
-    tests.add_argument("--staged", action="store_true", help="also run the test files of the staged changes, as the pre-commit hook does")  # noqa: E501
+    tests.add_argument("--staged", action="store_true", help="run only the test files of the staged changes instead of the sanity tests, as the pre-commit hook does")  # noqa: E501
     arguments = parser.parse_args()
 
     # Read the staged changes while Git's variables still name the index of the commit being made.
@@ -133,12 +147,19 @@ def main() -> int:
     if subprocess.run([sys.executable, "-m", "ruff", "check", "."], cwd=REPOSITORY_ROOT).returncode:
         return 1
 
-    # Run the tests last in parallel and pass their exit code through. The sanity tests and the named files run unless --all.
-    test_selection = [] if arguments.all else ["--quick", ",".join(staged_test_files)]
+    # A commit runs only the test files of its staged changes, since the pre-push hook and CI run every test.
+    if arguments.staged and not arguments.all and not staged_test_files:
+        print("No test files cover the staged changes, so no tests ran. The pre-push hook and CI run every test.")
+        return 0
+
+    # Run the tests last in parallel and pass their exit code through: every test, the staged files' tests, or the sanity tests.
+    test_selection = [] if arguments.all else staged_test_files if arguments.staged else ["--quick", ""]
     command = [sys.executable, "-m", "pytest", "-n", str(min(MAX_TEST_WORKERS, os.cpu_count() or 1)), *test_selection]
     result = subprocess.run(command, cwd=REPOSITORY_ROOT, env=make_test_environment())
-    if not arguments.all:
-        print(f"Ran the sanity tests and {len(staged_test_files)} test files of staged changes. CI and --all run every test.")
+    if arguments.staged and not arguments.all:
+        print(f"Ran {len(staged_test_files)} test files of staged changes. The pre-push hook and CI run every test.")
+    elif not arguments.all:
+        print("Ran the sanity tests. The pre-push hook and CI run every test.")
 
     return result.returncode
 

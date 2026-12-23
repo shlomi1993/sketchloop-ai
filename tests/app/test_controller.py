@@ -230,12 +230,45 @@ def test_app_records_research_frames_beside_drawings_and_stops_on_failure(tmp_pa
     assert not controller.record_frame(sheet_frame, None, 0.1), "A failed save must report no frame"
     assert "No space left" in controller.recording_problem and controller.recording_started_at is None, "Must stop with a problem"
 
+    # A summary that cannot be written either keeps the frame's error and raises nothing into the stream handler.
+    controller.start_recording()
+    monkeypatch.setattr(FrameRecorder, "_write_summary", fail)
+    assert not controller.record_frame(sheet_frame, None, 0.1), "A failed save must report no frame"
+    problem = controller.recording_problem
+    assert "a frame could not be saved" in problem, f"Expected the frame's cause, got {problem}"
+    monkeypatch.undo()
+
     # A new recording clears the problem, and closing the controller ends it as server_stopped.
     controller.start_recording()
     assert controller.recording_problem == "", "A new recording must clear the problem"
-    controller.close()
     last = sorted((tmp_path / "runs" / RECORDINGS_FOLDER).iterdir())[-1]
+    controller.close()
     assert json.loads((last / RECORDING_FILE).read_text(encoding="utf-8"))["end"] == "server_stopped", "Close must end it"
+
+
+@pytest.mark.sanity
+def test_app_close_finishes_shutdown_when_the_recording_end_cannot_be_saved(tmp_path: Path,
+                                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Closing with a recording whose summary cannot be written still saves the open drawing and releases the generator.
+    """
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
+    controller.start_drawing("p1_car", StudyCondition.NO_AI, initial_prompt="a car")
+    controller.start_recording()
+
+    def fail(*args: object, **kwargs: object) -> None:
+        """
+        Fail as a full disk would.
+        """
+        raise OSError("No space left on device.")
+
+    monkeypatch.setattr(FrameRecorder, "_write_summary", fail)
+
+    # Close goes on past the failed summary, names it for the page, and keeps the drawing saved.
+    assert controller.close(), "Close must still release the generator"
+    problem = controller.recording_problem
+    assert "end could not be saved" in problem, f"Expected the end's cause, got {problem}"
+    assert (tmp_path / "runs" / "p1_car" / "drawing-1" / "drawing.json").is_file(), "The open drawing must stay saved"
 
 
 class StoppingCandidateGenerator(FakeCandidateGenerator):
