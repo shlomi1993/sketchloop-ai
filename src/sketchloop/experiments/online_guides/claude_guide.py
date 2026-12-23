@@ -23,7 +23,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import IO, Final, Protocol
+from typing import IO, Any, ClassVar, Final, Protocol
 
 from sketchloop.domain import SketchLoopError
 from sketchloop.experiments.stores import write_json_atomic
@@ -290,7 +290,7 @@ def sample_svg_path(data: str) -> list[list[Point]]:
             return x + base_x, y + base_y
 
         # Each command adds its points and moves the pen, keeping the control point smooth curves mirror.
-        control = None
+        control, points = None, []
         if upper == "M":
             position = start = absolute(*arguments)
             subpaths.append([position])
@@ -457,7 +457,7 @@ def refine_warp(reference: np.ndarray, current: np.ndarray, start: Warp) -> tupl
     criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, TRACK_ITERATIONS, 1e-5)
     try:
         correlation, warp = cv2.findTransformECC(reference, current, start.astype(np.float32).copy(), cv2.MOTION_AFFINE,
-                                                 criteria, None, 5)
+                                                 criteria, None, 5)  # pyright: ignore[reportCallIssue, reportArgumentType]
     except cv2.error:
         return None, 0.0
 
@@ -474,12 +474,12 @@ def search_warp(reference: np.ndarray, current: np.ndarray) -> Warp:
     window = cv2.createHanningWindow((width, height), cv2.CV_32F)
     best = (-1.0, 1.0, 0.0, 0.0)
     for scale in TRACK_SCALES:
-        scaled = cv2.warpAffine(small_reference, np.float32([[scale, 0, 0], [0, scale, 0]]), (width, height))
+        scaled = cv2.warpAffine(small_reference, np.array([[scale, 0, 0], [0, scale, 0]], dtype=np.float32), (width, height))
         (shift_x, shift_y), response = cv2.phaseCorrelate(scaled, small_current, window)
         if response > best[0]:
             best = (response, scale, shift_x, shift_y)
     _, scale, shift_x, shift_y = best
-    return np.float32([[scale, 0, 2 * shift_x], [0, scale, 2 * shift_y]])
+    return np.array([[scale, 0, 2 * shift_x], [0, scale, 2 * shift_y]], dtype=np.float32)
 
 
 def track_drawing(reference: np.ndarray, current: np.ndarray, previous: Warp | None) -> Warp | None:
@@ -732,10 +732,12 @@ class ClaudeProcess:
         message = {"type": "user", "message": {"role": "user", "content": content}}
         watchdog = threading.Timer(timeout_seconds, self._process.kill)
         watchdog.start()
+        stdin, stdout = self._process.stdin, self._process.stdout
+        assert stdin is not None and stdout is not None, "The CLI was started with pipes."
         try:
-            self._process.stdin.write(json.dumps(message) + "\n")
-            self._process.stdin.flush()
-            for line in self._process.stdout:
+            stdin.write(json.dumps(message) + "\n")
+            stdin.flush()
+            for line in stdout:
                 event = json.loads(line) if line.strip().startswith("{") else {}
                 if event.get("type") == "result":
                     if event.get("is_error"):
@@ -786,8 +788,8 @@ class ClaudeGuide(Guide):
     """
     key = "claude"
     warning = CLAUDE_WARNING
-    name: str = "Claude"  # Provider name in terminal messages and thread names
-    default_model: str = CLAUDE_MODEL  # Model used unless debug.guide_model names another
+    name: ClassVar[str] = "Claude"  # Provider name in terminal messages and thread names
+    default_model: ClassVar[str] = CLAUDE_MODEL  # Model used unless debug.guide_model names another
     prompt_template: str = GUIDE_PROMPT  # Instructions shared with the turn transport
     prompt_version: str = GUIDE_PROMPT_VERSION  # Recorded instruction template identity
     timeout_seconds: float = TURN_TIMEOUT_SECONDS  # Longest wait for a turn
@@ -845,7 +847,7 @@ class ClaudeGuide(Guide):
         self._process: GuideProcess | None = None
         self._session_turns = 0
         self._color_index = 0
-        self._log: dict[str, object] = {"prompt_version": self.prompt_version, "model": model,
+        self._log: dict[str, Any] = {"prompt_version": self.prompt_version, "model": model,
                                         "command": Path(self._command[0]).name, "initial_prompt": initial_prompt,
                                         "grid": grid, "turns": [], "suggestions": {}}
         self._thread = threading.Thread(target=self._run, name=f"{self.name.lower()}-guide", daemon=True)
@@ -1050,6 +1052,7 @@ class ClaudeGuide(Guide):
         """
         Return the newest canvas flattened and shrunk, made once per canvas, with the lock held.
         """
+        assert self._newest is not None, "A turn is due only after a canvas arrived."
         if self._newest_shrunk is None or self._newest_shrunk[0] != self._newest_version:
             self._newest_shrunk = (self._newest_version, shrink_frame(flatten_shading(self._newest)))
         return self._newest_shrunk[1]
@@ -1086,6 +1089,7 @@ class ClaudeGuide(Guide):
             events, self._events = self._events, []
             self._thinking_since = self._clock()
             placed = [self._place(suggestion) for suggestion in self._suggestions.values()]
+            assert self._newest is not None, "A turn is due only after a canvas arrived."
             return self._newest, events, placed, self._guidance
 
     def _describe_turn(self, events: Sequence[str], suggestions: Sequence[GuideSuggestion], guidance: str,
@@ -1335,8 +1339,10 @@ class ClaudeGuide(Guide):
                 references, warps = dict(self._reference_maps), dict(self._warps)
 
             # Align outside the lock, so turns and the page never wait for it.
+            assert gray is not None, "A suggestion's reference map exists only after a canvas arrived."
             current = self._make_reference_map(gray)
-            found = {turn: self._track_reference(reference, current, warps.get(turn, np.float32([[1, 0, 0], [0, 1, 0]])))
+            found = {turn: self._track_reference(reference, current,
+                                                 warps.get(turn, np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)))
                      for turn, reference in references.items()}
             with self._condition:
                 kept = {turn: warp for turn, warp in found.items() if warp is not None and turn in self._reference_maps}

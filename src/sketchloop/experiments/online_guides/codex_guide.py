@@ -22,7 +22,7 @@ from contextlib import suppress
 from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from sketchloop.experiments.online_guides.claude_guide import (GUIDANCE_EVENT, MIN_SHOWN_SECONDS, RESET_EVENT,
                                                                SUGGEST_EVENT, TRACK_SCALES, ClaudeGuide, GuideError,
@@ -123,7 +123,7 @@ MAX_COMPLETION_DISTANCE_PIXELS: Final = 12.0  # Largest 95th-percentile residual
 MAX_TRACKING_DISTANCE_PIXELS: Final = 2.5  # Largest p90 source-ink distance for a visible live overlay
 PHASE_LINE: Final = "\nGuide phase: "  # Starts the line of a turn's text that names its phase
 REQUEST_EVENTS: Final = (SUGGEST_EVENT, GUIDANCE_EVENT, RESET_EVENT)  # Page events that ask for a fresh quick concept
-IDENTITY_WARP: Final = np.float32([[1, 0, 0], [0, 1, 0]])
+IDENTITY_WARP: Final = np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)
 
 
 class CodexPhase(StrEnum):
@@ -266,7 +266,7 @@ def find_sketch_placement(reference: np.ndarray, current: np.ndarray) -> np.ndar
         scores = cv2.matchTemplate(bounded, template, cv2.TM_CCORR) / np.count_nonzero(template)
         for index in np.argsort(scores, axis=None)[:2]:
             row, column = np.unravel_index(index, scores.shape)
-            warp = np.float32([[scale, 0, column - scale * left], [0, scale, row - scale * top]])
+            warp = np.array([[scale, 0, column - scale * left], [0, scale, row - scale * top]], dtype=np.float32)
             candidates.append((float(scores[row, column]), warp))
 
     # A low search score alone never permits display. Verify the original drawing's visible sharp strokes.
@@ -297,7 +297,7 @@ def track_sketch_ink(reference: np.ndarray, current: np.ndarray, previous: np.nd
 
     # Refine remaining small rotations only after removing page edges, and still require the sharp-ink check.
     maps = [cv2.GaussianBlur(ink.astype(np.float32), (0, 0), 1.0) for ink in (reference, current)]
-    candidate = track_drawing(*maps, previous)
+    candidate = track_drawing(maps[0], maps[1], previous)
     if candidate is not None and measure_tracking_distance(reference, current, candidate) <= MAX_TRACKING_DISTANCE_PIXELS:
         return candidate
 
@@ -349,7 +349,7 @@ def find_completion_translation(image: np.ndarray, source_ink: np.ndarray) -> np
         match_x, match_y = int(column + start_x), int(row + start_y)
         matched = distances[match_y:match_y + bottom - top, match_x:match_x + right - left][anchors]
         if float(np.percentile(matched, 95)) <= MAX_ALIGNMENT_DISTANCE_PIXELS:
-            return np.float32([[1, 0, left - match_x], [0, 1, top - match_y]])
+            return np.array([[1, 0, left - match_x], [0, 1, top - match_y]], dtype=np.float32)
 
     return None
 
@@ -365,7 +365,7 @@ def save_guide_bytes(path: Path, payload: bytes) -> None:
         raise GuideError("Codex images could not be saved. Check the drawing folder's permissions and free space.") from None
 
 
-def make_image_strokes(payload: bytes, canvas: np.ndarray) -> tuple[np.ndarray, dict[str, object]]:
+def make_image_strokes(payload: bytes, canvas: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
     """
     Align a generated pencil image to the paper and keep only its new strokes, as an alpha mask at the canvas size.
 
@@ -374,7 +374,7 @@ def make_image_strokes(payload: bytes, canvas: np.ndarray) -> tuple[np.ndarray, 
         canvas (np.ndarray): The grayscale paper area the image edited.
 
     Returns:
-        tuple[np.ndarray, dict[str, object]]: The new strokes' alpha mask and how the image was aligned.
+        tuple[np.ndarray, dict[str, Any]]: The new strokes' alpha mask and how the image was aligned.
     """
     # Composite transparent input onto white and normalize only the full page extent, preserving the native image separately.
     if not payload or canvas.ndim != 2 or canvas.dtype != np.uint8:
@@ -588,6 +588,7 @@ class CodexProcess:
         Read the images the CLI generated in this session since the turn started, by path.
         """
         # Read only new, regular artifacts in this CLI session, never arbitrary paths from the model's reply.
+        assert self._session is not None, "A turn names its session before its images are read."
         folder = self._images_root / self._session
         images = {}
         try:
@@ -603,12 +604,12 @@ class CodexProcess:
             raise GuideError("Generated Codex images could not be read. Check the CLI artifact folder's permissions.") from None
         return images
 
-    def ask(self, content: list[dict[str, object]], timeout_seconds: float) -> dict[str, object]:
+    def ask(self, content: list[dict[str, Any]], timeout_seconds: float) -> dict[str, object]:
         """
         Run one turn from the guide's images and text, and return its reply, generated images, and session details.
 
         Args:
-            content (list[dict[str, object]]): The gridded paper, the plain paper, and the turn's text.
+            content (list[dict[str, Any]]): The gridded paper, the plain paper, and the turn's text.
             timeout_seconds (float): Longest wait for the turn.
 
         Returns:
@@ -624,6 +625,7 @@ class CodexProcess:
         save_guide_bytes(viewed, base64.b64decode(images[0]["source"]["data"], validate=True))
         plain = base64.b64decode(images[-1]["source"]["data"], validate=True)
         gray = cv2.imdecode(np.frombuffer(plain, np.uint8), cv2.IMREAD_GRAYSCALE)
+        assert gray is not None, "The shared guide sends its paper canvas as PNG."
         left, top, right, bottom = choose_completion_box(gray)
         save_guide_bytes(reference, cv2.imencode(".png", gray[top:bottom, left:right])[1].tobytes())
         phase = text.rsplit(PHASE_LINE, 1)[-1].split("\n", 1)[0] if PHASE_LINE in text else None
@@ -700,7 +702,6 @@ class CodexGuide(ClaudeGuide):
     prompt_version = CODEX_PROMPT_VERSION
     timeout_seconds = 240.0
     plain_reference = True
-    _process: CodexProcess | None  # Current CLI session, replaced after a page action cancels it
 
     def __init__(self, command: Sequence[str], *, model: str, initial_prompt: str, canvas_size: tuple[int, int],
                  folder: Path | None, idle_seconds: float = 15.0, min_turn_seconds: float = 2.0, max_suggestions: int = 3,
@@ -770,7 +771,7 @@ class CodexGuide(ClaudeGuide):
             self._turn_revision = self._request_revision
 
             # A page action that came just as the last reply arrived cancelled its session, so this turn needs a new one.
-            if self._process is not None and self._process.is_cancelled:
+            if self._process is not None and getattr(self._process, "is_cancelled", False):
                 self._process.close()
                 self._process = None
             return turn
@@ -854,7 +855,7 @@ class CodexGuide(ClaudeGuide):
         if reference is None or self._newest is None:
             return super()._place(suggestion)
 
-        if self._tracking_version != self._newest_version:
+        if self._tracking_version != self._newest_version or self._tracking_ink is None:
             normalized = flatten_shading(self._newest)
             self._tracking_ink = find_drawing_ink(normalized)
             paper = cv2.medianBlur(normalized, 31).astype(np.int16)
@@ -949,7 +950,7 @@ class CodexGuide(ClaudeGuide):
         if result.get("cancelled"):
             entry["cancelled"] = True
 
-    def _read_reply(self, result: dict[str, object], gray: np.ndarray, number: int) -> GuideReply:
+    def _read_reply(self, result: dict[str, Any], gray: np.ndarray, number: int) -> GuideReply:
         """
         Save the turn's generated images, then read the reply, registering each image it shows onto the paper.
         """

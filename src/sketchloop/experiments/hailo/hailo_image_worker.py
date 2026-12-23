@@ -15,8 +15,9 @@ import time
 import numpy as np
 
 from pathlib import Path
+from typing import Any
 
-from hailo_platform import FormatType, HailoSchedulingAlgorithm, VDevice
+from hailo_platform import FormatType, HailoSchedulingAlgorithm, VDevice  # pyright: ignore[reportMissingImports]
 
 
 TIMEOUT_MILLISECONDS = 60000  # Longest wait for one batch on the device
@@ -72,7 +73,7 @@ def read_message() -> dict[str, np.ndarray] | None:
         return {key: data[key] for key in data.files}
 
 
-def write_message(**arrays: np.ndarray) -> None:
+def write_message(**arrays: Any) -> None:
     """
     Write one length-prefixed npz message to stdout.
     """
