@@ -24,10 +24,6 @@
 
 SketchLoop is a Python research library and local browser page for designing with a pencil, a webcam, and generative AI. A webcam watches the paper. With AI on, the person circles an area of the sketch on screen and sees a suggestion of how to continue there. SketchLoop records each drawing, so you can later check whether the person followed each suggestion, and can record the camera and the sketch view once a second for research.
 
-<p align="center">
-  <img src="assets/study-page.png" alt="The SketchLoop page with a webcam sketch of a chair, a revealed seat suggestion, and numbered notes on each control">
-</p>
-
 ```mermaid
 flowchart LR
     draw["✏️ Draw on paper"] --> cam["📷 Webcam"] --> ai["✨ Hidden AI images"] --> circle["🖱️ Circle an area"] --> show["Suggestion appears"] --> draw
@@ -73,6 +69,10 @@ sketchloop start --config configs/study.toml
 
 The sketch fills the screen, and every control sits in the sidebar beside it.
 
+<p align="center">
+  <img src="assets/study-page.png" alt="The SketchLoop page with a webcam sketch of a chair, a revealed seat suggestion, and numbered notes on each control">
+</p>
+
 1. **Experimenter:** type an experiment name such as `participant1_car`, choose With AI or Without AI, type an Initial prompt, and press **Start drawing**.
 2. **Participant:** draws on paper. With AI, they circle an area on screen to see a suggestion there.
    - **✦ Suggest** shows another suggestion in the latest circle. The button fills up as the next suggestion is prepared.
@@ -102,6 +102,10 @@ Add `--help` to any command for its options.
 Settings live in TOML files passed with `--config`. Flags override the file, and nothing is read without `--config`.
 
 Run `sketchloop config` to edit them in the browser. It shows only the settings that apply to what you choose, takes back any unsaved change, resets a section or the whole file to the defaults, and saves only files the app accepts.
+
+<p align="center">
+  <img src="assets/settings-page.png" alt="The settings page with the study file open, showing the suggestion approach and the hidden images settings">
+</p>
 
 While the app runs, **Settings** at the top of its page opens the same settings page, and loads another file without going back to the terminal. Loading starts SketchLoop again with that file, and the open tab comes back by itself. Flags given at the start still win.
 
