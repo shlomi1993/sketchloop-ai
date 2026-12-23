@@ -280,6 +280,9 @@ class SketchSession:
         stage = RoundStage.PREPROCESSING
         steps: tuple[PreprocessingStep, ...] = ()
         request, sketch_payload = None, b""
+        output: GenerationOutput | None = None
+        iteration: Iteration | None = None
+        record: RoundRecord | None = None
 
         # Run each stage, tracking the active one so a failure record names it.
         try:
@@ -311,16 +314,19 @@ class SketchSession:
             record = replace(record, timings_seconds=timings, total_seconds=measure_total())
             self.store.save_round(self.session_id, record, {})
         except Exception as error:
-            # Keep a failed record in the history even when it cannot be saved, so the attempt stays visible.
-            sketches = {raw_sketch.path: raw_payload} | ({request.sketch.path: sketch_payload} if request else {})
-            failed = draft(status=RoundStatus.FAILED, steps=steps, request=request, iteration=None, timings_seconds=timings,
-                           total_seconds=measure_total(), evaluator=None, score_details={}, scores={}, selection=None,
-                           failure=describe_failure(stage, error))
+            # Keep a failed record in the history even when it cannot be saved, so the attempt stays visible. A round that
+            # failed after generating keeps its images, settings, and seeds, and the scores when scoring finished.
+            files = {raw_sketch.path: raw_payload} | ({request.sketch.path: sketch_payload} if request else {})
+            files |= dict(output.payloads) if output is not None and iteration is not None else {}
+            failed = draft(status=RoundStatus.FAILED, steps=steps, request=request, iteration=iteration, timings_seconds=timings,
+                           total_seconds=measure_total(), evaluator=record.evaluator if record else None,
+                           score_details=record.score_details if record else {}, scores=record.scores if record else {},
+                           selection=None, failure=describe_failure(stage, error))
             self.records.append(failed)
 
-            # Save the failed record and the sketches made so far, keeping the stage's own error if that save fails too.
+            # Save the failed record and the files made so far, keeping the stage's own error if that save fails too.
             try:
-                self.store.save_round(self.session_id, failed, sketches)
+                self.store.save_round(self.session_id, failed, files)
             except StoreError as store_error:
                 error.add_note(f"The failed round was not saved either: {store_error}")
             raise

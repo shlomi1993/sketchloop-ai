@@ -20,7 +20,7 @@ from sketchloop.cli import main
 from sketchloop.cli.show import CANDIDATES_NOT_RECORDED
 from sketchloop.domain import Guidance, SketchSource
 from sketchloop.drawing import GuidedDrawing
-from sketchloop.evaluation import Evaluator
+from sketchloop.evaluation import EvaluationError, Evaluator
 from sketchloop.experiments import (CandidateEvent, CandidateEventKind, DrawingStudy, FolderStore, RevealRecord, RevealRequest,
                                     StudyCondition)
 from sketchloop.preprocessing import decode_grayscale
@@ -79,6 +79,32 @@ def test_show_prints_round_timings_scores_and_older_records(tmp_path: Path, caps
     assert "Hardware: unavailable (recorded before hardware was tracked)" in older, "Missing hardware must be named"
     assert "Generator setup: unavailable (recorded before generator setup was timed)" in older, "Missing setup must be named"
     assert "Recorded by an older sketchloop: generation may include the model load" in older, "An older round must get the note"
+
+
+@pytest.mark.sanity
+def test_show_prints_the_images_a_round_kept_after_failing_evaluation(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                                                                      constant_evaluator: Evaluator,
+                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    show prints a round that failed in evaluation with its failure, then the backend, settings, and kept candidates.
+    """
+    def fail_to_score(*arguments: object) -> None:
+        """
+        Fail as a broken evaluator would.
+        """
+        raise EvaluationError("synthetic scoring failure")
+
+    raw_sketch, raw_payload = load_sketch_file(EXAMPLE_SKETCH)
+    monkeypatch.setattr(constant_evaluator, "evaluate", fail_to_score)
+    session = SketchSession(FakeGenerator(), FolderStore(tmp_path / "runs"), constant_evaluator)
+    with pytest.raises(EvaluationError):
+        session.run_round(raw_sketch, raw_payload, Guidance(prompt="chair"), source=SketchSource.FILE, seed=7)
+    output = show_text(session.folder, capsys)
+
+    # The failure comes first, then what the round generated, which nobody selected.
+    assert "Failed during evaluation: EvaluationError: synthetic scoring failure" in output, f"Missing failure in {output}"
+    assert "Backend: sketchloop.fake" in output and "candidates/candidate-1.png" in output, f"Missing kept result in {output}"
+    assert "Selection: not recorded" in output, f"Expected no selection in {output}"
 
 
 def capture_webcam_frame(frame: np.ndarray) -> CapturedSketch:

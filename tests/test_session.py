@@ -259,6 +259,11 @@ def test_session_runs_with_substituted_components(tmp_path: Path, constant_evalu
     assert files_by_round[1] == [*candidates, "sketch-raw.png", "sketch.png"], f"Unexpected round 1 files {files_by_round[1]}"
     assert files_by_round[3] == [candidates[0], "sketch-raw.png"], f"Unexpected raw round files {files_by_round[3]}"
     assert files_by_round[4] == ["sketch-raw.png", "sketch.png"], f"Unexpected failed round files {files_by_round[4]}"
+
+    # Round 2, whose record save failed after scoring, keeps its candidate, its scores, and the evaluator that gave them.
+    assert files_by_round[2] == [candidates[0], "sketch-raw.png", "sketch.png"], f"Unexpected files {files_by_round[2]}"
+    assert records[2].iteration is not None and list(records[2].scores.values()) == [0.5], f"Bad kept result {records[2]}"
+    assert records[2].evaluator == "ConstantEvaluator", f"Expected the evaluator kept, got {records[2].evaluator}"
     assert store.files[(session_id, 1, "sketch-raw.png")] == raw_payload, "The raw sketch must be kept byte for byte"
 
     # Nothing has a folder, and nothing is written to disk.

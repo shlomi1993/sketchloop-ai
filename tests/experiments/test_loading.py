@@ -5,16 +5,16 @@ Tests that saved sessions load back unchanged and that damaged records are refus
 import json
 import pytest
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from repository_paths import EXAMPLE_SKETCH
 from sketchloop.backends.fake import FakeGenerator
 from sketchloop.capture import load_sketch_file
-from sketchloop.domain import (Guidance, SketchSource, Unavailable, UnsupportedConfigurationError, record_no_selection,
-                               select_candidates)
-from sketchloop.evaluation import Evaluator
+from sketchloop.domain import (Candidate, GenerationRequest, Guidance, SketchSource, Unavailable, UnsupportedConfigurationError,
+                               record_no_selection, select_candidates)
+from sketchloop.evaluation import EvaluationError, Evaluator
 from sketchloop.experiments import (MISSING_FRAME_AGE_REASON, MISSING_HARDWARE_REASON, MISSING_SETUP_REASON,
                                     MISSING_TOTAL_REASON, ORIGIN_NOT_RECORDED, BenchmarkPlan, ExperimentRecordError, FolderStore,
                                     PromptOrigin, PromptSuggestionRecord, drawing_from_dict)
@@ -89,6 +89,78 @@ def test_records_round_trip(tmp_path: Path) -> None:
     assert all(isinstance(value, str | Unavailable) for value in versions), f"Unexpected versions {versions}"
 
 
+class BrokenEvaluator(Evaluator):
+    """
+    An evaluator whose chosen step raises until it is repaired.
+    """
+
+    def __init__(self, broken_step: str) -> None:
+        """
+        Break the named step: load, evaluate, or describe_scores.
+        """
+        self.broken_step: str | None = broken_step
+
+    def _check(self, step: str) -> None:
+        """
+        Raise when the step is the broken one.
+        """
+        if step == self.broken_step:
+            raise EvaluationError(f"synthetic {step} failure")
+
+    def load(self) -> None:
+        """
+        Load nothing, unless loading is broken.
+        """
+        self._check("load")
+
+    def evaluate(self, candidates: Sequence[Candidate], payloads: Mapping[str, bytes],
+                 request: GenerationRequest) -> dict[str, float]:
+        """
+        Score every candidate 0.5, unless scoring is broken.
+        """
+        self._check("evaluate")
+        return {candidate.id: 0.5 for candidate in candidates}
+
+    def describe_scores(self) -> Mapping[str, str]:
+        """
+        Describe the scores, unless describing them is broken.
+        """
+        self._check("describe_scores")
+        return {"meaning": "synthetic"}
+
+
+@pytest.mark.sanity
+@pytest.mark.parametrize("broken_step", ["load", "evaluate", "describe_scores"])
+def test_round_failing_in_evaluation_keeps_its_images_and_lineage(tmp_path: Path, broken_step: str) -> None:
+    """
+    A round whose evaluator fails after generating keeps its images, settings, and seeds, and the next round still loads.
+    """
+    raw_sketch, raw_payload = load_sketch_file(EXAMPLE_SKETCH)
+    evaluator = BrokenEvaluator(broken_step)
+    session = SketchSession(FakeGenerator(), FolderStore(tmp_path), evaluator)
+    with pytest.raises(EvaluationError):
+        session.run_round(raw_sketch, raw_payload, Guidance(prompt="chair"), source=SketchSource.FILE, n_candidates=2, seed=7)
+    evaluator.broken_step = None
+    session.run_round(raw_sketch, raw_payload, Guidance(prompt="lamp"), source=SketchSource.FILE, seed=3)
+    saved = load_saved(session)
+    failed, complete = saved.rounds
+
+    # The failed round names the evaluation stage and keeps the iteration it generated, with its seeds and settings.
+    assert failed.status == "failed" and failed.failure.stage == "evaluation", f"Expected an evaluation failure, got {failed}"
+    assert failed.iteration == session.records[0].iteration, "The kept iteration must load unchanged"
+    seeds = [candidate.seed for candidate in failed.iteration.result.candidates]
+    assert seeds == [7, 8] and failed.iteration.result.effective.prompt == "chair", f"Unexpected kept result {failed.iteration}"
+    assert failed.scores == {} and failed.evaluator is None, f"A failed evaluation keeps no scores, got {failed.scores}"
+
+    # Both rounds' files match their checksums, including the failed round's candidates.
+    candidates = sorted(path.name for path in (session.folder / "round-1" / "candidates").iterdir())
+    assert candidates == ["candidate-1.png", "candidate-2.png"], f"Expected the failed round's candidates, got {candidates}"
+    assert saved.problems == () and saved.checked_files == 7, f"All files must match: {saved.problems}"
+
+    # The next round completes and links to no earlier round, since the failed round is no parent.
+    assert complete.status == "complete" and complete.iteration.parent_id is None, f"Unexpected lineage {complete.iteration}"
+
+
 @pytest.mark.sanity
 def test_damaged_candidates_listed(tmp_path: Path) -> None:
     """
@@ -108,15 +180,20 @@ def test_damaged_candidates_listed(tmp_path: Path) -> None:
     assert problems == expected, f"Expected one problem per damaged file, got {problems}"
 
 
+GENERATION_FAILURE: Final = {"stage": "generation", "error": "E", "message": "m"}  # A failure before any image was made
+
+
 @pytest.mark.parametrize(("file_name", "edit", "message"), [
     ("round-1/round.json", lambda data: data["input"]["raw_sketch"].update(path="../x.png"), "outside its folder"),
     ("session.json", lambda data: data.update(schema_version=2), "schema version 2"),
     ("round-2/round.json", lambda data: data.update(parent_id="0" * 32), "does not link to round-1"),
     ("round-1/round.json", lambda data: data["evaluation"].update(scores={"x": float("nan")}), "finite"),
-], ids=["path-traversal", "schema-version", "broken-lineage", "non-finite-score"])
+    ("round-1/round.json", lambda data: data.update(status="failed", failure=GENERATION_FAILURE), "failed after generating"),
+], ids=["path-traversal", "schema-version", "broken-lineage", "non-finite-score", "result-before-generation"])
 def test_invalid_records_rejected(tmp_path: Path, file_name: str, edit: Callable[[dict], None], message: str) -> None:
     """
-    A path outside the folder, an unknown schema, broken lineage, or a non-finite score refuses to load.
+    A path outside the folder, an unknown schema, broken lineage, a non-finite score, or a result kept by a round that failed
+    before generating refuses to load.
     """
     session = run_two_rounds(tmp_path)
     record_file = session.folder / file_name

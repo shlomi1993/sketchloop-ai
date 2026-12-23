@@ -60,6 +60,9 @@ class RoundStage(StrEnum):
     SAVING = "saving"
 
 
+RESULT_KEEPING_STAGES: Final = (RoundStage.EVALUATION, RoundStage.SAVING)  # Failed stages that come after generation
+
+
 class RoundStatus(StrEnum):
     """
     Whether a round produced candidates or failed.
@@ -271,10 +274,10 @@ class RoundRecord:
     rotation: int  # Clockwise rotation in degrees applied before preprocessing
     steps: tuple[PreprocessingStep, ...]  # Preprocessing steps applied, empty with --raw
     request: GenerationRequest | None  # What was asked, None when preprocessing failed
-    iteration: Iteration | None  # Request, result, and parent link, None when the round failed
+    iteration: Iteration | None  # Request, result, and parent link, None when the round failed before generating
     timings_seconds: Mapping[str, float]  # Duration by stage, holding only stages that ran and were timed
     total_seconds: float | Unavailable  # Capture time plus wall time of run_round until the files were saved
-    evaluator: str | None  # Evaluator class name, None when the round failed
+    evaluator: str | None  # Evaluator class name, None when the round failed before scoring finished
     score_details: Mapping[str, str]  # Model, revision, and meaning of the scores, empty when the evaluator gave none
     scores: Mapping[str, float]  # Score by candidate ID
     selection: SelectionEvent | None  # The person's choice, None when not recorded
@@ -286,13 +289,17 @@ class RoundRecord:
         """
         Validate and normalize the round record fields.
         """
-        # A complete round has an iteration built from its request, and a failed one has only the failure.
-        complete = self.iteration is not None and self.failure is None
+        # A complete round has an iteration built from its request and no failure. A failed round keeps an iteration only
+        # when it failed after generating, so its images and settings stay inspectable.
         require(self.status in list(RoundStatus), f"Round status must be complete or failed, got {self.status!r}.")
         object.__setattr__(self, "status", RoundStatus(self.status))
-        require((self.status == RoundStatus.COMPLETE) == complete, "Round status must be complete exactly when it has a result.")
-        same_request = not complete or self.iteration is None or self.request is self.iteration.request
-        require(same_request, "A complete round's request must be its iteration's.")
+        complete = self.status == RoundStatus.COMPLETE
+        require(complete == (self.failure is None), "Round status must be failed exactly when it has a failure.")
+        require(not complete or self.iteration is not None, "A complete round must have its iteration.")
+        kept = self.failure is None or self.failure.stage in RESULT_KEEPING_STAGES
+        require(self.iteration is None or kept, "Only a round that failed after generating may keep its iteration.")
+        same_request = self.iteration is None or self.request is self.iteration.request
+        require(same_request, "A round's request must be its iteration's.")
         require(self.started_at.utcoffset() is not None, "Round started_at must be timezone-aware.")
         require_known_source(self.source)
         require(all(math.isfinite(score) for score in self.scores.values()), "Scores must be finite numbers.")

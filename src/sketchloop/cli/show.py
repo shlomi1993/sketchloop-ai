@@ -137,10 +137,10 @@ def print_session_header(saved: SavedSession, console: Console) -> None:
 
 def print_candidates(record: RoundRecord, console: Console) -> None:
     """
-    Print a completed round's candidates with seed, score, selected mark, and image path.
+    Print a round's candidates with seed, score, selected mark, and image path.
 
     Args:
-        record (RoundRecord): Completed round.
+        record (RoundRecord): Round that generated its candidates.
         console (Console): Console used for output.
     """
     table = Table()
@@ -149,7 +149,7 @@ def print_candidates(record: RoundRecord, console: Console) -> None:
 
     # Mark the selected candidates and show a score only where the evaluator gave one.
     selected_ids = record.selection.selected_candidate_ids if record.selection else ()
-    assert record.iteration is not None, "A completed round has its iteration."
+    assert record.iteration is not None, "A round that generated has its iteration."
     for candidate in record.iteration.result.candidates:
         score = record.scores.get(candidate.id)
         table.add_row(str(candidate.index + 1), format_value(candidate.seed), "" if score is None else f"{score:.3f}",
@@ -191,9 +191,10 @@ def print_round_record(record: RoundRecord, console: Console) -> None:
     if record.failure is not None:
         failure = record.failure
         console.print(f"Failed during {failure.stage}: {failure.error}: {failure.message}", style="red", markup=False)
-        return
+        if record.iteration is None:
+            return
 
-    # Show the backend, the settings it used, the candidates, and the selection.
+    # Show the backend, the settings it used, the candidates, and the selection, also of a round that failed after generating.
     assert record.iteration is not None, "A round without a failure has its iteration."
     backend = record.iteration.result.backend
     model = format_value(backend.model_id)

@@ -17,7 +17,7 @@ The proposed on-disk records (`session.json` and `round.json`), loading checks, 
 | Candidates | Stable IDs, output artifact references/checksums, per-candidate generation metadata |
 | Evaluation | Evaluator identity/version/configuration, scores and meaning, filter decisions, or explicit absence of evaluation |
 | Selection | Selected candidate IDs or explicit no-selection, iteration link, event time; separate from automated ranking |
-| Failure | Failed stage, sanitized error category, completion state, retained partial artifacts; no credentials or raw private paths |
+| Failure | Failed stage, sanitized error category, completion state, retained partial artifacts; no credentials or raw private paths. A round that fails in evaluation or saving keeps its iteration, candidates, effective settings, and seeds, and its scores when scoring finished |
 
 Record unavailable values as unavailable with a reason; do not fabricate seeds, versions, or timings. Requested configuration and effective configuration can differ and must remain distinguishable. Capture only environment details that matter; omit usernames, machine names, home directories, and credentials.
 

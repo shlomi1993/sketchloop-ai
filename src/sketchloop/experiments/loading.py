@@ -13,7 +13,8 @@ from typing import Final, TypeVar
 from sketchloop.domain import ImageRef
 from sketchloop.experiments.drawings import DRAWING_FILE, DrawingRecord, drawing_from_dict, list_drawing_images
 from sketchloop.experiments.prompts import PromptOrigin, PromptSuggestionStatus
-from sketchloop.experiments.records import ROUND_FILE, SESSION_FILE, ExperimentRecordError, RoundRecord, SavedSession
+from sketchloop.experiments.records import (ROUND_FILE, SESSION_FILE, ExperimentRecordError, RoundRecord, RoundStatus,
+                                            SavedSession)
 from sketchloop.experiments.serialization import round_from_dict, session_from_dict
 
 
@@ -177,11 +178,12 @@ def load_rounds(folder: Path) -> tuple[list[RoundRecord], list[str], int]:
         if record.iteration is not None and record.iteration.parent_id != parent_id:
             raise ExperimentRecordError(f"round-{number} does not link to round-{number - 1}. The records were edited or mixed.")
 
-        # Verify the files, then remember this round as the parent of the next complete one.
+        # Verify the files, then remember a complete round as the parent of the next one, since a failed round's kept iteration
+        # links to the previous complete round but is no parent itself.
         round_problems, round_matched = verify_round_files(record, round_folder)
         problems += round_problems
         matched += round_matched
-        parent_id = record.iteration.id if record.iteration else parent_id
+        parent_id = record.iteration.id if record.iteration and record.status == RoundStatus.COMPLETE else parent_id
         rounds.append(record)
 
     return rounds, problems, matched

@@ -69,7 +69,7 @@ def rebuild_request(record: RoundRecord, capabilities: GeneratorCapabilities) ->
 def compare_rounds(original: SavedSession, round_number: int, rerun: SavedSession) -> RerunComparison
 ```
 
-All records are frozen keyword-only dataclasses. Invariants: `status == "complete"` exactly when `iteration` is set and `failure` is None, `request is iteration.request` when complete, and selection IDs belong to the iteration. From-dict functions rebuild domain records through their constructors, so existing invariants run on load. `write_json_atomic` writes `<name>.tmp` in the same folder, flushes and fsyncs, then calls `os.replace`.
+All records are frozen keyword-only dataclasses. Since [the amendment to ADR 0011](../decisions/0011-session-records-and-subcommands.md#amendment-failed-rounds-keep-what-they-generated), a round that failed in evaluation or saving also keeps its iteration. Invariants: `status == "complete"` exactly when `iteration` is set and `failure` is None, `request is iteration.request` when complete, and selection IDs belong to the iteration. From-dict functions rebuild domain records through their constructors, so existing invariants run on load. `write_json_atomic` writes `<name>.tmp` in the same folder, flushes and fsyncs, then calls `os.replace`.
 
 Write order in `SketchSession`: `session.json` before the first round, then per round the artifacts, then `round.json` with a null selection. `record_selection` replaces that `round.json` once with the selection. This is the only rewrite. A crash keeps every earlier round. On an exception during preprocessing, generation, or evaluation the session saves the raw sketch and a failed `round.json`, then re-raises.
 
