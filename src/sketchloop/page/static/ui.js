@@ -1,4 +1,4 @@
-// Start the webcam stream on load and whenever it is shown again, since Gradio cannot do it itself.
+// Run the page's browser side: the camera's stream, the theme, the sidebar, the lasso, and the status popups.
 window.sketchloop = {
     // Apply Gradio's dark class to the whole document and keep native controls in the same color scheme.
     applyTheme(theme) {
@@ -103,16 +103,61 @@ window.sketchloop = {
         });
     },
 
-    // Press Gradio's grant and record controls until the stream runs. Recheck the selectors after Gradio upgrades.
-    startWebcam(attemptsLeft = 80) {
-        const webcam = document.getElementById("webcam");
-        if (!webcam || webcam.querySelector('[title="stop recording"]')) return;
+    // Press Gradio's hidden grant or record control once, then wait before pressing again, longer after a grant, so the
+    // permission prompt is not asked for twice. Recheck the selectors after Gradio upgrades.
+    startWebcam(webcam) {
+        if (Date.now() < (this.webcamWaitUntil ?? 0)) return;
 
-        // Wait longer after a grant, so the permission prompt is not asked for twice.
         const grant = webcam.querySelector('[title="grant webcam access"] button');
         const record = webcam.querySelector('[title="start recording"]')?.closest("button");
         (grant ?? record)?.click();
-        if (attemptsLeft > 0) setTimeout(() => this.startWebcam(attemptsLeft - 1), grant ? 1000 : 250);
+        this.webcamWaitUntil = Date.now() + (grant ? 1500 : 600);
+    },
+
+    // Name what each Camera choice does on hover.
+    cameraModeTips: {
+        Off: "Nothing streamed or saved",
+        Stream: "Preprocess and show the sketch",
+        Record: "Stream and save frames for research",
+    },
+
+    // Keep the browser's stream in step with the Camera control: streaming on Stream and Record, started again when the
+    // browser drops it, and stopped on Off. Record also shows a badge with the time since the recording started.
+    syncCameraMode() {
+        const webcam = document.getElementById("webcam");
+        const control = document.getElementById("camera-mode");
+        if (!webcam?.offsetParent || !control) return;
+
+        control.querySelectorAll("label").forEach(label => {
+            const tip = this.cameraModeTips[label.querySelector("input")?.value];
+            if (tip && label.title !== tip) label.title = tip;
+        });
+        const mode = control.querySelector("input:checked")?.value ?? "Off";
+        const stop = webcam.querySelector('[title="stop recording"]')?.closest("button");
+        if (mode !== "Off" && !stop) this.startWebcam(webcam);
+        if (mode === "Off" && stop) stop.click();
+        this.showRecordingBadge(webcam, control, mode);
+    },
+
+    // ui.py marks the control with the recording's start in Unix seconds, which a reload or another tab shares.
+    showRecordingBadge(webcam, control, mode) {
+        const mark = [...control.classList].find(name => name.startsWith("recording-since-"));
+        const since = Number(mark?.slice("recording-since-".length));
+        let badge = webcam.querySelector(".rec-badge");
+        if (mode !== "Record" || !since) {
+            badge?.remove();
+            return;
+        }
+
+        if (!badge) {
+            badge = document.createElement("div");
+            badge.className = "rec-badge";
+            webcam.style.position = "relative";
+            webcam.appendChild(badge);
+        }
+        const seconds = Math.max(0, Math.floor(Date.now() / 1000 - since));
+        const pad = value => String(value).padStart(2, "0");
+        badge.textContent = `REC ${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
     },
 
     // Keep a lasso layer over the sketch image only while ui.py marks the view with the lasso class.
@@ -672,14 +717,10 @@ window.sketchloop = {
         }).observe(document.body, {subtree: true, childList: true, characterData: true});
     },
 
-    // Start the stream each time the webcam input becomes visible, including the first time, unless the page settings
-    // leave recording to the person.
+    // Follow the Camera control and the page's other state on one timer.
     watchWebcam() {
-        let wasVisible = false;
         setInterval(() => {
-            const isVisible = Boolean(document.getElementById("webcam")?.offsetParent);
-            if (isVisible && !wasVisible && window.sketchloopAutostartRecord !== false) this.startWebcam();
-            wasVisible = isVisible;
+            this.syncCameraMode();
             this.syncThemeControls();
             this.syncSidebarControls();
             this.syncSettingsMenu();

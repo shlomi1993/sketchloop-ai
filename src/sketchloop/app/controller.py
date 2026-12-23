@@ -7,6 +7,7 @@ import threading
 
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import Final
 
@@ -24,6 +25,7 @@ from sketchloop.evaluation import Evaluator
 from sketchloop.experiments import (SETUP_NOT_MEASURED_REASON, SETUP_REUSED_REASON, CandidateEvent, DrawingEnd,
                                     DrawingStudy, ExperimentStore, StudyCondition,
                                     check_experiment_name)
+from sketchloop.experiments.recordings import FrameRecorder, RecordingEnd
 from sketchloop.follow import AlignedStrokeFollowDetector, FollowDetector
 from sketchloop.generation import Generator
 from sketchloop.guide import GuideFactory
@@ -41,6 +43,7 @@ DEFAULT_SAVE_INTERVAL_SECONDS: Final = 2.0
 CAPTURE_DUE_SHARE: Final = 0.8  # An interval capture is due once this share of the interval passed, so timer jitter skips none
 STALE_DRAWING_MESSAGE: Final = "This drawing is no longer open. Reload the page."
 NO_INITIAL_PROMPT_MESSAGE: Final = "Enter an Initial prompt that names what you will draw, then start the drawing."
+RECORDING_FAILED_MESSAGE: Final = "Recording stopped, since a frame could not be saved: {error} Choose Record to start again."
 
 
 class AppController:
@@ -108,6 +111,9 @@ class AppController:
         self.frames = FrameHolder()  # The held sheet, the newest frame, and the latest frame's canvas
         self.focus_area: FocusArea | None = None  # Area of the turned frame the next drawing looks for the sheet in, None for all
         self.generation_paused = False  # Whether the person paused generating suggestion images
+        self._recorder: FrameRecorder | None = None  # The research recording being saved, None while none is
+        self._recording_lock = threading.Lock()
+        self.recording_problem = ""  # Why the last recording stopped on its own, empty until one fails
         self.session = SketchSession(generator, store, evaluator, preprocessor=preprocessor,
                                      generator_setup_seconds=generator_setup_seconds)
 
@@ -531,6 +537,7 @@ class AppController:
             bool: True when every background worker stopped and the candidate generator was closed safely.
         """
         drawing = self._find_open_drawing()
+        self.stop_recording(RecordingEnd.SERVER_STOPPED)
         self._observer.shutdown(wait=True)
         self._close_suggestions(keep_drops=drawing is not None)
         stopped_safely = False
@@ -551,6 +558,67 @@ class AppController:
             if stopped_safely:
                 self.candidate_generator.close()
         return stopped_safely
+
+    @property
+    def recording_started_at(self) -> datetime | None:
+        """
+        Return when the research recording being saved started, or None while none is.
+        """
+        recorder = self._recorder
+        return None if recorder is None else recorder.started_at
+
+    def start_recording(self) -> datetime:
+        """
+        Start a research recording of the camera and the sketch view, or keep the one already running.
+
+        Returns:
+            datetime: When the recording started, in UTC.
+        """
+        # A recording needs a runs folder for its files.
+        root = self.store.root
+        if root is None:
+            raise SketchLoopError(NO_FILES_MESSAGE)
+
+        with self._recording_lock:
+            if self._recorder is None:
+                self._recorder = FrameRecorder(root)
+                self.recording_problem = ""
+            return self._recorder.started_at
+
+    def stop_recording(self, end: RecordingEnd = RecordingEnd.STOPPED) -> None:
+        """
+        End the research recording being saved, doing nothing while none is.
+        """
+        with self._recording_lock:
+            recorder, self._recorder = self._recorder, None
+        if recorder is not None:
+            recorder.stop(end)
+
+    def record_frame(self, camera: np.ndarray, sketch_png: bytes | None, frame_age_seconds: float) -> bool:
+        """
+        Offer a camera frame and the sketch view sent with it to the research recording, which keeps one pair per second.
+
+        Args:
+            camera (np.ndarray): Camera frame in BGR order, as the browser sent it.
+            sketch_png (bytes | None): Sketch view's PNG as sent to the page, or None when no paper was found.
+            frame_age_seconds (float): Seconds since the camera frame arrived.
+
+        Returns:
+            bool: Whether the pair was saved, False while no recording runs or before the next pair is due.
+        """
+        recorder = self._recorder
+        if recorder is None:
+            return False
+
+        # Name the open drawing, so the recording can be joined with its records, and stop a recording that cannot save.
+        drawing = self._find_open_drawing()
+        shown = None if drawing is None else (self.session.name, drawing.record.number)
+        try:
+            return recorder.record(camera, sketch_png, frame_age_seconds=frame_age_seconds, drawing=shown)
+        except (SketchLoopError, OSError) as error:
+            self.recording_problem = RECORDING_FAILED_MESSAGE.format(error=error)
+            self.stop_recording(RecordingEnd.FAILED)
+            return False
 
     def record_drawing_capture(self, frame: FrameInput | None) -> CaptureView | None:
         """

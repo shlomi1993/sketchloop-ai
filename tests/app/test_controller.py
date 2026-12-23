@@ -29,6 +29,7 @@ from sketchloop.domain import SketchLoopError
 from sketchloop.experiments import (CandidateEventKind, DrawingEnd, DrawingRecord, ExperimentNameTakenError, FolderStore,
                                     LassoStatus, PromptOrigin, PromptOriginKind, RevealRequest, StoreError, StudyCondition,
                                     WindowEnd, load_session)
+from sketchloop.experiments.recordings import FRAMES_FILE, RECORDING_FILE, RECORDINGS_FOLDER, FrameRecorder
 from sketchloop.preprocessing import decode_grayscale
 
 
@@ -191,6 +192,50 @@ def test_app_no_ai_drawing_refuses_ai_help(tmp_path: Path, sheet_frame: np.ndarr
     typed = PromptOrigin(kind=PromptOriginKind.TYPED, prompt_suggestion=None)
     final = (drawing.final_prompt, drawing.final_prompt_origin)
     assert final == ("a fast car", typed), f"Expected the typed final prompt, got {final}"
+
+
+@pytest.mark.sanity
+def test_app_records_research_frames_beside_drawings_and_stops_on_failure(tmp_path: Path, sheet_frame: np.ndarray,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A recording keeps frames inside and outside drawings, ends as stopped or server_stopped, and stops when saving fails.
+    """
+    controller = AppController(FakeGenerator(), FolderStore(tmp_path / "runs"))
+    started_at = controller.start_recording()
+
+    # Recording again keeps the running recording, and a frame outside a drawing names none.
+    assert controller.start_recording() == started_at == controller.recording_started_at, "Record must keep its recording"
+    assert controller.record_frame(sheet_frame, None, 0.1), "The first frame of a recording must be saved"
+    folder = next((tmp_path / "runs" / RECORDINGS_FOLDER).iterdir())
+    controller.stop_recording()
+    summary = json.loads((folder / RECORDING_FILE).read_text(encoding="utf-8"))
+    line = json.loads((folder / FRAMES_FILE).read_text(encoding="utf-8"))
+    assert summary["end"] == "stopped" and line["drawing"] is None, f"Bad recording {summary}, {line}"
+    assert controller.recording_started_at is None and not controller.record_frame(sheet_frame, None, 0.1), "Must stop"
+
+    # A frame during a drawing names it, and a failed save stops the recording with a problem for the page.
+    controller.start_drawing("p1_car", StudyCondition.NO_AI, initial_prompt="a car")
+    controller.start_recording()
+    assert controller.record_frame(sheet_frame, b"png", 0.1), "A frame during a drawing must be saved"
+    drawn = sorted((tmp_path / "runs" / RECORDINGS_FOLDER).iterdir())[-1]
+    assert json.loads((drawn / FRAMES_FILE).read_text(encoding="utf-8"))["drawing"] == {"experiment": "p1_car", "number": 1}
+
+    def fail(*args: object, **kwargs: object) -> bool:
+        """
+        Fail as a full disk would.
+        """
+        raise OSError("No space left on device.")
+
+    monkeypatch.setattr(FrameRecorder, "record", fail)
+    assert not controller.record_frame(sheet_frame, None, 0.1), "A failed save must report no frame"
+    assert "No space left" in controller.recording_problem and controller.recording_started_at is None, "Must stop with a problem"
+
+    # A new recording clears the problem, and closing the controller ends it as server_stopped.
+    controller.start_recording()
+    assert controller.recording_problem == "", "A new recording must clear the problem"
+    controller.close()
+    last = sorted((tmp_path / "runs" / RECORDINGS_FOLDER).iterdir())[-1]
+    assert json.loads((last / RECORDING_FILE).read_text(encoding="utf-8"))["end"] == "server_stopped", "Close must end it"
 
 
 class StoppingCandidateGenerator(FakeCandidateGenerator):

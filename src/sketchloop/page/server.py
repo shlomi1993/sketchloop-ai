@@ -3,7 +3,6 @@ Serves the drawing page on this machine only, with its theme, styles, and script
 """
 
 import gradio as gr
-import json
 import threading
 import time
 import webbrowser
@@ -54,10 +53,7 @@ def serve_app(app: gr.Blocks, controller: AppController, page: SketchPage) -> No
         None: No return value.
     """
     # Show only the "Built with Gradio" footer link and keep no call history, so participants find no API or settings pages.
-    # The script reads whether to start the webcam stream by itself from a value set before it.
-    autostart = json.dumps(page.page_settings.autostart_record)
-    script = SCRIPT_PATH.read_text(encoding="utf-8")
-    head = f"<script>window.sketchloopAutostartRecord = {autostart};</script><script>{script}</script>"
+    head = f"<script>{SCRIPT_PATH.read_text(encoding='utf-8')}</script>"
     app.launch(server_name=SERVER_HOST, share=False, ssr_mode=False, inbrowser=False, theme=THEME,
                css_paths=[STYLESHEET_PATH], head=head, favicon_path=FAVICON_PATH,
                allowed_paths=[str(controller.store.root.resolve())], max_file_size="20mb", show_error=False,

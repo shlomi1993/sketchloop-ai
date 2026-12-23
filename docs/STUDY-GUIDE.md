@@ -25,7 +25,7 @@ Wait until the terminal prints the page address, which can take a little while. 
 Every control is in the sidebar on the left, including Suggest and the Guidance prompt in an AI drawing, and the large sketch fills the rest of the screen.
 
 1. Give the participant a fresh sheet and tell them the task.
-2. In the Experimenter sidebar, check that the camera shows the whole sheet.
+2. In the Experimenter sidebar, check that the camera shows the whole sheet. The Camera control under it is on Stream, which shows the sketch. Choose Record to also save a camera frame and the sketch view each second for research, which a red REC timer on the camera confirms, and Stream again to stop saving.
 3. Enter a name such as `p1_car` and choose With AI or Without AI. You or the participant type what they will draw as the Initial prompt, in your own words, such as "a car, side view", then press Start. The Initial prompt is required, so Start refuses an empty one, and it turns gray and read-only while the drawing is open.
 4. The participant draws. In an AI drawing, read them the script below before their first drawing. They may type a Guidance prompt that names a part to add, such as "two round wheels", and press Send in its corner, which steers the suggestions made from then on. A drawing without AI has no Suggest button and no Guidance box.
 5. When they are done, press Finish once to save the final frame and the Guidance prompt. A failed capture or save leaves the drawing open for retry. Both prompt boxes are empty after every Finish, so nothing carries over to the next participant.
@@ -45,6 +45,10 @@ Read this to the participant before their first AI drawing, and show it once wit
 > If you want help with a particular part, type it in the Guidance box, such as "two round wheels". Name the part you want added rather than a style. Suggestions follow it about half a minute later, and you can change it or leave it empty at any time.
 
 If the server stops during a drawing, start it again and continue on the same sheet in a new experiment whose name adds a letter, such as `p1_car_b`, since the old name stays taken. The summary lists the interrupted drawing as not finished, and the export leaves it out.
+
+## Research recordings
+
+Each recording is a folder in the runs folder, `recordings/recording-<UTC time>/`. `frames.jsonl` lists one line per second with the time, the camera and sketch file names, and the open drawing, if any, and `camera/` and `sketch/` hold the images. The sketch images are the sketch view as shown, with revealed pieces, but without the lasso outline the browser draws. Recordings are participant data, so keep them in the runs folder and share them only as the study allows. The study export leaves them out. See [the design](design/research-recording.md).
 
 ## After the study
 

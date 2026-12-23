@@ -25,7 +25,7 @@ def make_session_record(session_id: str, name: str | None) -> SessionRecord:
 def test_check_experiment_name_accepts_codes_and_refuses_unsafe_names(read_refusal: Callable[..., str]) -> None:
     """
     A code of letters, digits, "_", and "-" passes with spaces stripped, even near a device name, while a parent reference,
-    a Windows separator, or a Windows device name fails with the one-line rule.
+    a Windows separator, a Windows device name, or the recordings folder's name fails with the one-line rule.
     """
     checked = [check_experiment_name("  P-03 "), check_experiment_name("con1")]
 
@@ -33,7 +33,7 @@ def test_check_experiment_name_accepts_codes_and_refuses_unsafe_names(read_refus
     assert checked == ["P-03", "con1"], f"Expected the stripped codes, got {checked}"
 
     # Each unsafe name is refused with the one-line rule, which names a valid example.
-    for name in ("../x", "a\\b", "COM1"):
+    for name in ("../x", "a\\b", "COM1", "Recordings"):
         refusal = read_refusal(lambda: check_experiment_name(name), ExperimentNameError)
         assert refusal == EXPERIMENT_NAME_RULE and "\n" not in refusal, f"Expected the rule for {name!r}, got {refusal!r}"
 

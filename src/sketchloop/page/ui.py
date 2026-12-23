@@ -13,6 +13,7 @@ import time
 from base64 import b64encode
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from enum import StrEnum
 from html import escape
 from pathlib import Path
 from typing import Final, TypeAlias
@@ -71,6 +72,16 @@ CAMERA_HEIGHT: Final = 240
 
 # A webcam frame older than this many capture intervals means the stream stopped.
 STALE_FRAME_INTERVALS: Final = 10
+RECORDING_CLASS_PREFIX: Final = "recording-since-"  # Camera control class with the recording's start in Unix seconds, for ui.js
+
+
+class CameraMode(StrEnum):
+    """
+    What the Camera control asks of the camera.
+    """
+    OFF = "Off"  # The browser stops the camera
+    STREAM = "Stream"  # The camera streams and the sketch view follows it
+    RECORD = "Record"  # The camera streams and a research recording keeps a frame pair each second
 
 
 # A drawing's experiment, its number, and an uploaded file's path, so an unchanged upload is saved once per drawing.
@@ -353,6 +364,7 @@ class ExperimenterPanel:
     orientation: gr.Radio  # Landscape or portrait canvas, locked during a drawing
     rotation: gr.Dropdown  # Degrees to turn the sketch clockwise
     webcam: gr.Image  # Live webcam preview that streams frames
+    camera_mode: gr.Radio  # Off, Stream, or Record, which ui.js follows to start and stop the stream
     upload: gr.Image  # Uploaded sketch file, for dry runs
     focus_area: gr.Textbox  # Hidden shared focus area as JSON, which ui.js draws over the webcam preview
     sketching_light: gr.HTML | None  # Hidden sketching state, which ui.js shows under the help icon, None outside debug
@@ -428,13 +440,44 @@ class SketchPage:
             is_fresh = self.latest_frame is not None and frame_age_seconds <= max_age_seconds
             return (self.latest_frame, frame_age_seconds) if is_fresh else None
 
-    def toggle_source(self, choice: str) -> tuple[gr.Image, gr.Image, gr.Dropdown]:
+    def toggle_source(self, choice: str) -> tuple[gr.Image, gr.Radio, gr.Image, gr.Dropdown]:
         """
-        Show the input for the chosen source and reset the rotation to its default.
+        Show the input for the chosen source, with the Camera control beside the webcam, and reset the rotation.
         """
         rotation_choice = gr.Dropdown(value=DEFAULT_ROTATION_BY_SOURCE[choice])
         is_webcam = choice == SketchSource.WEBCAM
-        return gr.Image(visible=is_webcam), gr.Image(visible=not is_webcam), rotation_choice
+        return gr.Image(visible=is_webcam), gr.Radio(visible=is_webcam), gr.Image(visible=not is_webcam), rotation_choice
+
+    def choose_camera_mode(self) -> tuple[CameraMode, list[str]]:
+        """
+        Choose Record with its start class while a recording runs, and otherwise Stream, or Off when the settings leave
+        the stream to the person.
+        """
+        started_at = self.controller.recording_started_at
+        if started_at is not None:
+            return CameraMode.RECORD, [f"{RECORDING_CLASS_PREFIX}{int(started_at.timestamp())}"]
+
+        return (CameraMode.STREAM if self.page_settings.autostart_record else CameraMode.OFF), []
+
+    def show_camera_mode(self) -> gr.Radio:
+        """
+        Show the Camera control as choose_camera_mode chooses it, so a reload shows a running recording.
+        """
+        mode, classes = self.choose_camera_mode()
+        return gr.Radio(value=mode, elem_classes=classes)
+
+    def change_camera_mode(self, mode: str) -> gr.Radio:
+        """
+        Start a research recording on Record and end it on Stream or Off, marking the control with the recording's start.
+        """
+        # The browser starts and stops the stream itself, so only the recording changes here.
+        with report_on_page():
+            if CameraMode(mode) == CameraMode.RECORD:
+                started_at = self.controller.start_recording()
+                return gr.Radio(elem_classes=[f"{RECORDING_CLASS_PREFIX}{int(started_at.timestamp())}"])
+
+            self.controller.stop_recording()
+        return gr.Radio(elem_classes=[])
 
     def show_canvas_orientation(self) -> gr.Radio:
         """
@@ -1041,7 +1084,13 @@ class SketchPage:
         # Mark this tab as streaming, so its frame timer leaves the preview to the stream.
         if session:
             self.streaming_tabs[session] = time.monotonic()
-        return self.refresh_study_preview(choice, upload_path, rotation_degrees)
+
+        # Offer the frame and the preview sent with it to a running research recording, which keeps one pair per second.
+        payload = self.controller.preview_guided_sketch(self.find_sketch(choice, upload_path)[0], int(rotation_degrees or 0))
+        fresh = self.take_fresh_frame()
+        if fresh is not None:
+            self.controller.record_frame(fresh[0], payload, fresh[1])
+        return gr.skip() if payload is None else decode_preview(payload)
 
     def refresh_timed_preview(self, choice: str, upload_path: str | None, rotation_degrees: int,
                               request: gr.Request | None = None) -> np.ndarray | dict:
@@ -1077,6 +1126,9 @@ class SketchPage:
         """
         if self.capture_failure:
             return self.capture_failure
+
+        if self.controller.recording_problem:
+            return self.controller.recording_problem
 
         is_webcam = SketchSource(choice) == SketchSource.WEBCAM
         if is_drawing_open(view) and is_webcam and self.take_fresh_frame() is None:
@@ -1266,8 +1318,8 @@ class SketchPage:
                 initial_prompt = gr.Textbox(value=settings.initial_prompt or "", label="Initial prompt",
                                             placeholder=INITIAL_PROMPT_PLACEHOLDER, lines=4, elem_id="initial-prompt")
                 start = gr.Button(label_start_button(settings.condition), interactive=False)
-                experimenter_status = gr.Textbox(label="System messages", placeholder="No drawing yet", lines=2,
-                                                 interactive=False, elem_id="experimenter-status")
+                experimenter_status = gr.Textbox(label="System messages", placeholder="No drawing yet", lines=3,
+                                                 max_lines=6, interactive=False, elem_id="experimenter-status")
                 finish = gr.Button(FINISH_LABEL, variant="stop", interactive=False, visible=False, elem_id="finish-drawing")
 
                 # Suggest and the Guidance prompt, shown only in a drawing with AI.
@@ -1286,6 +1338,8 @@ class SketchPage:
                 webcam = gr.Image(label="Camera", sources=["webcam"], streaming=True, type="numpy",
                                   webcam_options=gr.WebcamOptions(mirror=False), height=CAMERA_HEIGHT, elem_id="webcam",
                                   elem_classes=[f"rotate-{start_rotation}"], visible=is_webcam)
+                camera_mode = gr.Radio(choices=list(CameraMode), value=self.choose_camera_mode()[0], label="Camera",
+                                       show_label=False, container=False, visible=is_webcam, elem_id="camera-mode")
                 upload = gr.Image(label="Sketch file", sources=["upload"], type="filepath", image_mode=None,
                                   visible=not is_webcam, height=CAMERA_HEIGHT, elem_id="sketch-file")
                 source = gr.Radio(choices=SOURCE_CHOICES, value=start_source, label="Source")
@@ -1298,7 +1352,7 @@ class SketchPage:
                                            interactive=canvas.interactive, label="Sketch orientation and rotation",
                                            elem_id="orientation")
                     rotation = gr.Dropdown(choices=list(Rotation), value=start_rotation, label="Rotation", show_label=False,
-                                           elem_id="rotation")
+                                           filterable=False, elem_id="rotation")
 
                 # The focus area is dragged on the camera view, and its channel to the server is never shown.
                 focus_area = gr.Textbox(label="Focus area", visible="hidden", elem_id="focus-area")
@@ -1326,7 +1380,8 @@ class SketchPage:
                                          initial_prompt=initial_prompt, start=start, finish=finish,
                                          suggestion_controls=suggestion_controls, reset=reset, pause=pause,
                                          status=experimenter_status, capture_notice=capture_notice, source=source,
-                                         orientation=orientation, rotation=rotation, webcam=webcam, upload=upload,
+                                         orientation=orientation, rotation=rotation, webcam=webcam, camera_mode=camera_mode,
+                                         upload=upload,
                                          focus_area=focus_area, sketching_light=sketching_light)
 
         # A focus area dragged on the camera view, or cleared, arrives from ui.js, which asks first during a drawing.
@@ -1347,7 +1402,11 @@ class SketchPage:
         # Switch inputs, turn the preview, and keep webcam frames.
         sketch_inputs = [experimenter.source, experimenter.upload, experimenter.rotation]
         experimenter.source.change(self.toggle_source, [experimenter.source],
-                                   [experimenter.webcam, experimenter.upload, experimenter.rotation])
+                                   [experimenter.webcam, experimenter.camera_mode, experimenter.upload, experimenter.rotation])
+
+        # The Camera control starts and ends research recordings, while ui.js starts and stops the stream it asks for.
+        experimenter.camera_mode.input(self.change_camera_mode, [experimenter.camera_mode], [experimenter.camera_mode],
+                                       show_progress="hidden")
         experimenter.rotation.change(self.turn_preview, experimenter.rotation, [experimenter.webcam], show_progress="hidden",
                                      js=MARK_REORIENTING_SCRIPT)
         # Every tab streams in its own slot, since a shared one stays held by another tab or a reloaded tab's ended stream.
@@ -1431,6 +1490,7 @@ class SketchPage:
         # Restore the drawing, its ready count, the orientation, and the focus area on load, and forget a tab once it closes.
         app.load(self.show_canvas_orientation, None, [experimenter.orientation])
         app.load(self.show_focus_area, None, [experimenter.focus_area])
+        app.load(self.show_camera_mode, None, [experimenter.camera_mode])
         app.load(self.restore_study_view, None, state_outputs)
         app.load(self.show_generation_button, None, [experimenter.pause])
         app.load(self.refresh_progress, [participant.shown_progress], progress_outputs)

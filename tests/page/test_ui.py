@@ -317,7 +317,8 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     assert initial.placeholder == INITIAL_PROMPT_PLACEHOLDER and initial.interactive is not False, "Bad Initial prompt"
     assert guidance.placeholder == GUIDANCE_PROMPT_PLACEHOLDER and guidance.visible is False, "Bad Guidance prompt"
     radio_labels = [block.label for block in blocks if isinstance(block, gradio.Radio)]
-    assert radio_labels == ["Condition", "Source", "Sketch orientation and rotation"], f"Unexpected choices {radio_labels}"
+    expected_radios = ["Condition", "Camera", "Source", "Sketch orientation and rotation"]
+    assert radio_labels == expected_radios, f"Unexpected choices {radio_labels}"
     conditions = [block for block in blocks if isinstance(block, gradio.Radio) and block.label == "Condition"]
     assert len(conditions) == 1 and conditions[0].value is None, "The condition must have no default"
 
@@ -325,9 +326,9 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     # in the one sidebar.
     by_id = {block.elem_id: block for block in blocks if getattr(block, "elem_id", None)}
     participant = ["study-sketch-view"]
-    experimenter = ["webcam", "sketch-file", "rotation", "condition", "initial-prompt", "finish-drawing", "reset-suggestions",
-                    "pause-suggestions", "experimenter-status", "theme-switch", "stand-in-warnings", "another-suggestion",
-                    "guidance-prompt", "sidebar-brand"]
+    experimenter = ["webcam", "camera-mode", "sketch-file", "rotation", "condition", "initial-prompt", "finish-drawing",
+                    "reset-suggestions", "pause-suggestions", "experimenter-status", "theme-switch", "stand-in-warnings",
+                    "another-suggestion", "guidance-prompt", "sidebar-brand"]
     placed = {elem_id: find_container(by_id[elem_id], gradio.Sidebar) is not None for elem_id in participant + experimenter}
     misplaced = [elem_id for elem_id, in_sidebar in placed.items() if in_sidebar != (elem_id in experimenter)]
     assert not misplaced, f"Controls on the wrong side of the page: {misplaced}"
@@ -573,3 +574,41 @@ def test_settings_menu_loads_a_file_and_ends_serving(controller: AppController) 
     # Without a settings folder there is no menu.
     plain = [block.get_config() for block in ui.SketchPage(controller).build().blocks.values()]
     assert not any(config.get("label") == "Settings file" for config in plain), "No switch must mean no menu"
+
+
+def test_camera_control_starts_and_ends_recordings_of_streamed_frames(controller: AppController,
+                                                                       sheet_frame: np.ndarray) -> None:
+    """
+    The Camera control starts on Stream or Off by the settings, Record saves streamed frames with their sketch view, and a
+    reload shows a running recording.
+    """
+    from sketchloop.experiments.recordings import FRAMES_FILE, RECORDINGS_FOLDER
+    from sketchloop.page import ui
+    from sketchloop.settings import UiSettings
+
+    page = ui.SketchPage(controller)
+    manual = ui.SketchPage(controller, page_settings=UiSettings(autostart_record=False))
+
+    # The control starts on Stream, or on Off when the settings leave the stream to the person.
+    starts = (page.show_camera_mode().value, manual.show_camera_mode().value)
+    assert starts == (ui.CameraMode.STREAM, ui.CameraMode.OFF), f"Unexpected starting modes {starts}"
+
+    # Record starts a recording and marks the control with its start, which a reload shows too.
+    recording = page.change_camera_mode(ui.CameraMode.RECORD)
+    since = int(controller.recording_started_at.timestamp())
+    assert recording.elem_classes == [f"{ui.RECORDING_CLASS_PREFIX}{since}"], f"Bad mark {recording.elem_classes}"
+    reloaded = page.show_camera_mode()
+    assert reloaded.value == ui.CameraMode.RECORD and reloaded.elem_classes == recording.elem_classes, "Bad reload"
+
+    # A streamed frame is saved with the sketch view sent back to the page.
+    frame = np.ascontiguousarray(sheet_frame[:, :, ::-1])
+    page.stream_study_preview(frame, "webcam", None, 0)
+    folder = next((controller.store.root / RECORDINGS_FOLDER).iterdir())
+    line = json.loads((folder / FRAMES_FILE).read_text(encoding="utf-8"))
+    assert line["sketch"] is not None and (folder / line["camera"]).is_file(), f"Expected a saved pair, got {line}"
+
+    # Stream ends the recording, and the file source hides the control.
+    assert page.change_camera_mode(ui.CameraMode.STREAM).elem_classes == [], "Stream must clear the mark"
+    assert controller.recording_started_at is None, "Stream must end the recording"
+    _, control, *_ = page.toggle_source(ui.SketchSource.UPLOAD)
+    assert control.visible is False, "The file source must hide the Camera control"

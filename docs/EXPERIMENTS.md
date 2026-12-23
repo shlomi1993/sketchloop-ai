@@ -25,6 +25,8 @@ Record unavailable values as unavailable with a reason; do not fabricate seeds, 
 
 Keep raw input and all generated alternatives, including filtered ones, so later analysis is possible. Do not overwrite artifacts on retry. Use stable relative artifact paths within an experiment directory; reject path traversal when loading manifests. Validate schema and checksums. Commit metadata atomically after artifact writes, and distinguish pending, complete, failed, and cancelled states as needed by the implementation. Define migrations before changing a persisted schema.
 
+Research recordings, which the page's Camera control starts and stops, are kept apart from sessions in `runs/recordings/`, one folder per recording with an atomically rewritten `recording.json`, an append-only `frames.jsonl` index, and the camera and sketch-view frames, one pair per second, each index line naming the open drawing, if any ([ADR 0041](decisions/0041-research-recordings.md)). The experiment name `recordings` is reserved.
+
 Default local artifacts belong under ignored `runs/`; exports must be deliberately sanitized before being copied into a public directory. Synthetic test fixtures are the only default public experiment examples.
 
 ## Three distinct operations

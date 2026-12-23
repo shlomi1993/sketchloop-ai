@@ -38,11 +38,14 @@ UNKNOWN_SOURCE_REASON: Final = "the sketch source is unknown"
 FRAME_AGE_NOT_MEASURED_REASON: Final = "not measured by the caller"
 MISSING_FRAME_AGE_REASON: Final = "recorded before frame age was tracked"
 
-# Experiment names are portable folder names: ASCII letters, digits, "_", and "-", never a Windows device name.
+# Experiment names are portable folder names: ASCII letters, digits, "_", and "-", never a Windows device name, and never
+# the runs folder's recordings folder.
+RECORDINGS_FOLDER: Final = "recordings"  # Folder in the runs folder that holds one folder per recording
 EXPERIMENT_NAME_PATTERN: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 WINDOWS_DEVICE_NAMES: Final = frozenset({"con", "prn", "aux", "nul", *(f"com{digit}" for digit in range(1, 10)),
                                          *(f"lpt{digit}" for digit in range(1, 10))})
-EXPERIMENT_NAME_RULE: Final = 'Experiment name must be 1 to 64 letters, digits, "_" or "-", starting with a letter or digit. Use a code such as participant1_car.'  # noqa: E501
+RESERVED_EXPERIMENT_NAMES: Final = WINDOWS_DEVICE_NAMES | {RECORDINGS_FOLDER}
+EXPERIMENT_NAME_RULE: Final = 'Experiment name must be 1 to 64 letters, digits, "_" or "-", starting with a letter or digit, and not "recordings". Use a code such as participant1_car.'  # noqa: E501
 
 
 class RoundStage(StrEnum):
@@ -93,7 +96,8 @@ def is_experiment_name(name: object) -> bool:
     """
     Tell whether a name follows the experiment naming rules exactly, without surrounding spaces.
     """
-    return isinstance(name, str) and bool(EXPERIMENT_NAME_PATTERN.fullmatch(name)) and name.lower() not in WINDOWS_DEVICE_NAMES
+    is_portable = isinstance(name, str) and bool(EXPERIMENT_NAME_PATTERN.fullmatch(name))
+    return is_portable and name.lower() not in RESERVED_EXPERIMENT_NAMES
 
 
 def check_experiment_name(name: str) -> str:

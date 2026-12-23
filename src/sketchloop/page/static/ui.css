@@ -18,9 +18,35 @@
 #webcam.rotate-180 video { transform: rotate(180deg); }
 #webcam.rotate-270 video { transform: rotate(270deg); }
 
-/* Keep Record and Stop compact in both states, without the webcam control's fixed text width and wide margins. */
-#webcam .capture-button { min-height: 32px; padding: 4px 10px; font-size: 14px; line-height: 20px; }
-#webcam .capture-button .icon-with-text { width: auto; margin: 0; gap: 6px; }
+/* Gradio's own Record and Stop stays hidden, since the Camera control below the view starts and stops the stream through
+   ui.js. */
+#webcam .capture-button { display: none !important; }
+
+/* The Camera control is three joined segments, Off, Stream, and Record, with the chosen one purple. */
+#camera-mode { padding: 0 !important; background: none !important; border: none !important; }
+#camera-mode :has(> label > input[type="radio"]) { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr));
+                                                   gap: 0; border: 1px solid var(--border-color-primary);
+                                                   border-radius: 10px; overflow: hidden; }
+#camera-mode label:has(> input[type="radio"]) { justify-content: center; gap: 5px; height: 40px; margin: 0; border: none;
+                                                border-left: 1px solid var(--border-color-primary); border-radius: 0;
+                                                font-weight: 600; box-shadow: none; }
+#camera-mode label:has(> input[type="radio"]):first-child { border-left: none; }
+#camera-mode input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
+#camera-mode label > span { margin-left: 0 !important; }
+#camera-mode label::before { content: ""; display: inline-block; flex: none; }
+#camera-mode label:nth-child(1)::before { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
+#camera-mode label:nth-child(2)::before { border-left: 9px solid currentColor; border-block: 6px solid transparent; }
+#camera-mode label:nth-child(3)::before { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; }
+#camera-mode label.selected { background: var(--color-accent); color: #fff; }
+
+/* The recording badge ui.js puts on the camera view, counting the time since the recording started. */
+#webcam .rec-badge { position: absolute; top: 8px; right: 8px; z-index: 6; display: flex; align-items: center; gap: 6px;
+                     padding: 2px 8px; border-radius: 999px; background: rgb(185 28 28 / 0.92); color: #fff; font-size: 12px;
+                     font-weight: 600; pointer-events: none; }
+#webcam .rec-badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #fff;
+                             animation: rec-blink 1s steps(2) infinite; }
+@keyframes rec-blink { 50% { opacity: 0.2; } }
+@media (prefers-reduced-motion: reduce) { #webcam .rec-badge::before { animation: none; } }
 
 /* The focus area layer over the camera view lets the pointer through to the video, where a drag sets it. */
 #webcam .focus-layer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; pointer-events: none; }
@@ -34,8 +60,9 @@
 #study-sketch-view :is(.image-container, .image-container > button, .image-frame) { width: 100%; height: 100%; }
 #study-sketch-view img { width: 100%; height: 100%; object-fit: contain; }
 
-/* The sketch alone fills the main area, centered when the screen's height limits its width. */
-#participant { flex-wrap: nowrap; align-items: flex-start; justify-content: center; }
+/* The sketch alone fills the main area, centered across and down it, as tall as the sketch's own limit, so a wide or a tall
+   screen leaves equal space on both sides. */
+#participant { flex-wrap: nowrap; align-items: center; justify-content: center; min-height: max(360px, calc(100vh - 100px)); }
 #sketch-column { flex: 1 1 0 !important; min-width: 0 !important; }
 
 /* The lasso layer ui.js puts over the sketch image in an open drawing with AI. */
@@ -240,7 +267,8 @@ html.sidebar-folded #logo { width: 36px !important; height: 22px !important; top
 #orientation label:has(> input[type="radio"]) { justify-content: center; box-sizing: border-box; height: 40px; margin: 0;
                                                 padding-inline: 6px !important; }
 #rotation :is(.wrap, .wrap-inner) { box-sizing: border-box; height: 40px; min-height: 0; }
-#rotation input { text-align: left; padding-left: 8px !important; }
+#rotation .wrap-inner { padding-left: 4px !important; }
+#rotation input { text-align: left; padding-left: 4px !important; }
 
 
 /* Reset and pause suggestions share one row, half each, even where the sidebar stacks its other content. */
@@ -261,7 +289,7 @@ html.sidebar-folded #logo { width: 36px !important; height: 22px !important; top
 /* The participant's main action is the largest, Finish is a clear stop, and Reset and Pause stay quiet. */
 #another-suggestion { height: 48px; line-height: 46px; font-size: 1.05rem; font-weight: 600; }
 #finish-drawing { height: 44px; line-height: 42px; font-size: 1rem; font-weight: 600; }
-:is(#reset-suggestions, #pause-suggestions) { height: 38px; line-height: 36px; padding: 0 6px; font-size: 0.9rem;
+:is(#reset-suggestions, #pause-suggestions) { height: 38px; line-height: 36px; padding: 0 6px; font-size: 0.84rem;
                                               font-weight: 500; border-radius: var(--button-medium-radius); }
 
 /* Before a lasso, Another Suggestion stays readable but flat and gray, so it reads as not yet available. */
@@ -308,3 +336,11 @@ body, .gradio-container, .card, .block, input, textarea { transition: background
 /* The two condition choices share the sidebar's width evenly, like the boxes around them. */
 #condition :has(> label > input[type="radio"]) { display: flex; flex-wrap: nowrap; gap: 8px; }
 #condition label:has(> input[type="radio"]) { flex: 1 1 0; justify-content: center; min-width: 0; }
+
+/* System messages read as a status readout rather than a field to type in: no filled box, a bar on the left, and
+   smaller muted text. */
+#experimenter-status textarea { background: transparent !important; border: none !important; box-shadow: none !important;
+                                border-left: 3px solid var(--body-text-color-subdued) !important; border-radius: 0 !important;
+                                padding: 4px 0 4px 10px !important; resize: none; cursor: default;
+                                font-size: 0.9em; color: var(--body-text-color-subdued); }
+#experimenter-status textarea::placeholder { font-style: italic; }

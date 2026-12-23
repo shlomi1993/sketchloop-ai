@@ -16,7 +16,7 @@ OPEN_DRAWING_LABEL: Final = "Sketch"
 
 # Study page texts. The participant's words are the same in both conditions and never name the experiment or condition.
 INITIAL_PROMPT_PLACEHOLDER: Final = "What the participant will draw, such as a car, side view"
-GUIDANCE_PROMPT_PLACEHOLDER: Final = "A part to add, such as two round wheels"
+GUIDANCE_PROMPT_PLACEHOLDER: Final = "What to add or change next"
 WAITING_STATUS: Final = "Waiting for the experimenter to start."
 DRAWING_STATUS: Final = "Drawing."
 FINISHED_STATUS: Final = "Finished. Thank you."
@@ -25,7 +25,7 @@ CONDITION_WORDS: Final = {StudyCondition.AI: "with AI", StudyCondition.NO_AI: "w
 CHOOSE_CONDITION_MESSAGE: Final = "Choose a condition, then start the drawing."
 EXPERIMENTER_LABEL: Final = "Experimenter"
 CAMERA_STOPPED_NOTICE: Final = ("**The webcam stopped sending frames, so nothing is being saved.** "
-                                 "Open the sidebar and press Record under the camera.")
+                                 "Open the sidebar and choose Stream under the camera.")
 START_LABEL: Final = "Start drawing"
 FINISH_LABEL: Final = "\u25a0\ufe0e Finish Drawing"  # A square, like a music player's stop
 SKETCHING_LIGHT_INTERVAL_SECONDS: Final = 0.5  # How often the page checks the sketching light
