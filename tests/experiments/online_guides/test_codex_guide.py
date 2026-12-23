@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from sketchloop.cli.serve import make_guide_factory
 from sketchloop.experiments.online_guides.claude_guide import (GuideReply, GuideReplyError, GuideShape, GuideSketching,
@@ -440,6 +440,34 @@ def test_a_new_request_cancels_slow_refinement_without_waiting_for_its_timeout(t
         assert next_refinement and guide.describe().typical_turn_seconds is None, "Cancelled work supplied a false image estimate"
     finally:
         guide.close()
+
+
+HELPER_HOLDING_PIPES: Final = """
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+print("ready", flush=True)
+time.sleep(60)
+"""  # A turn's command that starts a helper sharing its output pipes, as Codex's tool host does
+
+
+def test_stopping_a_turn_ends_a_helper_that_holds_its_output(tmp_path: Path) -> None:
+    """
+    Stopping a turn also ends the helper its command started, on every system, so reading the turn's output returns.
+    """
+    codex = CodexProcess(["codex"], "test", "prompt", None, images_root=tmp_path)
+    process = subprocess.Popen([sys.executable, "-c", HELPER_HOLDING_PIPES], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=os.name != "nt")
+    try:
+        assert process.stdout is not None and process.stdout.readline().strip() == "ready", "The helper did not start"
+        started = time.monotonic()
+        codex._stop_process(process)
+        process.communicate(timeout=20)
+    finally:
+        process.kill()
+
+    # The output closed well before the helper's own minute ran out.
+    elapsed = time.monotonic() - started
+    assert elapsed < 20, f"Reading the stopped turn's output took {elapsed:.1f} s"
 
 
 def test_a_request_as_a_refinement_ends_is_answered_by_the_next_turn(sheet_frame: np.ndarray, fake_codex: Callable,

@@ -331,10 +331,13 @@ function listedSections(form) {
         section(group, group, items.filter(item => item.group === group).map(item => listedSetting(form, item))));
 }
 
-// Quote a path with anything a shell would treat specially.
+// Quote a path with anything a shell would treat specially. Double quotes work in cmd, PowerShell, and POSIX shells, so a
+// Windows path with spaces copies right, and only a path holding a character they expand falls back to POSIX quoting.
 function findCommand(name) {
     const path = `${state.folder}/${name}.toml`;
-    return `sketchloop start --config ${/^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`}`;
+    if (/^[\w./:-]+$/.test(path)) return `sketchloop start --config ${path}`;
+    if (!/["$`!%]/.test(path)) return `sketchloop start --config "${path}"`;
+    return `sketchloop start --config '${path.replaceAll("'", `'\\''`)}'`;
 }
 
 function renderFiles() {

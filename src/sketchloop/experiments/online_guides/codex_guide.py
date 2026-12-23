@@ -41,6 +41,7 @@ CODEX_MODEL_NOTES: Final = {CODEX_MODEL: "The one our trial used.", "gpt-6.1-sol
 CATALOG_TIMEOUT_SECONDS: Final = 10.0  # Longest wait for Codex CLI to list its models
 KILL_ATTEMPTS: Final = 20  # Most times a stopped turn's process group is killed, so a helper just starting ends too
 KILL_STEP_SECONDS: Final = 0.005  # Wait between those kills
+TASKKILL_TIMEOUT_SECONDS: Final = 10.0  # Longest wait for Windows to stop a turn's process tree
 CODEX_PROMPT_VERSION: Final = "codex-completion-v4"
 CODEX_PROMPT: Final = """You are a product designer sketching alongside a beginner. See their actual partial sketch and
 complete it into an inspiring, coherent design direction that they can choose to draw. Image generation takes time:
@@ -533,12 +534,17 @@ class CodexProcess:
 
     def _stop_process(self, process: subprocess.Popen[str]) -> None:
         """
-        Kill a running turn with its process group.
+        Kill a running turn with its process group, or with its process tree on Windows.
         """
         # Stop the owned tool-host children too, so their output pipes cannot keep an obsolete turn blocking. A group that
         # ended meanwhile has nothing left to stop, which macOS reports as a missing group or, with only exited members
         # left, as not permitted.
         if os.name == "nt":
+            # Windows has no process groups here, so taskkill stops the turn's whole tree, and the kill covers a tree that
+            # taskkill could not reach.
+            with suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False,
+                               timeout=TASKKILL_TIMEOUT_SECONDS)
             process.kill()
             return
 

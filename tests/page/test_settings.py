@@ -14,7 +14,7 @@ import threading
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from sketchloop.page.settings import SettingsServer
 from sketchloop.preprocessing import crop_to_focus_area, rotate_image
@@ -215,3 +215,32 @@ document.getElementById("out").textContent = JSON.stringify(out);
         assert (cropped == 10).any(), f"At {rotation} deg, cropped focus area missed target marker 10"
         for other in (80, 150, 220):
             assert not (cropped == other).any(), f"At {rotation} deg, cropped focus area included wrong marker {other}"
+
+
+# Settings folders and the command each copies: plain paths, a Windows drive, spaces and an apostrophe in double quotes,
+# and a path with a character double quotes expand in POSIX single quotes.
+COPIED_COMMANDS: Final = (
+    ("configs", "sketchloop start --config configs/mine.toml"),
+    ("D:/Studio/configs", "sketchloop start --config D:/Studio/configs/mine.toml"),
+    ("D:/Design Studio/it's here", 'sketchloop start --config "D:/Design Studio/it\'s here/mine.toml"'),
+    ("/tmp/cost $5", "sketchloop start --config '/tmp/cost $5/mine.toml'"),
+)
+
+
+@pytest.mark.parametrize(("folder", "expected"), COPIED_COMMANDS)
+def test_copied_command_quotes_the_path_for_every_shell(folder: str, expected: str) -> None:
+    """
+    The copied start command quotes a path only when needed, with quotes that cmd, PowerShell, and POSIX shells all read.
+    """
+    node = shutil.which("node")
+    if node is None or subprocess.run([node, "--version"], capture_output=True, timeout=20, check=False).returncode != 0:
+        pytest.skip("Node is not installed or cannot start in this environment")
+
+    # Run the page's own function on the folder through Node.
+    js = (Path(__file__).resolve().parents[2] / "src/sketchloop/page/static/settings.js").read_text(encoding="utf-8")
+    function = extract_js_function(js, "findCommand")
+    script = f"const state = {{folder: {json.dumps(folder)}}};\n{function}\nprocess.stdout.write(findCommand('mine'));"
+    command = subprocess.check_output([node, "-e", script], text=True, timeout=20)
+
+    # The command names the file, quoted as the folder needs.
+    assert command == expected, f"Expected {expected!r}, got {command!r}"
