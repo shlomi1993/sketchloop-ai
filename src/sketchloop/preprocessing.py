@@ -952,6 +952,13 @@ def find_skeleton(mask: np.ndarray) -> np.ndarray:
     skeleton = np.zeros_like(mask)
     while cv2.countNonZero(remaining):
         eroded = cv2.erode(remaining, kernel)
+
+        # Erosion treats the image border as foreground, so a mask filling the whole image never shrinks. Thin it inside a
+        # background frame instead, which leaves every other mask's skeleton unchanged.
+        if cv2.countNonZero(eroded) == cv2.countNonZero(remaining):
+            framed = cv2.copyMakeBorder(remaining, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+            return skeleton | find_skeleton(framed)[1:-1, 1:-1]
+
         skeleton |= cv2.subtract(remaining, cv2.dilate(eroded, kernel))
         remaining = eroded
 

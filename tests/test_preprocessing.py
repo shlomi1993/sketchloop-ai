@@ -5,12 +5,13 @@ Tests of the preprocessing steps on synthetic sketch photos.
 import cv2
 import numpy as np
 import pytest
+import threading
 
 from dataclasses import replace
 
 from sketchloop.capture import InvalidSketchError
 from sketchloop.preprocessing import (SHEET_SWITCH_FRAMES, SheetGeometry, SheetStabilizer, extract_canvas_strokes,
-                                      make_paper_canvas, preprocess_minimally, preprocess_sketch)
+                                      find_skeleton, make_paper_canvas, preprocess_minimally, preprocess_sketch)
 
 
 # A4 in landscape at about 1 px per 0.42 mm, and the default guided sketching canvas.
@@ -590,3 +591,48 @@ def test_order_corners_handles_strong_foreshortening_and_tiny_contours() -> None
     assert not is_valid_corner_quad(crossed), "A crossed bow-tie quad must be rejected"
     tiny = np.array([[[10, 10]], [[11, 10]], [[11, 11]]], dtype=np.int32)
     assert fit_sheet_sides(tiny, tolerance=10.0) == [], "A tiny collapsed contour must return no sides"
+
+
+def erode_to_skeleton(mask: np.ndarray) -> np.ndarray:
+    """
+    Compute the plain erosion skeleton without the full-image guard, as a reference for masks it already handled.
+    """
+    kernel = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    remaining, skeleton = mask.copy(), np.zeros_like(mask)
+    while cv2.countNonZero(remaining):
+        eroded = cv2.erode(remaining, kernel)
+        skeleton |= cv2.subtract(remaining, cv2.dilate(eroded, kernel))
+        remaining = eroded
+
+    return skeleton
+
+
+@pytest.mark.sanity
+def test_skeleton_of_a_mask_filling_the_whole_image_ends_with_a_line_inside_it() -> None:
+    """
+    A mask filling the whole image, such as a lasso over the whole canvas, is thinned within a deadline instead of hanging.
+    """
+    mask = np.full((64, 48), 255, dtype=np.uint8)
+    results: list[np.ndarray] = []
+    worker = threading.Thread(target=lambda: results.append(find_skeleton(mask)), daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+
+    # The thinning finished and left a line, all of it inside the image.
+    assert results, "Thinning a mask that fills the whole image did not finish within 5 s"
+    skeleton = results[0]
+    assert skeleton.shape == mask.shape, f"Expected the skeleton in the mask's shape, got {skeleton.shape}"
+    assert 0 < cv2.countNonZero(skeleton) < mask.size // 4, f"Expected a thin line, got {cv2.countNonZero(skeleton)} pixels"
+
+
+@pytest.mark.sanity
+@pytest.mark.parametrize("filled_rows", [slice(0, 0), slice(30, 31), slice(0, 10), slice(20, 40)])
+def test_skeleton_of_other_masks_is_unchanged_by_the_full_image_guard(filled_rows: slice) -> None:
+    """
+    Empty, one-pixel-wide, edge-touching, and inner masks keep the skeleton plain erosion gave them.
+    """
+    mask = np.zeros((64, 48), dtype=np.uint8)
+    mask[filled_rows, 5:40] = 255
+
+    # The guard only takes over when erosion makes no progress, so these skeletons stay byte-identical.
+    assert np.array_equal(find_skeleton(mask), erode_to_skeleton(mask)), f"Skeleton changed for rows {filled_rows}"
