@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from sketchloop.experiments.online_guides import claude_guide
+from sketchloop.experiments.online_guides import loop as guide_loop
 from sketchloop.experiments.online_guides.claude_guide import (CLAUDE_WARNING, ClaudeGuide, GuideReply, GuideReplyError,
                                                                GuideShape, GuideSketching, GuideSuggestion,
                                                                draw_guide_overlay, find_suggestion_at, make_stroke_map,
@@ -259,7 +259,7 @@ def test_configured_command_keeps_windows_paths(monkeypatch: pytest.MonkeyPatch)
     assert split_command("claude --debug") == ["claude", "--debug"], "Expected the command and its argument"
 
     # On Windows the backslashes stay and the quotes go.
-    monkeypatch.setattr(claude_guide, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(guide_loop, "os", SimpleNamespace(name="nt"))
     parts = split_command('"C:\\Program Files\\codex.exe" --debug')
     assert parts == ["C:\\Program Files\\codex.exe", "--debug"], f"Expected the Windows path kept, got {parts}"
 
