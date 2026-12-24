@@ -183,6 +183,156 @@ def test_live_tracking_follows_the_drawing_and_rejects_distracting_page_edges() 
 
 
 @pytest.mark.sanity
+def test_tracking_keeps_thin_interior_lines_and_leaves_out_page_edges() -> None:
+    points = np.array([(90, 180), (135, 168), (180, 180), (225, 168), (270, 180)], np.int32)
+    masks = []
+    for thickness in (1, 2):
+        canvas = np.full((360, 512), 255, np.uint8)
+        cv2.polylines(canvas, [points], False, 60, thickness)
+        cv2.line(canvas, (0, 335), (511, 335), 60, thickness)
+        ink = find_drawing_ink(canvas)
+        masks.append(ink)
+
+        # Pencil-width changes must not remove the drawing while a border-connected line stays excluded.
+        assert np.count_nonzero(ink) >= 100, "A thin interior pencil stroke disappeared from the tracking map"
+        assert not ink[332:339].any(), "A page edge became a drawing anchor"
+
+    # Both apparent widths still describe the same place on the paper.
+    identity = np.array([[1, 0, 0], [0, 1, 0]], np.float32)
+    assert measure_tracking_distance(masks[0], masks[1], identity) <= 2.5, "Pencil-edge jitter lost its placement"
+
+
+def test_overlay_recovers_a_move_on_its_first_frame_and_keeps_partial_anchors(sheet_frame: np.ndarray) -> None:
+    reference = draw_reference()
+    canvas = replace(make_paper_canvas(sheet_frame, 0, 512, 360), pixels=reference)
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a car", canvas_size=(512, 360), folder=None)
+    suggestion = GuideSuggestion(id="draft", label="car", shapes=(GuideShape(polyline=((370, 100), (400, 130))),))
+    reply = GuideReply(sketching=GuideSketching.PAUSING, note="A car concept.", remove=(), show=(suggestion,))
+    try:
+        guide.observe(canvas)
+        guide._apply_reply(reply, 1, guide._make_reference_map(reference))
+        baseline = guide.draw_overlay(canvas)
+
+        # A proposal starts with verified source anchors.
+        assert baseline is not None and baseline[:, :, 3].any(), "The initial concept was not shown"
+
+        # Partial missing lines keep an already verified pose instead of hiding the whole concept.
+        partial = reference.copy()
+        partial[70:145, 100:340] = 255
+        overlay = guide.draw_overlay(replace(canvas, pixels=partial))
+        assert overlay is not None and overlay[:, :, 3].any(), "Partial anchor loss erased the concept"
+
+        # The first moved frame must find its placement without a background thread repairing it later.
+        shift = np.array([[1, 0, 35], [0, 1, 18]], np.float32)
+        moved = cv2.warpAffine(reference, shift, (512, 360), borderValue=255)
+        overlay = guide.draw_overlay(replace(canvas, pixels=moved))
+        assert overlay is not None and overlay[116:151, 403:438, 3].any(), "The first moved frame hid or misplaced the concept"
+
+        # An actually lost drawing still hides immediately, and hidden preview pixels do not block the next refinement.
+        lost = guide.draw_overlay(replace(canvas, pixels=np.full_like(reference, 255)))
+        assert lost is not None and not lost[:, :, 3].any(), "Blank paper retained an unverified overlay"
+        guide._last_activity_at = None
+        text = guide._describe_turn([], guide.list_suggestions(), "", [])
+        assert "Guide phase: refine" in text, "A hidden preview stalled its pending refinement"
+    finally:
+        guide.close()
+
+
+def test_physical_drawing_keeps_the_concept_until_a_pause_review(sheet_frame: np.ndarray) -> None:
+    now = [0.0]
+    reference = draw_reference()
+    canvas = replace(make_paper_canvas(sheet_frame, 0, 512, 360), pixels=reference)
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a car", canvas_size=(512, 360), folder=None,
+                       clock=lambda: now[0])
+    suggestion = GuideSuggestion(id="draft", label="car", shapes=(GuideShape(polyline=((370, 100), (400, 130))),))
+    first = GuideReply(sketching=GuideSketching.PAUSING, note="Keep drawing.", remove=(), show=(suggestion,))
+    try:
+        guide.observe(canvas)
+        guide._apply_reply(first, 1, guide._make_reference_map(reference))
+        guide.draw_overlay(canvas)
+
+        # Moving the same sketch alone does not count as new physical drawing.
+        now[0] = 5.0
+        moved = cv2.warpAffine(reference, np.array([[1, 0, 35], [0, 1, 18]], np.float32), (512, 360), borderValue=255)
+        guide.observe(replace(canvas, pixels=moved))
+        assert not guide._is_drawing_now(), "A camera shift was mistaken for drawing"
+        guide.observe(canvas)
+        now[0] = 20.0
+        changed = reference.copy()
+        cv2.line(changed, (180, 220), (280, 250), 60, 2)
+        guide.draw_overlay(replace(canvas, pixels=changed))
+        removal = replace(first, show=(), remove=(("draft", "followed"),))
+        held = guide._apply_reply(removal, 2, None)
+
+        # New strokes keep the accepted concept even if a remote response says the part was already followed.
+        assert held and [item.id for item in guide.list_suggestions()] == ["draft"], "Drawing removed the current concept"
+        text = guide._describe_turn([], guide.list_suggestions(), "", [])
+        assert "Guide phase: observe" in text, "Active drawing started another slow image generation"
+
+        # A quiet pause requests one fresh review, whose decision can then end the existing proposal.
+        now[0] = 23.0
+        guide.observe(replace(canvas, pixels=changed))
+        assert sum("person paused drawing" in event for event in guide._events) == 1, "The pause did not request one review"
+        guide._thinking_since = 19.0
+        assert guide._apply_reply(removal, 3, None), "A response to the sketch before drawing was accepted after the pause"
+        assert guide.list_suggestions(), "An obsolete response erased the concept before the fresh review"
+        guide._thinking_since = 23.0
+        assert guide._apply_reply(removal, 4, None) == [], "A fresh pause decision was still held"
+        assert not guide.list_suggestions(), "The pause review could not end a followed concept"
+    finally:
+        guide.close()
+
+
+@pytest.mark.sanity
+def test_suggest_waits_for_a_pause_and_requires_a_fresh_concept(sheet_frame: np.ndarray) -> None:
+    now = [0.0]
+    reference = draw_reference()
+    canvas = replace(make_paper_canvas(sheet_frame, 0, 512, 360), pixels=reference)
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a car", canvas_size=(512, 360), folder=None,
+                       clock=lambda: now[0])
+    original = GuideSuggestion(id="original", label="car", shapes=(GuideShape(polyline=((370, 100), (400, 130))),))
+    first = GuideReply(sketching=GuideSketching.PAUSING, note="First concept.", remove=(), show=(original,))
+    try:
+        guide.observe(canvas)
+        guide._apply_reply(first, 1, guide._make_reference_map(reference))
+        now[0] = 1.0
+        changed = reference.copy()
+        cv2.line(changed, (180, 220), (280, 250), 60, 2)
+        guide.observe(replace(canvas, pixels=changed))
+        guide.request_suggestion()
+        guide.request_suggestion()
+
+        # Repeated clicks stay queued during drawing and leave the existing concept available.
+        assert not guide._is_turn_due(now[0]), "An observation consumed a request while drawing"
+        assert guide._fresh_concept_requested and guide.list_suggestions(), "The request or existing concept was lost"
+        now[0] = 4.0
+        guide.observe(replace(canvas, pixels=changed))
+        turn = guide._wait_for_turn()
+        assert turn is not None, "The queued Suggest did not run after the pause"
+        text = guide._describe_turn(turn[1], turn[2], turn[3], [])
+        assert "Guide phase: quick" in text and "Pending person request:" in text, "Suggest became a passive observation"
+        revision = guide._request_revision
+        guide.request_suggestion()
+        assert guide._request_revision == revision, "Another click invalidated the running requested concept"
+
+        # A refused image or a response that just keeps the old concept cannot fulfil the explicit request.
+        refused = replace(first, show=(), refused=("The image could not be aligned.",))
+        guide._apply_reply(refused, 2, None)
+        guide._apply_reply(replace(first, show=()), 3, None)
+        text = guide._describe_turn([], guide.list_suggestions(), "", [])
+        assert "Guide phase: quick" in text and guide._fresh_concept_requested, "A refused or empty reply lost Suggest"
+
+        # The requested replacement bypasses the automatic ten-second age guard and fulfils the coalesced clicks once.
+        fresh = replace(first, show=(replace(original, id="fresh"),))
+        held = guide._apply_reply(fresh, 4, guide._make_reference_map(changed))
+        assert not held and [item.id for item in guide.list_suggestions()] == ["fresh"], "The young concept blocked Suggest"
+        assert not guide._fresh_concept_requested, "The completed request remained queued"
+        assert guide._log["suggestions"]["original"]["removed_reason"] == "outdated", "The replacement lost its provenance"
+    finally:
+        guide.close()
+
+
+@pytest.mark.sanity
 def test_completion_replacement_preserves_the_previous_idea_until_the_new_one_can_be_shown() -> None:
     """
     A concept stays through its minimum time and failed or held replacements, then is swapped for the new one.

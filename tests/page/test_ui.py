@@ -293,6 +293,7 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     assert "System settings" not in html and "Pool size" not in html, "The System settings section must be gone"
     warnings = next(block for block in blocks if isinstance(block, gradio.HTML) and block.elem_id == "stand-in-warnings")
     assert FAKE_CANDIDATES_WARNING in warnings.value, "The fake candidate generator must be warned about"
+    assert 'aria-label="Dismiss warning"' in warnings.value, "The warning popup must have an accessible close button"
 
     # The sketching light is built only in debug.
     debug_blocks = ui.SketchPage(controller, show_sketching_light=True).build().blocks.values()
@@ -325,12 +326,11 @@ def test_study_page_builds_only_the_participant_and_experimenter_controls(contro
     conditions = [block for block in blocks if isinstance(block, gradio.Radio) and block.label == "Condition"]
     assert len(conditions) == 1 and conditions[0].value is None, "The condition must have no default"
 
-    # The main area holds only the sketch, and every control, Suggest, the Guidance prompt, and the camera included, sits
-    # in the one sidebar.
+    # The main area holds the sketch and its dismissible warning, while every drawing control sits in the one sidebar.
     by_id = {block.elem_id: block for block in blocks if getattr(block, "elem_id", None)}
-    participant = ["study-sketch-view"]
+    participant = ["study-sketch-view", "stand-in-warnings"]
     experimenter = ["webcam", "camera-mode", "sketch-file", "rotation", "condition", "initial-prompt", "finish-drawing",
-                    "reset-suggestions", "pause-suggestions", "experimenter-status", "theme-switch", "stand-in-warnings",
+                    "reset-suggestions", "pause-suggestions", "experimenter-status", "theme-switch",
                     "another-suggestion", "guidance-prompt", "sidebar-brand"]
     placed = {elem_id: find_container(by_id[elem_id], gradio.Sidebar) is not None for elem_id in participant + experimenter}
     misplaced = [elem_id for elem_id, in_sidebar in placed.items() if in_sidebar != (elem_id in experimenter)]

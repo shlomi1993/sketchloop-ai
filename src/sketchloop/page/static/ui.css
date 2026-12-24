@@ -166,9 +166,29 @@ body:has(#experimenter-sidebar.right) #problem-popup { right: auto; left: 24px; 
 .dark #logo .logo-light { display: none; }
 .dark #logo .logo-dark { display: block; }
 
-/* A stand-in warning tells the experimenter that a test component replaces a real one. */
-.settings-warning { font-size: 12px; padding: 8px 10px; border-left: 3px solid #d97706; border-radius: 4px;
-                    background: var(--background-fill-secondary); color: var(--body-text-color); }
+/* Guide and test-component warnings float at the top of the main area, centered clear of either sidebar. */
+#stand-in-warnings { position: fixed; top: 24px; left: calc(var(--sidebar-now) + 24px); right: 24px; z-index: 1000;
+                     width: auto !important; min-width: 0 !important; padding: 0 !important; border: none !important;
+                     background: transparent !important; pointer-events: none; }
+body:has(#experimenter-sidebar.right) #stand-in-warnings { left: 24px; right: calc(var(--sidebar-now) + 24px); }
+#stand-in-warnings[hidden], #stand-in-warnings:not(:has(.settings-warning)) { display: none !important; }
+.settings-warning { display: flex; align-items: flex-start; gap: 16px; max-width: 880px; margin: 0 auto;
+                    padding: 14px 16px; box-sizing: border-box; border: 1px solid #d97706; border-left-width: 5px;
+                    border-radius: var(--block-radius); background: var(--block-background-fill);
+                    color: var(--body-text-color); box-shadow: var(--shadow-drop-lg); font-size: 0.95rem;
+                    line-height: 1.5; pointer-events: auto; }
+.settings-warning > div { flex: 1; min-width: 0; }
+.settings-warning p { margin: 0; }
+.settings-warning p + p { margin-top: 8px; }
+.settings-warning .dismiss-warning { flex: none; align-self: center; display: grid; place-items: center;
+                                      width: 28px; height: 28px; padding: 0; border: none; border-radius: 4px;
+                                      background: transparent; color: inherit; font-size: 1.4rem; line-height: 1;
+                                      cursor: pointer; }
+.settings-warning .dismiss-warning:hover { background: var(--background-fill-secondary); }
+.settings-warning .dismiss-warning:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+@media (max-width: 700px) {
+    #stand-in-warnings, body:has(#experimenter-sidebar.right) #stand-in-warnings { left: 16px; right: 16px; top: 16px; }
+}
 
 /* Stack the experimenter panel's content in one column. The sidebar around it scrolls, with a thin themed bar. */
 #experimenter { display: flex; flex-direction: column; flex-wrap: nowrap; min-height: 0; overflow-x: clip; }

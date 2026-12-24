@@ -699,12 +699,14 @@ window.sketchloop = {
 
     // Copy the hidden status into the help popup, the hidden problem into its popup, the hidden progress onto the Suggest
     // button, and the hidden sketching state onto its lamp, each only when it changed, so none flickers, and animate a
-    // pressed Reset Suggestions at once.
+    // pressed Reset Suggestions at once, and let a warning be dismissed for this page.
     watchStatus() {
         // Play the reset animation as soon as Reset Suggestions is pressed, before the server answers, and let the count
         // that follows within a few seconds pass without playing it again. A disabled button gets no click.
         document.addEventListener("click", event => {
             if (event.target.closest?.("#reset-suggestions")) this.playReset();
+            const closeWarning = event.target.closest?.("#stand-in-warnings .dismiss-warning");
+            if (closeWarning) closeWarning.closest("#stand-in-warnings").hidden = true;
         });
 
         new MutationObserver(() => {
