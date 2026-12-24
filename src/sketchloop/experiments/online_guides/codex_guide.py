@@ -131,6 +131,8 @@ DRAWING_CHANGE_PIXELS: Final = 24  # Changed stroke pixels outside the edge tole
 DRAWING_REACH_PIXELS: Final = 2  # Stroke-edge jitter ignored when finding local drawing activity
 DRAWING_DARKNESS_DELTA: Final = 20  # Minimum local darkness change (gray levels) required to ignore camera sensor noise
 DRAWING_MIN_DARKNESS: Final = 18  # Minimum local darkness of a real stroke change, above faint paper flicker
+MAX_REFINEMENT_ATTEMPTS: Final = 2  # Most REFINE attempts per quick concept before keeping the vector preview
+MAX_REQUEST_ATTEMPTS: Final = 2  # Automatic retries for an unfulfilled Suggest/Guidance/Reset quick request
 PAUSE_REVIEW_EVENT: Final = "The person paused drawing. Review the latest strokes and keep or update the current concept."
 PHASE_LINE: Final = "\nGuide phase: "  # Starts the line of a turn's text that names its phase
 REQUEST_EVENTS: Final = (SUGGEST_EVENT, GUIDANCE_EVENT, RESET_EVENT)  # Page events that ask for a fresh quick concept
@@ -743,6 +745,7 @@ class CodexGuide(ClaudeGuide):
         self._placement_visible: dict[int, bool] = {}  # Whether each placement frame's suggestions are verified on screen
         self._reply_phase = CodexPhase.QUICK  # Phase of the running or latest turn
         self._refinement_pending = False  # Whether the quick concept on screen still waits for its pencil image
+        self._refinement_attempts_left = 0  # Remaining refinement tries for the current quick concept
         self._request_revision = 0  # Counts page actions, so a turn started before the latest one is cancelled
         self._turn_revision = 0  # Page actions counted when the running turn started
         self._activity_ink: np.ndarray | None = None  # Previous frame's strokes for motion alignment in activity checks
@@ -751,7 +754,7 @@ class CodexGuide(ClaudeGuide):
         self._review_after_pause = False  # Whether the next local pause should request a guide review
         self._verified_warps: dict[int, np.ndarray] = {}  # Placements whose original anchors were verified
         self._fresh_concept_requested = False  # Explicit request kept until a fresh concept is accepted
-        self._suggest_requested = False  # Whether Suggest already belongs to the pending explicit request
+        self._fresh_attempts_left = 0  # Remaining automatic retries for an unfulfilled explicit request
         self._turn_requested = False  # Whether the running quick turn serves an explicit request
 
     @classmethod
@@ -786,16 +789,16 @@ class CodexGuide(ClaudeGuide):
         """
         # A fresh human request takes priority over an obsolete background image, stopped under the lock so it is still running.
         with self._condition:
-            # Repeated Suggest presses share the pending request instead of cancelling its running quick response.
-            if by_person and event == SUGGEST_EVENT and self._suggest_requested:
+            # Repeated Suggest presses coalesce only while one is already queued or running, never locking out later retries.
+            suggest_active = SUGGEST_EVENT in self._events or (self._thinking_since is not None and self._turn_requested)
+            if by_person and event == SUGGEST_EVENT and suggest_active:
                 return
 
             if by_person:
                 self._request_revision += 1
                 if event in REQUEST_EVENTS:
                     self._fresh_concept_requested = True
-                if event == SUGGEST_EVENT:
-                    self._suggest_requested = True
+                    self._fresh_attempts_left = MAX_REQUEST_ATTEMPTS
                 if self._reply_phase == CodexPhase.REFINE and self._thinking_since is not None and self._process is not None:
                     self._process.kill()
             super()._add_event(event, by_person=by_person)
@@ -868,6 +871,11 @@ class CodexGuide(ClaudeGuide):
         # Trigger the post-drawing review once the quiet period elapses even if no new camera frame arrived.
         if self._review_after_pause and not self._is_drawing_now():
             return True
+
+        # Retry an unfulfilled explicit request once min_turn_seconds elapses after drawing pauses.
+        if self._fresh_concept_requested and self._fresh_attempts_left > 0 and not self._is_drawing_now():
+            if self._last_turn_at is None or now - self._last_turn_at >= self._min_turn_seconds:
+                return True
 
         return super()._is_turn_due(now)
 
@@ -1044,6 +1052,17 @@ class CodexGuide(ClaudeGuide):
         alpha[self._paper_ink] = 0
         return replace(placed, shapes=(), raster=alpha)
 
+    def _end_suggestion(self, suggestion_id: str, reason: str, by: str) -> None:
+        """
+        Take a suggestion off the screen and drop Codex tracking metadata for turns no visible suggestion still uses.
+        """
+        super()._end_suggestion(suggestion_id, reason, by)
+        used = {suggestion.turn for suggestion in self._suggestions.values()}
+        for turn in [turn for turn in self._verified_warps if turn not in used]:
+            self._verified_warps.pop(turn, None)
+        for turn in [turn for turn in self._placement_visible if turn not in used]:
+            self._placement_visible.pop(turn, None)
+
     def _apply_reply(self, reply: GuideReply, turn: int, reference_map: np.ndarray | None,
                      allow_early_removal: frozenset[str] = frozenset()) -> list[str]:
         """
@@ -1052,6 +1071,7 @@ class CodexGuide(ClaudeGuide):
         # A page action can supersede a reply even between transport completion and acquiring this lock.
         if self._turn_revision != self._request_revision:
             self._refinement_pending = False
+            self._refinement_attempts_left = 0
             return super()._apply_reply(replace(reply, show=(), remove=()), turn, None)
 
         # A response to an older snapshot cannot take the guide away while physical drawing is still developing.
@@ -1059,8 +1079,10 @@ class CodexGuide(ClaudeGuide):
                                and self._last_activity_at > self._thinking_since)
         if (reply.show or reply.remove) and (self._is_drawing_now() or changed_during_turn
                                              or reply.sketching == GuideSketching.DRAWING):
-            reply = replace(reply, show=(), remove=(), refused=(*reply.refused,
-                            "The app kept the current concept while drawing changed. Review it after the person pauses."))
+            reason = ("The app kept the current concept while drawing changed. Review it after the person pauses."
+                      if self._suggestions else
+                      "The app waited for the person to pause before showing a concept.")
+            reply = replace(reply, show=(), remove=(), refused=(*reply.refused, reason))
 
         # Replace a coherent concept atomically, letting a valid refinement replace its own young preview directly.
         early_removals = allow_early_removal
@@ -1088,19 +1110,30 @@ class CodexGuide(ClaudeGuide):
         held = super()._apply_reply(reply, turn, reference_map, allow_early_removal=early_removals)
         accepted = [suggestion for suggestion in self._suggestions.values() if suggestion.turn == turn]
 
-        # A click is fulfilled only when its fresh concept lands, never by an observation or refused replacement.
-        if self._turn_requested and accepted:
-            self._fresh_concept_requested = False
-            self._suggest_requested = False
+        # A click is fulfilled only when its fresh concept lands; bound automatic retries after empty or refused replies.
+        if self._turn_requested:
+            if accepted:
+                self._fresh_concept_requested = False
+                self._fresh_attempts_left = 0
+            elif self._fresh_attempts_left > 0:
+                self._fresh_attempts_left -= 1
 
-        # Queue one refinement after a quick concept lands, and clear it only once a refinement succeeds or is declined cleanly.
+        # Queue bounded pencil refinement after a quick concept lands, stopping after MAX_REFINEMENT_ATTEMPTS refusals.
         if accepted and accepted[0].raster is None:
             self._refinement_pending = True
+            self._refinement_attempts_left = MAX_REFINEMENT_ATTEMPTS
             self._events.append("Refine the visible quick concept as a pencil image at a pause.")
         elif any(suggestion.raster is not None for suggestion in accepted):
             self._refinement_pending = False
-        elif self._reply_phase == CodexPhase.REFINE and reply.sketching != GuideSketching.DRAWING and not held:
-            self._refinement_pending = False
+            self._refinement_attempts_left = 0
+        elif self._reply_phase == CodexPhase.REFINE and reply.sketching != GuideSketching.DRAWING:
+            if not held:
+                self._refinement_pending = False
+                self._refinement_attempts_left = 0
+            else:
+                self._refinement_attempts_left = max(0, self._refinement_attempts_left - 1)
+                if self._refinement_attempts_left == 0:
+                    self._refinement_pending = False
         return held
 
     def _extend_turn_log(self, entry: dict[str, object], result: dict[str, object]) -> None:

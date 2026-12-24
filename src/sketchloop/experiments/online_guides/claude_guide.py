@@ -843,7 +843,8 @@ class ClaudeGuide(Guide):
         self._newest_version = 0  # Counts canvases observed, so tracking and turns see when a new one arrived
         self._newest_shrunk: tuple[int, np.ndarray] | None = None  # Version and shrunk flattened copy of the newest canvas
         self._sent: np.ndarray | None = None  # Shrunk flattened copy of the canvas sent last
-        self._events: list[str] = []  # Page events since the last turn
+        self._events: list[str] = []  # Wake-triggering page events since the last turn
+        self._feedback: list[str] = []  # Non-waking app notes (held/refused reasons) delivered on the next due turn
         self._suggestions: dict[str, GuideSuggestion] = {}  # Suggestions on screen as placed, oldest first
         self._reference_maps: dict[int, np.ndarray] = {}  # Stroke map of each turn's frame that suggestions were placed in
         self._warps: dict[int, Warp] = {}  # Tracked warp from each such turn's frame to the newest frame
@@ -1100,7 +1101,8 @@ class ClaudeGuide(Guide):
             if self._closed:
                 return None
 
-            events, self._events = self._events, []
+            events = [*self._feedback, *self._events]
+            self._feedback, self._events = [], []
             self._thinking_since = self._clock()
             placed = [self._place(suggestion) for suggestion in self._suggestions.values()]
             assert self._newest is not None, "A turn is due only after a canvas arrived."
@@ -1294,7 +1296,7 @@ class ClaudeGuide(Guide):
         with self._condition:
             if reply is not None:
                 held = self._apply_reply(reply, number, reference_map)
-                self._events.extend(held)
+                self._feedback.extend(held)
                 self._notes.append(reply.note)
                 self._failures, self._problem = 0, None
             else:
