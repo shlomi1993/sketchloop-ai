@@ -56,7 +56,7 @@ class SettingsMenu:
         names = switch.list_names()
         with gr.Column(elem_id="settings-menu"):
             file = gr.Dropdown(choices=names, value=switch.current if switch.current in names else None, label="Settings file",
-                               info="Loading one starts SketchLoop again with it.")
+                               info="Loading one starts SketchLoop again with it.", filterable=False)
             load = gr.Button("Load", variant="primary")
             gr.HTML(f'<a href="{escape(switch.page_url)}" target="_blank" rel="noopener">Open the settings page</a>',
                     padding=False)

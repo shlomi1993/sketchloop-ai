@@ -567,6 +567,7 @@ def test_settings_menu_loads_a_file_and_ends_serving(controller: AppController) 
     components = [block.get_config() for block in page.build().blocks.values()]
     files = next(config for config in components if config.get("label") == "Settings file")
     assert files["value"] == "study" and len(files["choices"]) == 2, f"Expected the files with the one in use, got {files}"
+    assert files["filterable"] is False, "The file box must only offer its list, not take typed text"
     assert any(switch.page_url in str(config.get("value")) for config in components), "The menu must link to the settings page"
 
     # Declining the question loads nothing, and a loaded file covers the page and closes the server.

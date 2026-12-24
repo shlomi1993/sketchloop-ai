@@ -21,6 +21,8 @@
 /* Gradio's own Record and Stop stays hidden, since the Camera control below the view starts and stops the stream through
    ui.js. */
 #webcam .capture-button { display: none !important; }
+/* Its rounded bar would stay as an empty dot, so hide it too unless it holds Gradio's camera picker. */
+#webcam .button-wrap:not(:has(> :not(.capture-button))) { display: none !important; }
 
 /* The Camera control is three joined segments, Off, Stream, and Record, with the chosen one purple. */
 #camera-mode { padding: 0 !important; background: none !important; border: none !important; }
@@ -240,9 +242,12 @@ html.sidebar-folded #logo { width: 36px !important; height: 22px !important; top
 
 /* The settings menu opens over the page from the sidebar, and ui.js places it under its button. */
 #settings-menu { position: fixed; inset: auto; width: 300px; min-width: 0 !important; margin: 0; padding: 16px; gap: 14px;
-                 overflow: visible; border: 1px solid var(--block-border-color); border-radius: 12px;
+                 overflow: visible; border: 1px solid var(--color-accent); border-radius: 12px;
                  background: var(--block-background-fill); color: var(--body-text-color);
-                 box-shadow: 0 12px 32px rgb(0 0 0 / 0.18); }
+                 box-shadow: 0 16px 40px rgb(0 0 0 / 0.45); }
+
+/* Dim the page behind the open menu, so the menu stands out in both themes. */
+#settings-menu::backdrop { background: rgb(0 0 0 / 0.4); }
 #settings-menu:not(:popover-open), #settings-refresh, body:has(#settings-loading [role="status"]) #settings-menu { display: none !important; }
 #settings-menu .html-container { padding: 0 !important; }
 
