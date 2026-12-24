@@ -337,7 +337,8 @@ def check_candidate_settings(settings: Settings, label: str) -> None:
     if candidates.batch_size > candidates.pool_size:
         raise SettingsError(f"{label}: candidates.batch_size must be at most candidates.pool_size ({candidates.pool_size}), got {candidates.batch_size}.")  # noqa: E501
 
-    if candidates.settle_seconds < interval:
+    # Guide mode does not run the hidden-image pool, so pool settle pacing only applies when no guide is active.
+    if settings.debug.guide is None and candidates.settle_seconds < interval:
         raise SettingsError(f"{label}: candidates.settle_seconds must be at least ui.capture_interval_seconds ({interval}), got {candidates.settle_seconds}.")  # noqa: E501
 
 

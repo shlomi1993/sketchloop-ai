@@ -69,6 +69,7 @@
 
 /* The lasso layer ui.js puts over the sketch image in an open drawing with AI. */
 #study-sketch-view .lasso-layer { position: absolute; z-index: 5; cursor: crosshair; touch-action: none; }
+#study-sketch-view.guide-view .lasso-layer { cursor: default; }
 
 /* A locked start field keeps the normal text color, and its tinted background shows that it cannot be changed. ui.py sets
    the class. */

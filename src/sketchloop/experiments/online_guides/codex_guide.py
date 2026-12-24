@@ -28,7 +28,7 @@ from sketchloop.experiments.online_guides.claude_guide import (GUIDANCE_EVENT, M
                                                                SUGGEST_EVENT, TRACK_SCALES, WAIT_STEP_SECONDS, ClaudeGuide,
                                                                GuideError, GuideReply, GuideReplyError, GuideSketching,
                                                                GuideSuggestion, ProcessFactory, make_stroke_map,
-                                                               parse_guide_reply, track_drawing)
+                                                               parse_guide_reply, split_command, track_drawing)
 from sketchloop.follow import find_occluders
 from sketchloop.guide import UNTRIED_NOTE, GuideModel, GuideStatus
 from sketchloop.preprocessing import PaperCanvas, decode_grayscale, flatten_shading
@@ -832,14 +832,15 @@ class CodexGuide(ClaudeGuide):
         return shutil.which(configured or CODEX_COMMAND)
 
     @classmethod
-    def list_models(cls) -> tuple[GuideModel, ...]:
+    def list_models(cls, configured_command: str | None = None) -> tuple[GuideModel, ...]:
         """
         Return the models Codex CLI lists for this subscription, or the default alone when it cannot say.
         """
         # The catalog changes with Codex CLI, so it is asked each time, and a missing or failing CLI must not stop the page.
+        command = split_command(configured_command or "") or [CODEX_COMMAND]
         try:
-            reply = subprocess.run([CODEX_COMMAND, "debug", "models"], capture_output=True, timeout=CATALOG_TIMEOUT_SECONDS,
-                                   check=True, stdin=subprocess.DEVNULL)
+            reply = subprocess.run([*command, "debug", "models"], capture_output=True, timeout=CATALOG_TIMEOUT_SECONDS,
+                                   check=True, stdin=subprocess.DEVNULL, env=build_codex_environment(command))
             listed = [model for model in json.loads(reply.stdout)["models"] if model["visibility"] == "list"]
             names = {model["slug"]: model["display_name"].replace("-", " ").replace("GPT ", "GPT-") for model in listed}
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
@@ -995,6 +996,15 @@ class CodexGuide(ClaudeGuide):
             result["cancelled"] = True
         return result
 
+    def _describe_suggestion_place(self, suggestion: GuideSuggestion) -> str:
+        """
+        Describe where one suggestion sits now, naming temporarily hidden tracking instead of outside the canvas.
+        """
+        if not suggestion.shapes and suggestion.raster is None and self._placement_visible.get(suggestion.turn) is False:
+            return "temporarily hidden while tracking"
+
+        return super()._describe_suggestion_place(suggestion)
+
     def _describe_turn(self, events: Sequence[str], suggestions: Sequence[GuideSuggestion], guidance: str,
                        carried_notes: Sequence[str]) -> str:
         """
@@ -1025,11 +1035,11 @@ class CodexGuide(ClaudeGuide):
 
     def describe(self) -> GuideStatus:
         """
-        Report the guide's state, estimating a running turn from earlier turns of the same phase.
+        Report the guide's state with its single-concept capacity, estimating a running turn from earlier same-phase turns.
         """
         # Estimate each stage from that stage's timings, so quick observations do not promise a short image turn.
         with self._condition:
-            status = super().describe()
+            status = replace(super().describe(), max_suggestions=1)
             durations = [turn["latency_seconds"] for turn in self._log["turns"] if turn.get("phase") == self._reply_phase
                          and not turn.get("cancelled") and (self._reply_phase != CodexPhase.REFINE or turn.get("images"))][-10:]
             if status.thinking_seconds is not None:

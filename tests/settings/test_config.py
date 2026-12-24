@@ -91,5 +91,11 @@ def test_settings_mistakes_refused(tmp_path: Path, read_refusal: Callable[..., s
         refusal = read_refusal(lambda: check_candidate_settings(settings, "sketchloop.toml"), SettingsError)
         assert message in refusal, f"Expected {message!r}, got {refusal!r}"
 
-    # The defaults, and a settle time equal to the frame interval, are accepted.
+    # The defaults, a settle time equal to the frame interval, and guide mode with larger capture intervals are accepted.
     check_candidate_settings(Settings(ui=UiSettings(capture_interval_seconds=1.75)), "sketchloop.toml")
+    from sketchloop.settings import DebugSettings
+
+    check_candidate_settings(
+        Settings(ui=UiSettings(capture_interval_seconds=2.5), debug=DebugSettings(guide="codex")),
+        "codex.toml",
+    )

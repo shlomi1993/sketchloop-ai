@@ -707,13 +707,14 @@ def test_settings_make_a_codex_guide() -> None:
     The guide named codex in the settings is a CodexGuide with the configured command, model, and shared limits.
     """
     debug = DebugSettings(guide="codex", temporary_runs=True, guide_command=sys.executable, guide_model="configured-model",
-                          guide_max_suggestions=2)
+                          guide_idle_seconds=25.0, guide_max_suggestions=2)
     chosen = make_guide_factory(Settings(debug=debug))
     assert chosen is not None and chosen[1] == CODEX_WARNING, "Expected a Codex guide factory with its warning"
     guide = chosen[0]("a chair", (512, 360), None)
     try:
         assert isinstance(guide, CodexGuide) and guide._model == "configured-model", "Codex model or guide type was lost"
-        assert guide.describe().max_suggestions == 2, "Shared guide settings were lost"
+        assert guide._idle_seconds == 25.0, "Shared guide settings were lost"
+        assert guide.describe().max_suggestions == 1, "Codex guide must report its single-concept capacity"
     finally:
         guide.close()
 
@@ -996,3 +997,39 @@ def test_codex_process_collects_quantized_mtime_images_and_keeps_reply_when_erro
         assert collected == {str(image_file): b"png-bytes"}, f"Expected quantized-mtime image collected, got {collected}"
     finally:
         process.close()
+
+
+@pytest.mark.sanity
+def test_codex_guide_reports_single_capacity_hidden_tracking_place_and_list_models_env(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    CodexGuide caps describe().max_suggestions at 1, reports temporarily hidden suggestions clearly in turn prompts,
+    and passes configured command and sanitized environment to list_models().
+    """
+    guide = CodexGuide([sys.executable], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None,
+                       max_suggestions=3, idle_seconds=60.0)
+    assert guide.describe().max_suggestions == 1, f"Expected single-concept capacity, got {guide.describe().max_suggestions}"
+
+    # Temporarily hidden suggestions describe tracking occlusion rather than outside the canvas.
+    guide._placement_visible[1] = False
+    hidden = GuideSuggestion(id="s1", label="curved arm", shapes=(), turn=1, shown_at=0.0)
+    prompt_text = guide._describe_turn([], [hidden], "", [])
+    assert "temporarily hidden while tracking" in prompt_text, f"Expected tracking wording, got {prompt_text}"
+    assert "outside the canvas" not in prompt_text, f"Unexpected off-canvas wording in {prompt_text}"
+
+    # list_models respects configured_command and strips OPENAI_API_KEY via build_codex_environment.
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-key")
+    recorded: dict[str, Any] = {}
+
+    def fake_run(arguments: Sequence[str], **options: Any) -> subprocess.CompletedProcess[bytes]:
+        """
+        Record the command and environment passed to subprocess.run.
+        """
+        recorded["arguments"] = list(arguments)
+        recorded["env"] = options.get("env")
+        return subprocess.CompletedProcess(list(arguments), 0, stdout=b'{"models": []}')
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    CodexGuide.list_models("custom-codex --profile work")
+    assert recorded["arguments"] == ["custom-codex", "--profile", "work", "debug", "models"], f"Bad cmd: {recorded}"
+    assert isinstance(recorded["env"], dict) and "OPENAI_API_KEY" not in recorded["env"], f"Env leaked key: {recorded}"

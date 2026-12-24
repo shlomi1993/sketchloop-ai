@@ -54,6 +54,9 @@ PROGRESS_CAP: Final = 0.95
 # The class that tells ui.js to put the lasso layer over the sketch view, set only in an open drawing with AI.
 LASSO_CLASS: Final = "lasso"
 
+# The class that tells ui.js to enable right-click dismissal without left-drag lassoing in guide mode.
+GUIDE_VIEW_CLASS: Final = "guide-view"
+
 # The class that tells ui.js to keep a sent lasso's outline while its suggestion is being prepared.
 LASSO_PENDING_CLASS: Final = "lasso-pending"
 
@@ -202,7 +205,7 @@ def describe_candidate_progress(view: DrawingView | None, candidates: CandidateS
 
     progress = estimate_job_progress(candidates.job_seconds, candidates.typical_job_seconds)
     percent = "" if progress is None else str(round(100 * progress))
-    ready = f"{candidates.pool_count}/{candidates.pool_size}"
+    ready = "" if candidates.guided else f"{candidates.pool_count}/{candidates.pool_size}"
     return f'<div data-ready="{ready}" data-progress="{percent}" data-resets="{candidates.suggestion_resets}"></div>'
 
 
