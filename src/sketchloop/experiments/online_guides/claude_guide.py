@@ -1234,6 +1234,12 @@ class ClaudeGuide(Guide):
         """
         return make_stroke_map(gray)
 
+    def _make_tracking_map(self, gray: np.ndarray) -> np.ndarray:
+        """
+        Map the newest frame's drawing for background tracking, defaulting to the reference map.
+        """
+        return self._make_reference_map(gray)
+
     def _track_reference(self, reference: np.ndarray, current: np.ndarray, previous: Warp | None) -> Warp | None:
         """
         Find the warp from a placement frame's map to the newest one, or None when the drawing is lost.
@@ -1355,7 +1361,7 @@ class ClaudeGuide(Guide):
 
             # Align outside the lock, so turns and the page never wait for it.
             assert gray is not None, "A suggestion's reference map exists only after a canvas arrived."
-            current = self._make_reference_map(gray)
+            current = self._make_tracking_map(gray)
             found = {turn: self._track_reference(reference, current,
                                                  warps.get(turn, np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)))
                      for turn, reference in references.items()}
