@@ -717,6 +717,23 @@ window.sketchloop = {
         }).observe(document.body, {subtree: true, childList: true, characterData: true});
     },
 
+    // Send the Guidance prompt on Enter, as a chat box does, and keep Shift+Enter for a new line. Gradio does the reverse
+    // in a box of several lines, on keypress, so its handler never sees either key: Enter presses the Send button, and
+    // Shift+Enter types its new line. The window hears each key first, before Gradio's own listeners. A key that
+    // finishes typing in an input method is left alone.
+    sendGuidanceOnEnter() {
+        for (const type of ["keydown", "keypress"]) {
+            window.addEventListener(type, event => {
+                const box = event.target.closest?.("#guidance-prompt textarea");
+                if (!box || event.key !== "Enter" || event.isComposing) return;
+                event.stopImmediatePropagation();
+                if (event.shiftKey) return;
+                event.preventDefault();
+                if (type === "keydown") box.closest("#guidance-prompt").querySelector(".submit-button")?.click();
+            }, true);
+        }
+    },
+
     // Follow the Camera control and the page's other state on one timer.
     watchWebcam() {
         setInterval(() => {
@@ -736,3 +753,4 @@ window.sketchloop.initializeTheme();
 window.sketchloop.initializeSidebar();
 window.sketchloop.watchWebcam();
 window.sketchloop.watchStatus();
+window.sketchloop.sendGuidanceOnEnter();

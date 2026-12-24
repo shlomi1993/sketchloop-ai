@@ -1334,7 +1334,7 @@ class SketchPage:
                 # Suggest and the Guidance prompt, shown only in a drawing with AI.
                 another = gr.Button(ANOTHER_LABEL, variant="primary", visible=False, interactive=False,
                                     elem_id="another-suggestion")
-                guidance_prompt = gr.Textbox(label="Guidance prompt", placeholder=GUIDANCE_PROMPT_PLACEHOLDER, lines=3,
+                guidance_prompt = gr.Textbox(label="Guidance prompt", placeholder=GUIDANCE_PROMPT_PLACEHOLDER, lines=5,
                                              submit_btn="Send", visible=False, elem_id="guidance-prompt")
 
                 # Reset and pause share one row, half each, shown only in an open drawing with AI.
