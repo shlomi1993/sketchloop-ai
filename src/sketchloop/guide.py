@@ -149,6 +149,12 @@ class Guide(Approach, ABC):
         """
         ...
 
+    def wait_until_stopped(self, timeout_seconds: float | None = None) -> bool:
+        """
+        Wait until the guide's background threads have stopped, returning whether all work ended.
+        """
+        return True
+
 
 # Makes a drawing's guide from its Initial prompt, canvas size, and folder.
 GuideFactory: TypeAlias = Callable[[str, tuple[int, int], Path | None], Guide]

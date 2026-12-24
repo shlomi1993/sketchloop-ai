@@ -552,6 +552,7 @@ class CodexProcess:
         self._error_log = error_log
         self._session: str | None = None
         self._process: subprocess.Popen[str] | None = None
+        self._active_turns = 0
         self._lock = threading.Lock()
         self._closed = False
         self._cancelled = False
@@ -628,6 +629,7 @@ class CodexProcess:
         Run one turn's command and return its exit code and output, keeping its error output in the log.
         """
         # Never hold the lifecycle lock while waiting for the CLI, so Finish can stop a running image turn.
+        remove_folder = False
         try:
             with self._lock:
                 if self._closed or self._cancelled:
@@ -637,6 +639,7 @@ class CodexProcess:
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                            start_new_session=os.name != "nt")
                 self._process = process
+                self._active_turns += 1
             try:
                 stdout, stderr = process.communicate(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
@@ -646,29 +649,36 @@ class CodexProcess:
             finally:
                 with self._lock:
                     self._process = None
+                    self._active_turns -= 1
+                    remove_folder = self._closed and self._active_turns == 0
         except OSError as error:
             raise GuideError(f"The Codex command could not run: {error.strerror or error}.") from None
+        finally:
+            if remove_folder:
+                shutil.rmtree(self._folder, ignore_errors=True)
 
+        # Warn rather than discarding a completed reply when stderr cannot be appended to the error log.
         if self._error_log is not None:
             try:
                 self._error_log.parent.mkdir(parents=True, exist_ok=True)
                 with self._error_log.open("a", encoding="utf-8") as stream:
                     stream.write(stderr)
-            except OSError:
-                raise GuideError("The Codex error log could not be saved. Check the drawing folder's permissions.") from None
+            except OSError as error:
+                print(f"Codex guide: the error log could not be saved: {error.strerror or error}.", flush=True)
         return process.returncode, stdout
 
     def _collect_images(self, previous: set[str], started_ns: int) -> dict[str, bytes]:
         """
         Read the images the CLI generated in this session since the turn started, by path.
         """
-        # Read only new, regular artifacts in this CLI session, never arbitrary paths from the model's reply.
+        # Read only new, regular artifacts in this CLI session, allowing 1 s mtime slack for coarse filesystem timestamps.
         assert self._session is not None, "A turn names its session before its images are read."
         folder = self._images_root / self._session
+        cutoff_ns = started_ns - 1_000_000_000
         images = {}
         try:
             for path in sorted(folder.glob("*")):
-                if path.name in previous or path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns < started_ns:
+                if path.name in previous or path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns < cutoff_ns:
                     continue
 
                 if path.stat().st_size > MAX_IMAGE_BYTES:
@@ -750,17 +760,23 @@ class CodexProcess:
         """
         with self._lock:
             self._cancelled = True
-            if self._process is not None:
-                self._stop_process(self._process)
+            process = self._process
+        if process is not None:
+            self._stop_process(process)
 
     def close(self) -> None:
         """
-        End the session and delete its folder.
+        End the session and delete its folder once no turn is still running inside it.
         """
         with self._lock:
             self._closed = True
-        self.kill()
-        shutil.rmtree(self._folder, ignore_errors=True)
+            self._cancelled = True
+            process = self._process
+            remove_folder = self._active_turns == 0
+        if process is not None:
+            self._stop_process(process)
+        if remove_folder:
+            shutil.rmtree(self._folder, ignore_errors=True)
 
 
 class CodexGuide(ClaudeGuide):

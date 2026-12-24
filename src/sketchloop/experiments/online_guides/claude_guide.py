@@ -1145,14 +1145,32 @@ class ClaudeGuide(Guide):
         """
         Send one turn, starting a session first, or a fresh one once this one took its share of turns.
         """
-        # A long drawing moves to a fresh session, which the turn's text tells about the earlier notes.
-        if self._process is not None and self._session_turns >= self._turns_per_session:
-            self._process.close()
-            self._process = None
-        if self._process is None:
+        # Check closure before and after constructing a process so close() never misses a session starting in parallel.
+        with self._condition:
+            if self._closed:
+                raise GuideError(f"The {self.name} guide is closed.")
+
+            if self._process is not None and self._session_turns >= self._turns_per_session:
+                old_process = self._process
+                self._process = None
+            else:
+                old_process = None
+            process = self._process
+        if old_process is not None:
+            old_process.close()
+        if process is None:
             error_log = self._folder / "guide" / f"{self.name.lower()}-errors.log" if self._folder is not None else None
-            self._process = self._start_process(self._command, self._model, self._prompt, error_log)
-            self._session_turns = 0
+            created = self._start_process(self._command, self._model, self._prompt, error_log)
+            with self._condition:
+                if self._closed:
+                    process = None
+                else:
+                    self._process = created
+                    self._session_turns = 0
+                    process = created
+            if process is None:
+                created.close()
+                raise GuideError(f"The {self.name} guide is closed.")
 
         # Send the flattened canvas as PNG, with the grid when asked, and the turn's text.
         sent = add_coordinate_grid(image) if self._grid else image
@@ -1162,8 +1180,12 @@ class ClaudeGuide(Guide):
         if self.plain_reference:
             encoded = base64.b64encode(cv2.imencode(".png", image)[1].tobytes()).decode("ascii")
             content.insert(1, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": encoded}})
-        self._session_turns += 1
-        return self._process.ask(content, self.timeout_seconds)
+        with self._condition:
+            if self._closed:
+                raise GuideError(f"The {self.name} guide is closed.")
+
+            self._session_turns += 1
+        return process.ask(content, self.timeout_seconds)
 
     def _apply_reply(self, reply: GuideReply, turn: int, reference_map: np.ndarray | None,
                      allow_early_removal: frozenset[str] = frozenset()) -> list[str]:
@@ -1228,6 +1250,20 @@ class ClaudeGuide(Guide):
                 self._log["suggestions"][suggestion_id]["image"] = suggestion.image
         return held
 
+    def _write_log_file(self) -> None:
+        """
+        Write guide.json atomically in the drawing folder, warning in the terminal when saving fails.
+        """
+        if self._folder is None:
+            return
+
+        try:
+            self._folder.mkdir(parents=True, exist_ok=True)
+            with self._condition:
+                write_json_atomic(self._folder / "guide.json", self._log)
+        except OSError as error:
+            print(f"{self.name} guide: the log could not be saved: {error.strerror or error}.", flush=True)
+
     def _save_log(self, number: int, image: np.ndarray) -> None:
         """
         Save the frame Claude saw and the whole log in the drawing folder, warning in the terminal when that fails.
@@ -1239,10 +1275,9 @@ class ClaudeGuide(Guide):
             frames = self._folder / "guide"
             frames.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(frames / f"frame-{number:04d}.png"), image)
-            with self._condition:
-                write_json_atomic(self._folder / "guide.json", self._log)
         except OSError as error:
-            print(f"{self.name} guide: the log could not be saved: {error.strerror or error}.", flush=True)
+            print(f"{self.name} guide: the frame could not be saved: {error.strerror or error}.", flush=True)
+        self._write_log_file()
 
     def _make_reference_map(self, gray: np.ndarray) -> np.ndarray:
         """
@@ -1386,19 +1421,32 @@ class ClaudeGuide(Guide):
                 kept = {turn: warp for turn, warp in found.items() if warp is not None and turn in self._reference_maps}
                 self._warps.update(kept)
 
+    def wait_until_stopped(self, timeout_seconds: float | None = None) -> bool:
+        """
+        Wait until the guide's turn and tracking threads have ended, returning whether both stopped.
+        """
+        deadline = None if timeout_seconds is None else time.monotonic() + max(0.0, timeout_seconds)
+        for thread in (self._thread, self._tracker):
+            if thread.is_alive():
+                remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+                thread.join(remaining)
+        return not (self._thread.is_alive() or self._tracker.is_alive())
+
     def close(self, wait_seconds: float = 10.0) -> None:
         """
-        Stop taking turns and tracking, wait briefly for a running turn, and stop Claude.
+        Stop taking turns and tracking, wait briefly for a running turn, stop Claude, and flush final guide.json updates.
         """
         with self._condition:
             self._closed = True
+            process = self._process
             self._condition.notify_all()
 
         # A turn waiting for its reply ends when its process does, so the thread notices the close at once.
-        process = self._process
         if process is not None:
             process.kill()
-        for thread in (self._thread, self._tracker):
-            if thread.is_alive():
-                thread.join(wait_seconds)
+        self.wait_until_stopped(wait_seconds)
+        with self._condition:
+            has_records = bool(self._log["turns"] or self._log["suggestions"] or self._log.get("tracking"))
+        if has_records:
+            self._write_log_file()
 
