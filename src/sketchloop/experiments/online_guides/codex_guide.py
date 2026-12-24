@@ -19,7 +19,7 @@ import time
 
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
@@ -129,6 +129,7 @@ RETAINED_TRACKING_PERCENTILE: Final = 60  # Source ink that must still fit a pre
 DRAWING_PAUSE_SECONDS: Final = 2.0  # Quiet time before the guide reviews new physical strokes
 DRAWING_CHANGE_PIXELS: Final = 24  # Changed stroke pixels outside the edge tolerance that mark drawing activity
 DRAWING_REACH_PIXELS: Final = 2  # Stroke-edge jitter ignored when finding local drawing activity
+DRAWING_REACH_KERNEL: Final = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * DRAWING_REACH_PIXELS + 1,) * 2)
 DRAWING_DARKNESS_DELTA: Final = 20  # Minimum local darkness change (gray levels) required to ignore camera sensor noise
 DRAWING_MIN_DARKNESS: Final = 18  # Minimum local darkness of a real stroke change, above faint paper flicker
 MAX_REFINEMENT_ATTEMPTS: Final = 2  # Most REFINE attempts per quick concept before keeping the vector preview
@@ -204,32 +205,80 @@ def read_codex_events(stdout: str) -> tuple[str | None, str, str | None]:
     return session, reply, failure
 
 
+@dataclass(frozen=True, slots=True)
+class InkMasks:
+    """
+    Ink and occluder masks extracted once from a shading-flattened canvas.
+    """
+    darkness: np.ndarray  # Local stroke darkness (0..255) relative to the 31x31 median paper estimate
+    occluders: np.ndarray  # Boolean mask of hands, pens, or large dark occluders
+    source_ink: np.ndarray  # Boolean mask of sharp pencil strokes outside occluders (>= 3 px components)
+    paper_ink: np.ndarray  # Boolean mask of strokes and occluders kept clear of guide overlays
+
+
+def filter_components(mask: np.ndarray, min_area: int) -> np.ndarray:
+    """
+    Return a boolean mask keeping only connected components with at least min_area pixels.
+    """
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    kept = [index for index in range(1, count) if stats[index, cv2.CC_STAT_AREA] >= min_area]
+    return np.isin(labels, kept)
+
+
+def mask_bounds(mask: np.ndarray) -> tuple[int, int, int, int] | None:
+    """
+    Return half-open (left, top, right, bottom) pixel bounds of nonzero mask pixels, or None when empty.
+    """
+    rows, columns = np.nonzero(mask)
+    if not rows.size:
+        return None
+
+    return int(columns.min()), int(rows.min()), int(columns.max() + 1), int(rows.max() + 1)
+
+
+def distance_to_mask(mask: np.ndarray) -> np.ndarray:
+    """
+    Return the L2 pixel distance from each pixel to the nearest True pixel in mask.
+    """
+    return cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_L2, 5)
+
+
+def extract_ink_masks(normalized: np.ndarray) -> InkMasks:
+    """
+    Extract darkness, occluders, sharp source ink, and paper mask once from a shading-flattened canvas.
+    """
+    # Compute the 31x31 paper estimate and occluder mask once per frame so callers never repeat them.
+    paper = cv2.medianBlur(normalized, 31).astype(np.int16)
+    darkness = np.clip(paper - normalized.astype(np.int16), 0, 255).astype(np.uint8)
+    occluders = find_occluders(normalized)
+    raw_ink = darkness >= 12
+    source_ink = filter_components(raw_ink & ~occluders, MIN_STROKE_COMPONENT_PIXELS)
+    return InkMasks(darkness=darkness, occluders=occluders, source_ink=source_ink, paper_ink=raw_ink | occluders)
+
+
 def find_source_ink(gray: np.ndarray) -> np.ndarray:
     """
     Mask sharp pencil strokes outside hands, keeping specks of at least 3 pixels.
     """
-    # Use sharp local contrast instead of a blurred tracking map, retaining new strokes close to an existing edge.
-    paper = cv2.medianBlur(gray, 31).astype(np.int16)
-    ink = ((paper - gray.astype(np.int16)) >= 12) & ~find_occluders(gray)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8))
-    kept = [index for index in range(1, count) if stats[index, cv2.CC_STAT_AREA] >= 3]
-    return np.isin(labels, kept)
+    return extract_ink_masks(gray).source_ink
 
 
 def measure_stroke_distance(image: np.ndarray, source_ink: np.ndarray, percentile: float = 95) -> float:
     """
     Return the given percentile of the distances from the source strokes to the nearest strokes of an image.
     """
-    distances = cv2.distanceTransform((~find_source_ink(image)).astype(np.uint8), cv2.DIST_L2, 5)
+    distances = distance_to_mask(find_source_ink(image))
     return float(np.percentile(distances[source_ink], percentile))
 
 
-def find_drawing_ink(canvas: np.ndarray, *, include_small_parts: bool = False) -> np.ndarray:
+def find_drawing_ink(canvas: np.ndarray, *, include_small_parts: bool = False,
+                     source_ink: np.ndarray | None = None) -> np.ndarray:
     """
     Mask the drawing's significant strokes, leaving out page edges, specks, and parts under 5% of the largest one.
     """
     # Exclude page edges and specks from live tracking, retaining significant parts of the actual drawing.
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(find_source_ink(canvas).astype(np.uint8))
+    sharp_ink = source_ink if source_ink is not None else find_source_ink(canvas)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(sharp_ink.astype(np.uint8))
     height, width = canvas.shape
     parts = []
     for index in range(1, count):
@@ -261,7 +310,7 @@ def measure_tracking_distance(reference: np.ndarray, current: np.ndarray, warp: 
     if expected_pixels < 30 or np.count_nonzero(current) < 30 or np.count_nonzero(transformed) < expected_pixels * 0.85:
         return float("inf")
 
-    distances = cv2.distanceTransform((~current).astype(np.uint8), cv2.DIST_L2, 5)
+    distances = distance_to_mask(current)
     return float(np.percentile(distances[transformed], percentile))
 
 
@@ -270,11 +319,13 @@ def find_sketch_placement(reference: np.ndarray, current: np.ndarray) -> np.ndar
     Find the zoom and shift that put the placement frame's drawing ink on the current ink, or None without a verified one.
     """
     # Search source-ink matches across zoom levels without rewarding paper edges or penalizing added drawing.
-    rows, columns = np.nonzero(reference)
-    left, top, right, bottom = int(columns.min()), int(rows.min()), int(columns.max() + 1), int(rows.max() + 1)
+    box = mask_bounds(reference)
+    if box is None:
+        return None
+
+    left, top, right, bottom = box
     source = reference[top:bottom, left:right].astype(np.uint8)
-    distances = cv2.distanceTransform((~current).astype(np.uint8), cv2.DIST_L2, 5)
-    bounded = np.minimum(distances, MAX_COMPLETION_DISTANCE_PIXELS)
+    bounded = np.minimum(distance_to_mask(current), MAX_COMPLETION_DISTANCE_PIXELS)
     candidates = []
     for scale in TRACK_SCALES:
         template = cv2.resize(source, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST).astype(np.float32)
@@ -328,12 +379,12 @@ def choose_completion_box(canvas: np.ndarray) -> tuple[int, int, int, int]:
     """
     # Ignore thin page-edge artifacts and isolated specks when finding the actual drawing's working area.
     height, width = canvas.shape
-    rows, columns = np.nonzero(find_drawing_ink(canvas))
-    if not rows.size:
+    box = mask_bounds(find_drawing_ink(canvas))
+    if box is None:
         return 0, 0, width, height
 
     # Leave space for the model to build form around the drawing's anchors.
-    left, top, right, bottom = int(columns.min()), int(rows.min()), int(columns.max() + 1), int(rows.max() + 1)
+    left, top, right, bottom = box
     padding = max(32, round(max(right - left, bottom - top) * 0.65))
 
     # Prefer a square edit target when it can hold the sketch with room, avoiding near-square generator rounding failures.
@@ -352,9 +403,12 @@ def find_completion_translation(image: np.ndarray, source_ink: np.ndarray) -> np
     Find a small shift that puts a generated image's strokes on the source strokes, or None without a verified one.
     """
     # Match only original anchors against generated ink, without penalizing substantial new geometry.
-    distances = cv2.distanceTransform((~find_source_ink(image)).astype(np.uint8), cv2.DIST_L2, 5)
-    rows, columns = np.nonzero(source_ink)
-    left, top, right, bottom = int(columns.min()), int(rows.min()), int(columns.max() + 1), int(rows.max() + 1)
+    box = mask_bounds(source_ink)
+    if box is None:
+        return None
+
+    left, top, right, bottom = box
+    distances = distance_to_mask(find_source_ink(image))
     anchors = source_ink[top:bottom, left:right]
     scores = cv2.matchTemplate(np.minimum(distances, MAX_COMPLETION_DISTANCE_PIXELS), anchors.astype(np.float32), cv2.TM_CCORR)
     reach = max(8, round(min(image.shape) * 0.15))
@@ -449,13 +503,11 @@ def make_image_strokes(payload: bytes, canvas: np.ndarray) -> tuple[np.ndarray, 
             raise GuideReplyError("The image changed too many existing strokes. Keep the sketch's anchors in your completion.")
 
     # Suppress repeated source ink with a narrow distance mask, preserving pencil antialiasing and nearby new details.
-    source_distance = cv2.distanceTransform((~source_ink).astype(np.uint8), cv2.DIST_L2, 5)
+    source_distance = distance_to_mask(source_ink)
     darkness = np.maximum(cv2.medianBlur(aligned, 31).astype(np.int16) - aligned.astype(np.int16), 0)
     strokes = np.clip(darkness * 2, 0, 255).astype(np.uint8)
     strokes[(source_distance <= REPEATED_STROKE_REACH_PIXELS) | (strokes < 24) | find_occluders(canvas)] = 0
-    count, labels, stats, _ = cv2.connectedComponentsWithStats((strokes > 0).astype(np.uint8))
-    kept = [index for index in range(1, count) if stats[index, cv2.CC_STAT_AREA] >= MIN_STROKE_COMPONENT_PIXELS]
-    strokes[~np.isin(labels, kept)] = 0
+    strokes[~filter_components(strokes > 0, MIN_STROKE_COMPONENT_PIXELS)] = 0
     if np.count_nonzero(strokes) < MIN_NEW_STROKE_PIXELS:
         raise GuideReplyError("No usable new pencil strokes remain after removing the existing sketch.")
 
@@ -658,9 +710,8 @@ class CodexProcess:
                       f"Plain reference: {reference}\nReference: {right - left} x {bottom - top} pixels, corresponding to "
                       f"full-paper box [{left}, {top}, {right}, {bottom}]. Keep the REFERENCE extent and its existing anchors.")
         else:
-            ink_rows, ink_columns = np.nonzero(find_drawing_ink(gray))
-            bounds = ([int(ink_columns.min()), int(ink_rows.min()), int(ink_columns.max()), int(ink_rows.max())]
-                      if ink_rows.size else None)
+            ink_box = mask_bounds(find_drawing_ink(gray))
+            bounds = [ink_box[0], ink_box[1], ink_box[2] - 1, ink_box[3] - 1] if ink_box is not None else None
             prompt = (f"{text}\nThe attached image is the FULL PAPER. Use its pixel coordinates for SVG paths.\n"
                       f"Existing drawing bounds [left, top, right, bottom]: {bounds}. Keep those marks fixed.\n"
                       f"Keep the completion inside [{left}, {top}, {right}, {bottom}] in full-paper coordinates. "
@@ -813,37 +864,41 @@ class CodexGuide(ClaudeGuide):
         """
         Track continuous stroke-darkness changes for drawing-pause detection and update cached tracking masks.
         """
+        # Run shading flattening, mask extraction, and motion alignment outside the lock to avoid stalling callers.
         gray = canvas.pixels if canvas.pixels is not None else decode_grayscale(canvas.payload)
         normalized = flatten_shading(gray)
-        ink = find_drawing_ink(normalized, include_small_parts=True)
-        occluders = find_occluders(normalized)
-        paper = cv2.medianBlur(normalized, 31).astype(np.int16)
-        darkness = np.clip(paper - normalized.astype(np.int16), 0, 255).astype(np.uint8)
-        reach = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * DRAWING_REACH_PIXELS + 1,) * 2)
-        ignored = occluders
+        masks = extract_ink_masks(normalized)
+        ink = find_drawing_ink(normalized, include_small_parts=True, source_ink=masks.source_ink)
+        ignored = masks.occluders
         if getattr(canvas, "filled_payload", b""):
             filled = decode_grayscale(canvas.filled_payload) > 0
-            ignored = ignored | (cv2.dilate(filled.astype(np.uint8), reach) > 0)
+            ignored = ignored | (cv2.dilate(filled.astype(np.uint8), DRAWING_REACH_KERNEL) > 0)
+
         with self._condition:
-            # Compare continuous darkness deltas outside dilated strokes, occluders, and synthetic filled borders.
-            if self._activity_ink is not None and self._activity_darkness is not None:
-                previous_ink = self._activity_ink.astype(np.uint8)
-                previous_dark = self._activity_darkness
-                distance = measure_tracking_distance(self._activity_ink, ink, IDENTITY_WARP,
-                                                       RETAINED_TRACKING_PERCENTILE)
-                if distance > MAX_TRACKING_DISTANCE_PIXELS:
-                    motion = track_sketch_ink(self._activity_ink, ink, IDENTITY_WARP)
-                    if motion is not None:
-                        previous_ink = cv2.warpAffine(previous_ink, motion, ink.shape[::-1], flags=cv2.INTER_NEAREST)
-                        previous_dark = cv2.warpAffine(previous_dark, motion, ink.shape[::-1], flags=cv2.INTER_LINEAR,
-                                                       borderValue=0)
-                delta = np.abs(darkness.astype(np.int16) - previous_dark.astype(np.int16)) >= DRAWING_DARKNESS_DELTA
-                added = delta & (darkness >= DRAWING_MIN_DARKNESS) & (cv2.dilate(previous_ink, reach) == 0) & ~ignored
-                removed = (delta & (previous_dark >= DRAWING_MIN_DARKNESS)
-                           & (cv2.dilate(ink.astype(np.uint8), reach) == 0) & ~ignored)
-                if np.count_nonzero(added) + np.count_nonzero(removed) >= DRAWING_CHANGE_PIXELS:
-                    self._last_activity_at = self._clock()
-                    self._review_after_pause = True
+            previous_ink_bool = self._activity_ink
+            previous_dark = self._activity_darkness
+
+        activity_detected = False
+        if previous_ink_bool is not None and previous_dark is not None:
+            previous_ink = previous_ink_bool.astype(np.uint8)
+            distance = measure_tracking_distance(previous_ink_bool, ink, IDENTITY_WARP, RETAINED_TRACKING_PERCENTILE)
+            if distance > MAX_TRACKING_DISTANCE_PIXELS:
+                motion = track_sketch_ink(previous_ink_bool, ink, IDENTITY_WARP)
+                if motion is not None:
+                    previous_ink = cv2.warpAffine(previous_ink, motion, ink.shape[::-1], flags=cv2.INTER_NEAREST)
+                    previous_dark = cv2.warpAffine(previous_dark, motion, ink.shape[::-1], flags=cv2.INTER_LINEAR,
+                                                   borderValue=0)
+            delta = np.abs(masks.darkness.astype(np.int16) - previous_dark.astype(np.int16)) >= DRAWING_DARKNESS_DELTA
+            added = (delta & (masks.darkness >= DRAWING_MIN_DARKNESS)
+                     & (cv2.dilate(previous_ink, DRAWING_REACH_KERNEL) == 0) & ~ignored)
+            removed = (delta & (previous_dark >= DRAWING_MIN_DARKNESS)
+                       & (cv2.dilate(ink.astype(np.uint8), DRAWING_REACH_KERNEL) == 0) & ~ignored)
+            activity_detected = np.count_nonzero(added) + np.count_nonzero(removed) >= DRAWING_CHANGE_PIXELS
+
+        with self._condition:
+            if activity_detected:
+                self._last_activity_at = self._clock()
+                self._review_after_pause = True
 
             # Queue the pause-review event as soon as a quiet frame arrives too; _wait_for_turn covers no-frame pauses.
             if self._review_after_pause and not self._is_drawing_now():
@@ -851,10 +906,10 @@ class CodexGuide(ClaudeGuide):
                 self._add_event(PAUSE_REVIEW_EVENT)
 
             self._activity_ink = ink
-            self._activity_darkness = darkness
-            super().observe(canvas)
+            self._activity_darkness = masks.darkness
+            self._record_canvas(gray, normalized)
             self._tracking_ink = ink
-            self._paper_ink = (darkness >= 12) | occluders
+            self._paper_ink = masks.paper_ink
             self._tracking_version = self._newest_version
 
     def _is_turn_due(self, now: float) -> bool:
@@ -995,10 +1050,12 @@ class CodexGuide(ClaudeGuide):
             return super()._place(suggestion)
 
         if self._tracking_version != self._newest_version or self._tracking_ink is None:
-            normalized = flatten_shading(self._newest)
-            self._tracking_ink = find_drawing_ink(normalized, include_small_parts=True)
-            paper = cv2.medianBlur(normalized, 31).astype(np.int16)
-            self._paper_ink = ((paper - normalized.astype(np.int16)) >= 12) | find_occluders(normalized)
+            normalized = (self._newest_flattened[1]
+                          if self._newest_flattened is not None and self._newest_flattened[0] == self._newest_version
+                          else flatten_shading(self._newest))
+            masks = extract_ink_masks(normalized)
+            self._tracking_ink = find_drawing_ink(normalized, include_small_parts=True, source_ink=masks.source_ink)
+            self._paper_ink = masks.paper_ink
             self._tracking_version = self._newest_version
         warp = self._warps.get(suggestion.turn)
         distance = measure_tracking_distance(reference, self._tracking_ink, warp) if warp is not None else float("inf")

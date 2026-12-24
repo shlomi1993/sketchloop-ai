@@ -9,6 +9,7 @@ import os
 import pytest
 import subprocess
 import sys
+import threading
 import time
 
 from collections.abc import Callable, Sequence
@@ -888,3 +889,70 @@ def test_held_feedback_does_not_spin_retry_loops_and_suggest_recovers_after_empt
     guide._placement_visible[2] = True
     guide._end_suggestion("s1", "dismissed", "person")
     assert 2 not in guide._verified_warps and 2 not in guide._placement_visible, "Ended turn leaked tracking metadata"
+
+
+@pytest.mark.sanity
+def test_draw_overlay_runs_motion_tracking_outside_lock_and_omits_claude_log_fields(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    draw_overlay/observe must run extract_ink_masks once per frame and keep self._condition unlocked during motion tracking,
+    while Codex turn logs omit Claude-specific latency and cost keys.
+    """
+    import sketchloop.experiments.online_guides.codex_guide as codex_module
+
+    from types import SimpleNamespace
+
+    guide = CodexGuide([sys.executable], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None,
+                       idle_seconds=60.0)
+    first = np.full((360, 512), 255, np.uint8)
+    cv2.rectangle(first, (120, 100), (220, 200), 40, 2)
+    moved = np.full((360, 512), 255, np.uint8)
+    cv2.rectangle(moved, (140, 110), (240, 210), 40, 2)
+
+    # Count extract_ink_masks calls and verify another thread can acquire _condition while track_sketch_ink runs.
+    mask_calls = 0
+    real_extract = codex_module.extract_ink_masks
+
+    def counted_extract(normalized: np.ndarray) -> codex_module.InkMasks:
+        """
+        Count single-pass ink mask extractions.
+        """
+        nonlocal mask_calls
+        mask_calls += 1
+        return real_extract(normalized)
+
+    lock_free_during_tracking: list[bool] = []
+    real_track = codex_module.track_sketch_ink
+
+    def probe_track(reference: np.ndarray, current: np.ndarray, previous: np.ndarray | None) -> np.ndarray | None:
+        """
+        Verify another thread can acquire guide._condition immediately while motion tracking runs.
+        """
+        acquired = [False]
+
+        def probe() -> None:
+            """
+            Try a non-blocking lock acquisition from a peer thread.
+            """
+            if guide._condition.acquire(blocking=False):
+                acquired[0] = True
+                guide._condition.release()
+
+        worker = threading.Thread(target=probe)
+        worker.start()
+        worker.join(timeout=2.0)
+        lock_free_during_tracking.append(acquired[0])
+        return real_track(reference, current, previous)
+
+    monkeypatch.setattr(codex_module, "extract_ink_masks", counted_extract)
+    monkeypatch.setattr(codex_module, "track_sketch_ink", probe_track)
+
+    guide.draw_overlay(SimpleNamespace(pixels=first, payload=b""))  # type: ignore[arg-type]
+    guide.draw_overlay(SimpleNamespace(pixels=moved, payload=b""))  # type: ignore[arg-type]
+    assert mask_calls == 2, f"Expected one extract_ink_masks call per frame, got {mask_calls}"
+    assert lock_free_during_tracking == [True], f"observe() held _condition during motion tracking: {lock_free_during_tracking}"
+
+    # Codex turn log entries omit Claude-only API timing and cost fields.
+    entry: dict[str, object] = {"turn": 1}
+    guide._extend_turn_log(entry, {"duration_api_ms": 50, "total_cost_usd": 0.01})
+    assert "api_milliseconds" not in entry and "session_cost_usd" not in entry, f"Unexpected Claude fields in {entry}"

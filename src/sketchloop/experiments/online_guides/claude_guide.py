@@ -841,6 +841,7 @@ class ClaudeGuide(Guide):
         self._started_at = clock()
         self._newest: np.ndarray | None = None  # Newest canvas in grayscale
         self._newest_version = 0  # Counts canvases observed, so tracking and turns see when a new one arrived
+        self._newest_flattened: tuple[int, np.ndarray] | None = None  # Version and shading-flattened newest canvas
         self._newest_shrunk: tuple[int, np.ndarray] | None = None  # Version and shrunk flattened copy of the newest canvas
         self._sent: np.ndarray | None = None  # Shrunk flattened copy of the canvas sent last
         self._events: list[str] = []  # Wake-triggering page events since the last turn
@@ -924,15 +925,23 @@ class ClaudeGuide(Guide):
         self._thread.start()
         self._tracker.start()
 
+    def _record_canvas(self, gray: np.ndarray, flattened: np.ndarray | None = None) -> None:
+        """
+        Store the newest grayscale canvas and optional flattened copy with the lock held, waking waiters.
+        """
+        self._newest = gray
+        self._newest_version += 1
+        if flattened is not None:
+            self._newest_flattened = (self._newest_version, flattened)
+        self._condition.notify_all()
+
     def observe(self, canvas: PaperCanvas) -> None:
         """
         Keep the newest canvas, which tracking follows and the next turn sends when the view changed.
         """
         gray = canvas.pixels if canvas.pixels is not None else decode_grayscale(canvas.payload)
         with self._condition:
-            self._newest = gray
-            self._newest_version += 1
-            self._condition.notify_all()
+            self._record_canvas(gray)
 
     def _add_event(self, event: str, *, by_person: bool = False) -> None:
         """
@@ -1029,11 +1038,10 @@ class ClaudeGuide(Guide):
         """
         Return the RGBA overlay of the suggestions on screen, or None without one.
         """
-        # Keep observation and placement in one frame, even when preview requests overlap.
-        with self._condition:
-            if canvas is not None:
-                self.observe(canvas)
-            return draw_guide_overlay(self.list_suggestions(), self._width, self._height)
+        # Run observation outside the lock so frame preprocessing and motion tracking never stall other callers.
+        if canvas is not None:
+            self.observe(canvas)
+        return draw_guide_overlay(self.list_suggestions(), self._width, self._height)
 
     def show_latest_turn(self) -> tuple[np.ndarray | None, int]:
         """
@@ -1041,11 +1049,14 @@ class ClaudeGuide(Guide):
         """
         with self._condition:
             gray, turns = self._newest, len(self._log["turns"])
+            flattened = (self._newest_flattened[1]
+                         if self._newest_flattened is not None and self._newest_flattened[0] == self._newest_version
+                         else None)
             overlay = self.draw_overlay() if gray is not None and turns else None
         if gray is None or not turns:
             return None, 0
 
-        image = cv2.cvtColor(flatten_shading(gray), cv2.COLOR_GRAY2RGB)
+        image = cv2.cvtColor(flattened if flattened is not None else flatten_shading(gray), cv2.COLOR_GRAY2RGB)
         if overlay is not None:
             alpha = overlay[:, :, 3:4].astype(np.float32) / 255
             image = np.rint(image * (1 - alpha) + overlay[:, :, :3] * alpha).astype(np.uint8)
@@ -1069,7 +1080,10 @@ class ClaudeGuide(Guide):
         """
         assert self._newest is not None, "A turn is due only after a canvas arrived."
         if self._newest_shrunk is None or self._newest_shrunk[0] != self._newest_version:
-            self._newest_shrunk = (self._newest_version, shrink_frame(flatten_shading(self._newest)))
+            flattened = (self._newest_flattened[1]
+                         if self._newest_flattened is not None and self._newest_flattened[0] == self._newest_version
+                         else flatten_shading(self._newest))
+            self._newest_shrunk = (self._newest_version, shrink_frame(flattened))
         return self._newest_shrunk[1]
 
     def _is_turn_due(self, now: float) -> bool:
@@ -1256,8 +1270,10 @@ class ClaudeGuide(Guide):
 
     def _extend_turn_log(self, entry: dict[str, object], result: dict[str, object]) -> None:
         """
-        Add what a subclass's transport reported to a turn's log entry, with the lock held.
+        Add Claude CLI latency and cost fields to a turn's log entry, with the lock held.
         """
+        entry["api_milliseconds"] = result.get("duration_api_ms")
+        entry["session_cost_usd"] = result.get("total_cost_usd")
 
     def _take_turn(self, gray: np.ndarray, events: list[str], suggestions: list[GuideSuggestion], guidance: str) -> None:
         """
@@ -1310,8 +1326,7 @@ class ClaudeGuide(Guide):
             self._sent = shrink_frame(flattened)
             entry = {"turn": number, "seconds": round(started - self._started_at, 2), "text": text,
                      "frame": f"guide/frame-{number:04d}.png", "reply": result.get("result"), "error": error, "held": held,
-                     "latency_seconds": round(latency, 2), "api_milliseconds": result.get("duration_api_ms"),
-                     "session_cost_usd": result.get("total_cost_usd"), "on_screen": list(self._suggestions)}
+                     "latency_seconds": round(latency, 2), "on_screen": list(self._suggestions)}
             self._extend_turn_log(entry, result)
             self._log["turns"].append(entry)
         self._save_log(number, flattened)
