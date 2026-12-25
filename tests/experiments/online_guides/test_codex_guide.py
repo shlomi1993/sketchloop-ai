@@ -956,3 +956,43 @@ def test_draw_overlay_runs_motion_tracking_outside_lock_and_omits_claude_log_fie
     entry: dict[str, object] = {"turn": 1}
     guide._extend_turn_log(entry, {"duration_api_ms": 50, "total_cost_usd": 0.01})
     assert "api_milliseconds" not in entry and "session_cost_usd" not in entry, f"Unexpected Claude fields in {entry}"
+
+
+@pytest.mark.sanity
+def test_codex_process_collects_quantized_mtime_images_and_keeps_reply_when_error_log_fails(tmp_path: Path) -> None:
+    """
+    CodexProcess._collect_images accepts new files whose filesystem mtime truncates slightly below started_ns, and an
+    unwritable error log warns without discarding a valid completed reply.
+    """
+    # Build a fake codex command that prints a version and a valid session reply.
+    script = tmp_path / "fake_codex.py"
+    script.write_text(
+        "import json, sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('codex 0.1.0')\n"
+        "    sys.exit(0)\n"
+        "print(json.dumps({'type': 'thread.started', 'thread_id': 'sess-1'}))\n"
+        "print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'ok'}}))\n",
+        encoding="utf-8",
+    )
+    # Use a directory path as error_log so opening it as a file raises OSError on every platform.
+    unwritable_log = tmp_path / "error_log_dir"
+    unwritable_log.mkdir()
+    images_root = tmp_path / "images"
+    process = CodexProcess([sys.executable, str(script)], "gpt-6-sol", "prompt", unwritable_log, images_root=images_root)
+    try:
+        # Unwritable error_log must not discard the valid completed stdout from _run_command.
+        code, stdout = process._run_command([sys.executable, str(script)], 5.0)
+        assert code == 0 and "sess-1" in stdout, f"Expected completed reply despite log failure, got code={code} out={stdout}"
+
+        # A brand-new image whose mtime truncated 200 ms below started_ns must still be collected.
+        process._session = "sess-1"
+        session_folder = images_root / "sess-1"
+        session_folder.mkdir(parents=True)
+        image_file = session_folder / "new.png"
+        image_file.write_bytes(b"png-bytes")
+        started_ns = image_file.stat().st_mtime_ns + 200_000_000
+        collected = process._collect_images(set(), started_ns)
+        assert collected == {str(image_file): b"png-bytes"}, f"Expected quantized-mtime image collected, got {collected}"
+    finally:
+        process.close()

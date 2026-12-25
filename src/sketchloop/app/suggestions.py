@@ -273,6 +273,12 @@ class GuideSuggestions(SuggestionSource):
         """
         self.guide.close()
 
+    def wait_until_stopped(self, timeout_seconds: float | None = None) -> bool:
+        """
+        Wait until the guide's background threads have ended, returning whether all work stopped.
+        """
+        return self.guide.wait_until_stopped(timeout_seconds)
+
 
 class HiddenImageSuggestions(SuggestionSource):
     """

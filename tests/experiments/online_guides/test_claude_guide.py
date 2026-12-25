@@ -7,6 +7,7 @@ import json
 import numpy as np
 import pytest
 import sys
+import threading
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -14,10 +15,10 @@ from types import SimpleNamespace
 from typing import Any
 
 from sketchloop.experiments.online_guides import claude_guide
-from sketchloop.experiments.online_guides.claude_guide import (CLAUDE_WARNING, ClaudeGuide, GuideReplyError, GuideShape,
-                                                               GuideSketching, GuideSuggestion, draw_guide_overlay,
-                                                               find_suggestion_at, make_stroke_map, parse_guide_reply,
-                                                               split_command, track_drawing, warp_shapes)
+from sketchloop.experiments.online_guides.claude_guide import (CLAUDE_WARNING, ClaudeGuide, GuideReply, GuideReplyError,
+                                                               GuideShape, GuideSketching, GuideSuggestion,
+                                                               draw_guide_overlay, find_suggestion_at, make_stroke_map,
+                                                               parse_guide_reply, split_command, track_drawing, warp_shapes)
 from sketchloop.preprocessing import make_paper_canvas
 
 
@@ -301,3 +302,84 @@ def test_claude_session_rotation_carries_notes() -> None:
     guide._take_turn(blank, [], [], "")
     guide._take_turn(blank, [], [], "")
     assert len(prompts) == 2 and "keep wheelbase 1" in prompts[1], f"Rotated session missed carried notes: {prompts}"
+
+
+@pytest.mark.sanity
+def test_close_stops_process_started_in_parallel_and_flushes_paused_dismissal(tmp_path: Path) -> None:
+    """
+    Closing during process construction closes the late process without running ask(), GuideSuggestions.wait_until_stopped()
+    joins guide threads, and close() flushes paused dismissal updates to guide.json.
+    """
+    from sketchloop.app.suggestions import GuideSuggestions
+
+    entered = threading.Event()
+    release = threading.Event()
+    events: list[str] = []
+
+    class BlockingProcess:
+        """
+        Stand-in process that records whether ask() or close() was called after construction.
+        """
+        def ask(self, content: list[dict[str, object]], timeout_seconds: float) -> dict[str, object]:
+            """
+            Record an unexpected ask() after close.
+            """
+            events.append("ask")
+            return {"result": WAIT_REPLY}
+
+        def kill(self) -> None:
+            """
+            Record kill.
+            """
+            events.append("kill")
+
+        def close(self) -> None:
+            """
+            Record close.
+            """
+            events.append("close")
+
+    def slow_start(*args: object) -> BlockingProcess:
+        """
+        Pause construction until close() has begun.
+        """
+        entered.set()
+        release.wait(timeout=2.0)
+        return BlockingProcess()
+
+    folder = tmp_path / "drawing-1"
+    guide = ClaudeGuide([sys.executable], model="opus", initial_prompt="a car", canvas_size=(512, 360), folder=folder,
+                        idle_seconds=60.0, start_process=slow_start)
+    blank = np.full((360, 512), 255, np.uint8)
+    guide.observe(SimpleNamespace(pixels=blank, payload=b""))  # type: ignore[arg-type]
+    guide.start_thread()
+    assert entered.wait(timeout=2.0), "Expected worker to enter _start_process"
+
+    # Close while _start_process is blocked; once released, the newly built process must close without calling ask().
+    closer = threading.Thread(target=guide.close, args=(2.0,))
+    closer.start()
+    while not guide._closed:
+        threading.Event().wait(0.01)
+    release.set()
+    closer.join(timeout=2.0)
+    assert "ask" not in events and "close" in events, f"Expected late process closed without ask(), got {events}"
+
+    # GuideSuggestions.wait_until_stopped delegates to the guide's threads.
+    suggestions = GuideSuggestions(guide, SimpleNamespace())  # type: ignore[arg-type]
+    assert suggestions.wait_until_stopped(1.0), "Expected GuideSuggestions.wait_until_stopped to confirm threads ended"
+
+    # A right-click dismissal while paused is persisted to guide.json when close() runs.
+    dismiss_folder = tmp_path / "drawing-2"
+    paused_guide = ClaudeGuide([sys.executable], model="opus", initial_prompt="a car", canvas_size=(512, 360),
+                               folder=dismiss_folder, idle_seconds=60.0)
+    shape = GuideShape(polyline=((40, 40), (140, 40)))
+    paused_guide._apply_reply(
+        GuideReply(sketching=GuideSketching.PAUSING, note="line", remove=(),
+                   show=(GuideSuggestion(id="s1", label="roof", shapes=(shape,)),)),
+        1, None,
+    )
+    paused_guide.set_paused(True)
+    assert paused_guide.dismiss_at(90, 40) == "s1", "Expected right click to dismiss s1"
+    paused_guide.close()
+    saved = json.loads((dismiss_folder / "guide.json").read_text(encoding="utf-8"))
+    assert saved["suggestions"]["s1"]["removed_reason"] == "dismissed", f"Expected flushed dismissal, got {saved}"
