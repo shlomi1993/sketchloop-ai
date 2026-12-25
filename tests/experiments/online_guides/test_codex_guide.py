@@ -830,3 +830,61 @@ def test_still_noisy_frames_do_not_trigger_drawing_activity_and_pause_fires_with
     cv2.line(with_small, (400, 180), (430, 180), 40, 2)
     tracked = guide._make_tracking_map(with_small)
     assert np.count_nonzero(tracked[170:190, 395:435]) > 0, "Background tracking map must preserve small existing parts"
+
+
+@pytest.mark.sanity
+def test_held_feedback_does_not_spin_retry_loops_and_suggest_recovers_after_empty_reply() -> None:
+    """
+    Held drawing messages do not wake immediate retries, refinement refusals stop after the retry cap, Suggest stays
+    clickable after an empty reply, and ending a suggestion clears Codex tracking metadata.
+    """
+    from types import SimpleNamespace
+
+    now = [0.0]
+    guide = CodexGuide([sys.executable], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None,
+                       idle_seconds=15.0, min_turn_seconds=2.0, clock=lambda: now[0])
+    blank = np.full((360, 512), 255, np.uint8)
+    cv2.rectangle(blank, (150, 120), (280, 240), 40, 2)
+    guide.observe(SimpleNamespace(pixels=blank, payload=b""))  # type: ignore[arg-type]
+    guide._last_turn_at = 0.0
+    guide._sent = guide._shrink_newest()
+    preview = GuideSuggestion(id="s1", label="frame", shapes=(GuideShape(polyline=((160, 130), (260, 130))),))
+
+    # Active drawing refusal goes to _feedback (non-waking), so _is_turn_due stays False 10 ms later while drawing.
+    guide._last_activity_at = 0.0
+    held = guide._apply_reply(GuideReply(sketching=GuideSketching.PAUSING, note="try", remove=(), show=(preview,)), 1, None)
+    assert held and "waited for the person to pause" in held[0], f"Expected empty-screen wait reason, got {held}"
+    guide._feedback.extend(held)
+    now[0] = 0.01
+    assert not guide._is_turn_due(now[0]), "Model feedback during drawing must not spin an immediate retry loop"
+
+    # A quick preview caps refinement refusals at MAX_REFINEMENT_ATTEMPTS and keeps the preview on screen.
+    now[0] = 5.0
+    guide._feedback.clear()
+    guide._reply_phase = CodexPhase.QUICK
+    guide._apply_reply(GuideReply(sketching=GuideSketching.PAUSING, note="draft", remove=(), show=(preview,)), 2, None)
+    guide._events.clear()
+    guide._reply_phase = CodexPhase.REFINE
+    bad_refine = GuideReply(sketching=GuideSketching.PAUSING, note="bad", remove=(), show=(), refused=("Blank image.",))
+    guide._apply_reply(bad_refine, 3, None)
+    assert guide._refinement_pending, "First refusal should allow one bounded retry"
+    guide._apply_reply(bad_refine, 4, None)
+    assert not guide._refinement_pending and [item.id for item in guide.list_suggestions()] == ["s1"], "Refusal cap failed"
+
+    # After an empty quick reply to Suggest, pressing Suggest again is accepted instead of being locked out for 15 s.
+    guide.request_suggestion()
+    guide._events.clear()
+    guide._turn_requested = True
+    guide._reply_phase = CodexPhase.QUICK
+    guide._apply_reply(GuideReply(sketching=GuideSketching.PAUSING, note="empty", remove=(), show=()), 5, None)
+    guide._thinking_since = None
+    guide._last_turn_at = 5.0
+    now[0] = 5.5
+    guide.request_suggestion()
+    assert guide._events and guide._is_turn_due(now[0]), "Suggest must remain clickable after an empty quick reply"
+
+    # Ending a suggestion cleans up _verified_warps and _placement_visible for its turn.
+    guide._verified_warps[2] = np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)
+    guide._placement_visible[2] = True
+    guide._end_suggestion("s1", "dismissed", "person")
+    assert 2 not in guide._verified_warps and 2 not in guide._placement_visible, "Ended turn leaked tracking metadata"
