@@ -1122,6 +1122,12 @@ class ClaudeGuide(Guide):
             assert self._newest is not None, "A turn is due only after a canvas arrived."
             return self._newest, events, placed, self._guidance
 
+    def _describe_suggestion_place(self, suggestion: GuideSuggestion) -> str:
+        """
+        Describe where one placed suggestion sits on the canvas for the next turn's text.
+        """
+        return describe_place(suggestion.shapes, suggestion.raster)
+
     def _describe_turn(self, events: Sequence[str], suggestions: Sequence[GuideSuggestion], guidance: str,
                        carried_notes: Sequence[str]) -> str:
         """
@@ -1130,7 +1136,7 @@ class ClaudeGuide(Guide):
         seconds = self._seconds()
         since = "no turn yet" if self._last_turn_at is None else f"{seconds - (self._last_turn_at - self._started_at):.0f} s"
         on_screen = "; ".join(f"{suggestion.id} ({suggestion.label}) at "
-                              f"{describe_place(suggestion.shapes, suggestion.raster)}, shown "
+                              f"{self._describe_suggestion_place(suggestion)}, shown "
                               f"{seconds - suggestion.shown_at:.0f} s ago" for suggestion in suggestions) or "none"
         lines = [f"Time: {seconds:.0f} s since the drawing started, {since} since your last turn.",
                  f"Canvas: {self._width} x {self._height} pixels.",

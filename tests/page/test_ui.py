@@ -653,3 +653,28 @@ def test_camera_control_starts_and_ends_recordings_of_streamed_frames(controller
     assert controller.recording_started_at is None, "Stream must end the recording"
     _, control, *_ = page.toggle_source(ui.SketchSource.UPLOAD)
     assert control.visible is False, "The file source must hide the Camera control"
+
+
+@pytest.mark.sanity
+def test_guide_mode_uses_guide_view_class_and_omits_pool_fraction() -> None:
+    """
+    In guide mode, the sketch view gets guide-view instead of lasso and the Suggest progress badge omits pool fractions.
+    """
+    from sketchloop.page.status import GUIDE_VIEW_CLASS, describe_candidate_progress
+    from sketchloop.page.ui import build_study_drawing_outputs
+
+    drawing = DrawingView(experiment="p1", number=1, condition=StudyCondition.AI, initial_prompt="a chair",
+                          guidance_prompt="", is_open=True, suggestions_enabled=True, started_at=None, capture_count=0)
+    guided_status = CandidateStatusView(state=RunnerState.IDLE, job_kind=None, pool_count=0, pool_size=1,
+                                        job_seconds=None, typical_job_seconds=None, latest_lasso=None,
+                                        latest_outcome=None, visible_reveals=0, problem=None, sketching=False,
+                                        suggestion_resets=0, guided=True)
+
+    # Sketch view receives guide-view rather than lasso, while Suggest stays enabled.
+    _, another, sketch_view, *_ = build_study_drawing_outputs(drawing, guided_status)
+    assert sketch_view.elem_classes == [GUIDE_VIEW_CLASS], f"Expected guide-view class, got {sketch_view.elem_classes}"
+    assert LASSO_CLASS not in sketch_view.elem_classes and another.interactive is True, "Guide mode must enable Suggest"
+
+    # Progress HTML omits the x/y pool count in guide mode.
+    progress_html = describe_candidate_progress(drawing, guided_status)
+    assert 'data-ready=""' in progress_html, f"Expected empty data-ready in guide mode, got {progress_html}"

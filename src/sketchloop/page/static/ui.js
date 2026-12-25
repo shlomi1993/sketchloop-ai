@@ -160,12 +160,13 @@ window.sketchloop = {
         badge.textContent = `REC ${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
     },
 
-    // Keep a lasso layer over the sketch image only while ui.py marks the view with the lasso class.
+    // Keep a gesture layer over the sketch image in lasso mode (full drag/click) or guide-view mode (right-click dismiss only).
     syncLassoLayer() {
         const view = document.getElementById("study-sketch-view");
         const image = view?.querySelector("img");
         let layer = view?.querySelector("canvas.lasso-layer");
-        if (!view?.classList.contains("lasso") || !image) {
+        const interactive = view?.classList.contains("lasso") || view?.classList.contains("guide-view");
+        if (!interactive || !image) {
             layer?.remove();
             this.lasso = this.sent = null;
             return;
@@ -310,7 +311,7 @@ window.sketchloop = {
     },
 
     beginLasso(event, layer) {
-        if (event.button !== 0 || this.lasso) return;
+        if (event.button !== 0 || this.lasso || !layer.parentElement?.classList.contains("lasso")) return;
         layer.setPointerCapture(event.pointerId);
         const point = this.toSketchPixel(event, layer);
         this.lasso = {screen: [[event.offsetX, event.offsetY]], points: point ? [point] : [], reach: 0};
@@ -321,7 +322,8 @@ window.sketchloop = {
     extendLasso(event, layer) {
         const lasso = this.lasso;
         if (!lasso) {
-            layer.style.cursor = this.isOverPiece(event, layer) ? "pointer" : "crosshair";
+            const idleCursor = layer.parentElement?.classList.contains("lasso") ? "crosshair" : "default";
+            layer.style.cursor = this.isOverPiece(event, layer) ? "pointer" : idleCursor;
             return;
         }
         const [startX, startY] = lasso.screen[0];

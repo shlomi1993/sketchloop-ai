@@ -30,7 +30,7 @@ from sketchloop.page.settings_menu import SettingsMenu
 from sketchloop.page.status import (ANOTHER_LABEL, CAMERA_STOPPED_NOTICE, CHOOSE_CONDITION_MESSAGE, CIRCLE_AGAIN_STATUS,
                                     CIRCLE_FIRST_MESSAGE, CONDITION_CHOICES, EXPERIMENTER_LABEL, EXPERIMENT_NAME_HINT,
                                     EXTRA_TABS_NOTICE, FINISH_FIRST_MESSAGE, FINISH_LABEL, GENERATOR_FAILED_LINE,
-                                    GUIDANCE_PROMPT_PLACEHOLDER, INITIAL_PROMPT_PLACEHOLDER, LASSO_CLASS,
+                                    GUIDANCE_PROMPT_PLACEHOLDER, GUIDE_VIEW_CLASS, INITIAL_PROMPT_PLACEHOLDER, LASSO_CLASS,
                                     LASSO_PENDING_CLASS, LOCKED_FIELD_CLASS, NO_OTHER_STATUS, OPEN_DRAWING_LABEL,
                                     SKETCHING_LIGHT_INTERVAL_SECONDS, START_LABEL, UNAVAILABLE_STATUS, WAITING_STATUS,
                                     describe_candidate_progress, describe_capture_failure, describe_experimenter_status,
@@ -285,10 +285,12 @@ def build_study_drawing_outputs(view: DrawingView | None, candidates: CandidateS
     # Show Another suggestion, the lasso layer, and Reset and Pause only in an open drawing with AI, removed everywhere else.
     is_open = is_drawing_open(view)
     shows_ai = offers_ai_help(view)
+    is_guided = shows_ai and candidates is not None and candidates.guided
     has_lasso = shows_ai and candidates is not None and (candidates.latest_lasso is not None or candidates.guided)
     another = gr.Button(visible=shows_ai, interactive=has_lasso)
     sketch_update: dict[str, Any] = {"value": None} if clear_sketch else {}
-    sketch_view = gr.Image(elem_classes=[LASSO_CLASS] if shows_ai else [], **sketch_update)
+    sketch_classes = [GUIDE_VIEW_CLASS] if is_guided else ([LASSO_CLASS] if shows_ai else [])
+    sketch_view = gr.Image(elem_classes=sketch_classes, **sketch_update)
 
     # Lock the name and condition gray while a drawing is open, showing the open drawing's name as a placeholder and its
     # condition as the choice, and leave the next drawing an empty choice, so no tab can start it with a stale value.
