@@ -74,6 +74,7 @@ class CandidateStatusView:
     sketch_change: tuple[int, float] | None = None  # Number and change share of the latest reset for a changed sketch
     suggestion_resets: int = 0  # Times the open drawing's suggestions were reset, by the button or a changed sketch
     guided: bool = False  # Whether an AI guide serves the open drawing in place of hidden candidates
+    guided_focus: bool = False  # Whether guide mode accepts clicks and circles to focus on a part
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

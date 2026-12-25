@@ -416,7 +416,7 @@ class AppController:
             suggestions.set_guidance(version, guidance_prompt)
 
     def reveal_in_lasso(self, frame: FrameInput | None, *, points: Sequence[Sequence[int]], experiment: str | None,
-                        drawing_number: int) -> RevealView:
+                        drawing_number: int) -> RevealView | None:
         """
         Capture the frame, record the lasso, and reveal a piece from the pool, or make the lasso wait for a candidate.
 
@@ -427,7 +427,7 @@ class AppController:
             drawing_number (int): Drawing number the tab shows.
 
         Returns:
-            RevealView: Revealed, preparing while the lasso waits, or unavailable when the generator stopped.
+            RevealView | None: The pool reveal's outcome, or None when a guide queued an area request.
         """
         return self._find_suggestions(experiment, drawing_number).reveal_in_lasso(frame, points)
 

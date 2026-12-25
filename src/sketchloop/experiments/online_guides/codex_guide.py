@@ -1,5 +1,5 @@
 """
-Experimental guide in which a Codex CLI session on the owner's subscription previews a concept and refines it as a pencil
+Experimental guide in which a Codex CLI session on the owner's subscription previews a part and refines it as a pencil
 image, registered onto the paper.
 """
 
@@ -19,20 +19,45 @@ import time
 
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
-from sketchloop.experiments.online_guides.claude_guide import (GUIDANCE_EVENT, MIN_SHOWN_SECONDS, RESET_EVENT,
-                                                               SUGGEST_EVENT, TRACK_SCALES, WAIT_STEP_SECONDS, ClaudeGuide,
-                                                               GuideError, GuideReply, GuideReplyError, GuideSketching,
-                                                               GuideSuggestion, ProcessFactory, make_stroke_map,
-                                                               parse_guide_reply, split_command, track_drawing)
-from sketchloop.follow import find_occluders
+from sketchloop.candidates.reveal import InvalidLassoError, RevealParams, check_lasso, fill_lasso
+from sketchloop.experiments.online_guides.loop import (GUIDANCE_EVENT, RESET_EVENT, SUGGEST_EVENT,
+                                                       WAIT_STEP_SECONDS, OnlineGuide, ProcessFactory, split_command)
+from sketchloop.experiments.online_guides.svg import (GuideError, GuideReply, GuideReplyError, GuideSketching,
+                                                      GuideSuggestion, draw_guide_overlay, parse_guide_reply, warp_region)
+from sketchloop.experiments.online_guides.tracking import (IDENTITY_WARP, MAX_IMAGE_BYTES, MAX_TRACKING_DISTANCE_PIXELS,
+                                                           RETAINED_TRACKING_PERCENTILE, InkMasks, choose_completion_box,
+                                                           extract_ink_masks, find_drawing_ink, make_image_strokes,
+                                                           mask_bounds, measure_tracking_distance, save_guide_bytes,
+                                                           track_sketch_ink)
 from sketchloop.guide import UNTRIED_NOTE, GuideModel, GuideStatus
-from sketchloop.preprocessing import PaperCanvas, decode_grayscale, flatten_shading
+from sketchloop.preprocessing import PaperCanvas, SheetGeometry, decode_grayscale, flatten_shading
 
+
+__all__ = [
+    "CODEX_COMMAND",
+    "CODEX_MODEL",
+    "CODEX_MODEL_NOTES",
+    "CODEX_PROMPT",
+    "CODEX_PROMPT_VERSION",
+    "CODEX_WARNING",
+    "CodexGuide",
+    "CodexPhase",
+    "CodexProcess",
+    "InkMasks",
+    "build_codex_environment",
+    "choose_completion_box",
+    "extract_ink_masks",
+    "find_drawing_ink",
+    "make_image_strokes",
+    "measure_tracking_distance",
+    "read_codex_events",
+    "track_sketch_ink",
+]
 
 CODEX_WARNING: Final = "Caution: Codex guides AI drawings. Each frame is sent to OpenAI."
 CODEX_COMMAND: Final = "codex"  # Codex CLI's command on the PATH
@@ -42,121 +67,66 @@ CATALOG_TIMEOUT_SECONDS: Final = 10.0  # Longest wait for Codex CLI to list its 
 KILL_ATTEMPTS: Final = 20  # Most times a stopped turn's process group is killed, so a helper just starting ends too
 KILL_STEP_SECONDS: Final = 0.005  # Wait between those kills
 TASKKILL_TIMEOUT_SECONDS: Final = 10.0  # Longest wait for Windows to stop a turn's process tree
-CODEX_PROMPT_VERSION: Final = "codex-completion-v6"
-CODEX_PROMPT: Final = """You are a product designer sketching alongside a beginner. See their actual partial sketch and
-complete it into an inspiring, coherent design direction that they can choose to draw. Image generation takes time:
-the result must offer several minutes of useful drawing, not a tiny incremental detail or one isolated part.
+CODEX_PROMPT_VERSION: Final = "codex-parts-v8"
+CODEX_PROMPT: Final = """You guide a beginner who is drawing a product on physical paper. Suggest ONE manageable next part
+that they can copy, such as one wheel, a windshield, a chair arm, or a handle. Never complete the whole object at once.
 
-What to draw:
-- Read the visible strokes together with the Initial and Guidance prompts. Develop this person's emerging object,
-  using their existing lines as fixed anchors. Complete substantial missing structure and connect several considered
-  parts into one convincing concept. For a chair, that can mean the support frame and legs, sculpted armrests with
-  joints, and a back with volume, all sharing the person's seat, proportions, and perspective.
-- Show an imaginative but drawable product-design pencil sketch. Use clear long contours, paired edges for thickness,
-  graceful transitions, construction or section lines where useful, and restrained material detail. Give the person
-  enough connected geometry to understand the whole idea and choose which parts to follow. A whole-object continuation
-  is welcome. Preserve the original marks rather than replacing the person's design with an unrelated finished object.
-- The result is an in-place ghost completion over the live paper. No extra objects, scenery, words, arrows, labels,
-  grids, paper texture, cast shadows, or photorealistic rendering. New contours should be clear enough to follow in color.
+Design rules:
+- Use the Initial and Guidance prompts to understand intent. Existing pencil lines are fixed anchors, not instructions
+  to redraw the whole product. Develop one local part with clear contours and just enough detail to copy.
+- Draw an in-place pencil guide on white only. No extra objects, scenery, text, arrows, grids, shadows, or rendering.
+- A click or circle selects a part. Focus part bounds, when supplied, are FULL PAPER pixels. Keep every new stroke inside
+  that area. Suggest asks for a different version of the CURRENT part, not a new complete design.
 
-Respond in two stages, following the Guide phase named at the end of each message:
-- quick: Return one useful whole-concept preview NOW using roughly 12 to 16 concise curved SVG paths in FULL PAPER pixel
-  coordinates. Connect several missing parts with thickness, perspective, and expressive contours. This must be an
-  inspiring design direction, not one tiny detail. Use the full view's grid and original strokes as anchors. Do not
-  call tools or generate an image in this phase. The app immediately shows your preview while preparing refinement.
-  A pending person request requires a NEW show entry once the visible sketch is paused. Offer a fresh useful direction.
-- refine: Generate a pencil image of the SAME coherent concept, adapted to the latest physical sketch. Keep its overall
-  proportions and design direction. The quick preview stays visible while you work. Image generation is available only
-  in this phase. If the person is actively drawing or the sketch is hidden, wait and leave show empty.
-- observe: Keep a useful concept on unchanged views. If drawing or Guidance has developed substantially, you may return
-  a new complete quick SVG concept at a pause. Do not generate images or call tools in this phase.
+Follow the Guide phase named at the end of each message:
+- quick: Return one local part NOW using about 2 to 8 SVG paths in FULL PAPER pixels, plus its tight region box.
+  Do not call tools or generate images. An explicit request needs a NEW show entry once drawing pauses.
+- refine: Generate ONE graphite pencil version of the SAME part using image_gen.imagegen via functions.exec. Pass the
+  named plain close-up in referenced_image_paths with transparent_background=false. Keep the exact REFERENCE extent,
+  sketch position, scale, perspective, and source anchors. The full paper image is context. Add only the current part
+  and leave the rest unchanged. Make one generation call, then return "image": "generated" in show. Never invent a path,
+  reuse an earlier image, or silently fall back to vectors on failure. Explain failure and leave show empty instead.
+- observe: Keep a useful part by leaving remove and show empty. At a genuine drawing pause, suggest the next local part
+  only when the current one has been copied or is no longer useful. Use quick SVG strokes. Do not call tools.
 
-How to refine:
-- Use the built-in image_gen.imagegen tool through functions.exec for a new completion. Each turn names a plain close-up
-  reference with room around the sketch. Use that exact file in referenced_image_paths with transparent_background=false,
-  after inspecting the attached images. Ask the image tool to COMPLETE THE PARTIAL SKETCH with your substantial concept.
-  Describe the actual visible geometry and several specific connected additions, rather than asking for a generic chair
-  or for one small improvement. Keep the exact REFERENCE extent, sketch position, scale, perspective, and existing strokes.
-  The full paper image gives context only. Do not enlarge or recenter the object, or return the full paper extent.
-- Make exactly ONE image-generation call per turn, then return your JSON. Do not make multiple variants or self-retries.
-  Generate one coherent image, with the original sketch plus the new graphite pencil completion on white.
-  The app aligns this intermediate edit, removes repeated source strokes, and shows only your new strokes. Do not draw
-  only a tiny detail to make alignment easy. Preserve anchors while developing the missing form around them.
-- After generation, ALWAYS return a show entry with "image": "generated". The app binds this to the single native image
-  saved in THIS turn, so you do not need its filename. Do not leave show empty just because the tool gives no saved path.
-  Never invent a path, reuse an earlier image, or silently fall back to a few vector strokes when generation fails.
-  Explain a genuine generation failure in note and leave show empty. Vector shapes
-  remain available for a deliberate drawing guide, but must communicate a substantial connected idea too.
-
-How to collaborate live:
-- Each message has the latest flattened paper, usually with a faint blue pixel grid, a plain copy, and page events.
-  Pencil lines are thin gray strokes. A large dark shape may be a hand or pen. Judge drawing, pausing, or away from
-  these views and your history. Wait on blank or obscured paper. While the person draws, show nothing new.
-- While the person draws, keep the existing completion and leave BOTH remove and show empty, even when a part was
-  followed. At a pause, decide whether the latest changes need another concept or whether the current one remains useful.
-- At the first useful pause, offer a completion without waiting to be asked. Suggest requests a fresh inspiring
-  completion of the CURRENT sketch. Guidance edits change the direction. Keep at most {max_suggestions} proposals
-  visible, and prefer one coherent concept instead of layering competing versions or accumulating unrelated details.
-- Keep a useful completion while the person considers or draws it. Do not regenerate on an unchanged idle view.
-  Once their actual drawing develops substantially, adapt the completion to their new marks at a pause. Replace an old
-  concept only alongside a successfully generated new one, or remove it when followed, ignored, or outdated. Never
-  discard the entire concept just because one part was followed. Right-click dismissal and Reset are page events.
-- The app tracks overlays when the paper moves and keeps suggestions for at least ten seconds unless followed. A
-  camera shift is not a new design. Keep the previous completion visible while making its replacement.
-
-You run with subscription authentication in an isolated session. Do not read other files, change files, browse, or
-delegate. Use only the attached paper images, the image generator, and the page events in this conversation.
+Live collaboration:
+- Thin gray lines are pencil. Large dark shapes are hands or pens. Wait on blank or obscured paper.
+- During drawing, leave BOTH remove and show empty. Keep the current guide available while it is being copied.
+- At the first useful pause, offer one part without waiting to be asked. Keep it until a valid replacement is ready.
+  Never send only a removal, even if a part looks followed. Right-click dismissal and Reset are explicit person actions.
+- A replacement should be a different version of the focused part when requested, or the next useful part after copying.
+- You run in an isolated subscription session. Do not read or edit files, browse, or delegate.
 
 Reply with one JSON object and nothing else:
-{{"sketching": "drawing" | "pausing" | "away",
- "note": "<one short sentence describing the design direction or why you waited>",
- "remove": [{{"id": "<existing id>", "reason": "followed" | "ignored" | "outdated"}}],
- "show": [{{"id": "<new id>", "label": "<short concept name>", "shapes": [{{"path": "<SVG path data>"}}, ...]}}]}}
-For the refine image, replace shapes with "image": "generated". Vectors also accept {{"polyline": [[x, y], ...]}} and
-{{"ellipse": [cx, cy, rx, ry]}}. Use FULL PAPER pixel coordinates for every vector. Leave remove and show empty to wait.
-The app explains refused images in the next turn. Repair the cause with a full useful completion, not a token detail.
-"""
-MAX_IMAGE_BYTES: Final = 32 * 1024 * 1024  # Largest generated artifact read into memory
-REPEATED_STROKE_REACH_PIXELS: Final = 1.0  # Distance from sharp source ink removed without erasing nearby form contours
-MIN_NEW_STROKE_PIXELS: Final = 12  # Smaller remnants do not make a usable suggestion
-MIN_STROKE_COMPONENT_PIXELS: Final = 3  # Small connected contours kept after subtracting source strokes
-MAX_ALIGNMENT_DISTANCE_PIXELS: Final = 5.0  # Largest accepted 95th-percentile source-to-generated stroke distance
-MAX_ASPECT_RATIO_CHANGE: Final = 0.05  # Small native dimension rounding allowed before anchor verification
-MAX_ANCHOR_DISTANCE_PIXELS: Final = 3.0  # Distance at which at least 80% of unchanged source anchors must agree
-MAX_COMPLETION_DISTANCE_PIXELS: Final = 12.0  # Largest 95th-percentile residual allowed at unchanged placement
-MAX_TRACKING_DISTANCE_PIXELS: Final = 2.5  # Largest source-ink distance for a new or retained live placement
-RETAINED_TRACKING_PERCENTILE: Final = 60  # Source ink that must still fit a previously verified placement
+{{"sketching": "drawing" | "pausing" | "away", "note": "<one short sentence about the part or why you waited>",
+ "remove": [],
+ "show": [{{"id": "<new id>", "label": "<part name>", "region": [left, top, right, bottom],
+            "shapes": [{{"path": "<SVG path data>"}}, ...]}}]}}
+For refine images, replace shapes with "image": "generated". Vectors also accept {{"polyline": [[x, y], ...]}} and
+{{"ellipse": [cx, cy, rx, ry]}}. Region bounds are inside the FULL PAPER. Leave show empty to wait.
+If an image is refused, repair that same local part. Do not expand it into a whole product."""
+
 DRAWING_PAUSE_SECONDS: Final = 2.0  # Quiet time before the guide reviews new physical strokes
 DRAWING_CHANGE_PIXELS: Final = 24  # Changed stroke pixels outside the edge tolerance that mark drawing activity
 DRAWING_REACH_PIXELS: Final = 2  # Stroke-edge jitter ignored when finding local drawing activity
 DRAWING_REACH_KERNEL: Final = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * DRAWING_REACH_PIXELS + 1,) * 2)
 DRAWING_DARKNESS_DELTA: Final = 20  # Minimum local darkness change (gray levels) required to ignore camera sensor noise
 DRAWING_MIN_DARKNESS: Final = 18  # Minimum local darkness of a real stroke change, above faint paper flicker
-MAX_REFINEMENT_ATTEMPTS: Final = 2  # Most REFINE attempts per quick concept before keeping the vector preview
+MAX_REFINEMENT_ATTEMPTS: Final = 2  # Most REFINE attempts per quick part before keeping the vector preview
 MAX_REQUEST_ATTEMPTS: Final = 2  # Automatic retries for an unfulfilled Suggest/Guidance/Reset quick request
-PAUSE_REVIEW_EVENT: Final = "The person paused drawing. Review the latest strokes and keep or update the current concept."
+PAUSE_REVIEW_EVENT: Final = "The person paused drawing. Review the latest strokes and keep or update the current part."
+FOCUS_EVENT: Final = "The person selected an area. Offer a different useful version of ONE part in that area."
 PHASE_LINE: Final = "\nGuide phase: "  # Starts the line of a turn's text that names its phase
-REQUEST_EVENTS: Final = (SUGGEST_EVENT, GUIDANCE_EVENT, RESET_EVENT)  # Page events that ask for a fresh quick concept
-IDENTITY_WARP: Final = np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)
+REQUEST_EVENTS: Final = (SUGGEST_EVENT, GUIDANCE_EVENT, RESET_EVENT, FOCUS_EVENT)  # Page events requesting a new part
 
 
 class CodexPhase(StrEnum):
     """
     What a Codex turn may do, named at the end of its text.
     """
-    QUICK = "quick"  # Return a curved-vector concept at once, without tools
-    REFINE = "refine"  # Generate one pencil image of the visible concept
-    OBSERVE = "observe"  # Keep or replace the concept on an unchanged view, without tools
-
-
-def is_plausible_warp(warp: np.ndarray, max_anisotropy: float) -> bool:
-    """
-    Tell whether an affine warp only zooms, shifts, and slightly turns or stretches, as a moved paper or camera does.
-    """
-    singular_values = np.linalg.svd(warp[:, :2], compute_uv=False)
-    rotation_degrees = abs(float(np.degrees(np.arctan2(warp[1, 0], warp[0, 0]))))
-    return (float(np.linalg.det(warp[:, :2])) > 0 and 0.6 <= singular_values.min() and singular_values.max() <= 1.7
-            and singular_values.max() / singular_values.min() <= max_anisotropy and rotation_degrees <= 10)
+    QUICK = "quick"  # Return a curved-vector part at once, without tools
+    REFINE = "refine"  # Generate one pencil image of the visible part
+    OBSERVE = "observe"  # Keep or replace the part on an unchanged view, without tools
 
 
 def build_codex_environment(command: Sequence[str]) -> dict[str, str]:
@@ -180,8 +150,7 @@ def read_codex_events(stdout: str) -> tuple[str | None, str, str | None]:
     """
     Read Codex's JSON event lines into the session ID, the final message, and any failure the CLI reported.
     """
-    # Read the session ID and final message, treating CLI failures as failures even if the process returned zero, and
-    # skipping lines that are not events, such as a warning.
+    # Read the session ID and final message, treating CLI failures as failures even if the process returned zero.
     session, reply, failure = None, "", None
     try:
         for line in stdout.splitlines():
@@ -203,327 +172,6 @@ def read_codex_events(stdout: str) -> tuple[str | None, str, str | None]:
         raise GuideError("Codex returned an invalid session ID.")
 
     return session, reply, failure
-
-
-@dataclass(frozen=True, slots=True)
-class InkMasks:
-    """
-    Ink and occluder masks extracted once from a shading-flattened canvas.
-    """
-    darkness: np.ndarray  # Local stroke darkness (0..255) relative to the 31x31 median paper estimate
-    occluders: np.ndarray  # Boolean mask of hands, pens, or large dark occluders
-    source_ink: np.ndarray  # Boolean mask of sharp pencil strokes outside occluders (>= 3 px components)
-    paper_ink: np.ndarray  # Boolean mask of strokes and occluders kept clear of guide overlays
-
-
-def filter_components(mask: np.ndarray, min_area: int) -> np.ndarray:
-    """
-    Return a boolean mask keeping only connected components with at least min_area pixels.
-    """
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-    kept = [index for index in range(1, count) if stats[index, cv2.CC_STAT_AREA] >= min_area]
-    return np.isin(labels, kept)
-
-
-def mask_bounds(mask: np.ndarray) -> tuple[int, int, int, int] | None:
-    """
-    Return half-open (left, top, right, bottom) pixel bounds of nonzero mask pixels, or None when empty.
-    """
-    rows, columns = np.nonzero(mask)
-    if not rows.size:
-        return None
-
-    return int(columns.min()), int(rows.min()), int(columns.max() + 1), int(rows.max() + 1)
-
-
-def distance_to_mask(mask: np.ndarray) -> np.ndarray:
-    """
-    Return the L2 pixel distance from each pixel to the nearest True pixel in mask.
-    """
-    return cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_L2, 5)
-
-
-def extract_ink_masks(normalized: np.ndarray) -> InkMasks:
-    """
-    Extract darkness, occluders, sharp source ink, and paper mask once from a shading-flattened canvas.
-    """
-    # Compute the 31x31 paper estimate and occluder mask once per frame so callers never repeat them.
-    paper = cv2.medianBlur(normalized, 31).astype(np.int16)
-    darkness = np.clip(paper - normalized.astype(np.int16), 0, 255).astype(np.uint8)
-    occluders = find_occluders(normalized)
-    raw_ink = darkness >= 12
-    source_ink = filter_components(raw_ink & ~occluders, MIN_STROKE_COMPONENT_PIXELS)
-    return InkMasks(darkness=darkness, occluders=occluders, source_ink=source_ink, paper_ink=raw_ink | occluders)
-
-
-def find_source_ink(gray: np.ndarray) -> np.ndarray:
-    """
-    Mask sharp pencil strokes outside hands, keeping specks of at least 3 pixels.
-    """
-    return extract_ink_masks(gray).source_ink
-
-
-def measure_stroke_distance(image: np.ndarray, source_ink: np.ndarray, percentile: float = 95) -> float:
-    """
-    Return the given percentile of the distances from the source strokes to the nearest strokes of an image.
-    """
-    distances = distance_to_mask(find_source_ink(image))
-    return float(np.percentile(distances[source_ink], percentile))
-
-
-def find_drawing_ink(canvas: np.ndarray, *, include_small_parts: bool = False,
-                     source_ink: np.ndarray | None = None) -> np.ndarray:
-    """
-    Mask the drawing's significant strokes, leaving out page edges, specks, and parts under 5% of the largest one.
-    """
-    # Exclude page edges and specks from live tracking, retaining significant parts of the actual drawing.
-    sharp_ink = source_ink if source_ink is not None else find_source_ink(canvas)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(sharp_ink.astype(np.uint8))
-    height, width = canvas.shape
-    parts = []
-    for index in range(1, count):
-        left, top, part_width, part_height, area = stats[index]
-        touches_edge = left <= 1 or top <= 1 or left + part_width >= width - 1 or top + part_height >= height - 1
-        thin = max(part_width, part_height) >= 12 * max(1, min(part_width, part_height))
-        if area >= 12 and not (touches_edge and thin):
-            parts.append(index)
-    if not parts:
-        return np.zeros_like(canvas, dtype=bool)
-
-    minimum_area = 12 if include_small_parts else max(stats[index, cv2.CC_STAT_AREA] for index in parts) * 0.05
-    return np.isin(labels, [index for index in parts if stats[index, cv2.CC_STAT_AREA] >= minimum_area])
-
-
-def measure_tracking_distance(reference: np.ndarray, current: np.ndarray, warp: np.ndarray,
-                              percentile: float = 90) -> float:
-    """
-    Return the p90 distance from the placement frame's drawing ink, warped, to the current ink, or infinity when the warp
-    distorts or the drawing is mostly off the page.
-    """
-    # Reject distortion and partial off-page matches before checking the original drawing's ink against this frame.
-    if not is_plausible_warp(warp, 1.12):
-        return float("inf")
-
-    determinant = float(np.linalg.det(warp[:, :2]))
-    transformed = cv2.warpAffine(reference.astype(np.uint8), warp, current.shape[::-1], flags=cv2.INTER_NEAREST) > 0
-    expected_pixels = np.count_nonzero(reference) * determinant
-    if expected_pixels < 30 or np.count_nonzero(current) < 30 or np.count_nonzero(transformed) < expected_pixels * 0.85:
-        return float("inf")
-
-    distances = distance_to_mask(current)
-    return float(np.percentile(distances[transformed], percentile))
-
-
-def find_sketch_placement(reference: np.ndarray, current: np.ndarray) -> np.ndarray | None:
-    """
-    Find the zoom and shift that put the placement frame's drawing ink on the current ink, or None without a verified one.
-    """
-    # Search source-ink matches across zoom levels without rewarding paper edges or penalizing added drawing.
-    box = mask_bounds(reference)
-    if box is None:
-        return None
-
-    left, top, right, bottom = box
-    source = reference[top:bottom, left:right].astype(np.uint8)
-    bounded = np.minimum(distance_to_mask(current), MAX_COMPLETION_DISTANCE_PIXELS)
-    candidates = []
-    for scale in TRACK_SCALES:
-        template = cv2.resize(source, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST).astype(np.float32)
-        if template.shape[0] > current.shape[0] or template.shape[1] > current.shape[1] or not np.any(template):
-            continue
-
-        scores = cv2.matchTemplate(bounded, template, cv2.TM_CCORR) / np.count_nonzero(template)
-        for index in np.argsort(scores, axis=None)[:2]:
-            row, column = np.unravel_index(index, scores.shape)
-            warp = np.array([[scale, 0, column - scale * left], [0, scale, row - scale * top]], dtype=np.float32)
-            candidates.append((float(scores[row, column]), warp))
-
-    # A low search score alone never permits display. Verify the original drawing's visible sharp strokes.
-    for _, warp in sorted(candidates, key=lambda candidate: candidate[0]):
-        if measure_tracking_distance(reference, current, warp) <= MAX_TRACKING_DISTANCE_PIXELS:
-            return warp
-
-    return None
-
-
-def track_sketch_ink(reference: np.ndarray, current: np.ndarray, previous: np.ndarray | None) -> np.ndarray | None:
-    """
-    Find a verified warp from the placement frame's drawing ink to the current ink, trying the last one first, or None.
-    """
-    # Empty or obscured drawings provide no safe placement.
-    if np.count_nonzero(reference) < 30 or np.count_nonzero(current) < 30:
-        return None
-
-    # Keep a valid placement fixed instead of letting page edges or new drawing pull it away.
-    for candidate in (previous, IDENTITY_WARP):
-        if candidate is not None and measure_tracking_distance(reference, current, candidate) <= MAX_TRACKING_DISTANCE_PIXELS:
-            return candidate
-
-    # Source-only matching can recover a moved drawing even when unrelated contours dominate the full page.
-    candidate = find_sketch_placement(reference, current)
-    if candidate is not None:
-        return candidate
-
-    # Refine remaining small rotations only after removing page edges, and still require the sharp-ink check.
-    maps = [cv2.GaussianBlur(ink.astype(np.float32), (0, 0), 1.0) for ink in (reference, current)]
-    candidate = track_drawing(maps[0], maps[1], previous)
-    if candidate is not None and measure_tracking_distance(reference, current, candidate) <= MAX_TRACKING_DISTANCE_PIXELS:
-        return candidate
-
-    return None
-
-
-def choose_completion_box(canvas: np.ndarray) -> tuple[int, int, int, int]:
-    """
-    Choose the close-up the image tool edits: the drawing with room around it, square when it fits, or the whole paper.
-    """
-    # Ignore thin page-edge artifacts and isolated specks when finding the actual drawing's working area.
-    height, width = canvas.shape
-    box = mask_bounds(find_drawing_ink(canvas))
-    if box is None:
-        return 0, 0, width, height
-
-    # Leave space for the model to build form around the drawing's anchors.
-    left, top, right, bottom = box
-    padding = max(32, round(max(right - left, bottom - top) * 0.65))
-
-    # Prefer a square edit target when it can hold the sketch with room, avoiding near-square generator rounding failures.
-    span = max(right - left, bottom - top)
-    side = min(span + 2 * padding, width, height)
-    if side >= span + 64:
-        left = max(0, min(width - side, (left + right - side) // 2))
-        top = max(0, min(height - side, (top + bottom - side) // 2))
-        return left, top, left + side, top + side
-
-    return max(0, left - padding), max(0, top - padding), min(width, right + padding), min(height, bottom + padding)
-
-
-def find_completion_translation(image: np.ndarray, source_ink: np.ndarray) -> np.ndarray | None:
-    """
-    Find a small shift that puts a generated image's strokes on the source strokes, or None without a verified one.
-    """
-    # Match only original anchors against generated ink, without penalizing substantial new geometry.
-    box = mask_bounds(source_ink)
-    if box is None:
-        return None
-
-    left, top, right, bottom = box
-    distances = distance_to_mask(find_source_ink(image))
-    anchors = source_ink[top:bottom, left:right]
-    scores = cv2.matchTemplate(np.minimum(distances, MAX_COMPLETION_DISTANCE_PIXELS), anchors.astype(np.float32), cv2.TM_CCORR)
-    reach = max(8, round(min(image.shape) * 0.15))
-    start_x, start_y = max(0, left - reach), max(0, top - reach)
-    window = scores[start_y:min(scores.shape[0], top + reach + 1), start_x:min(scores.shape[1], left + reach + 1)]
-
-    # Verify the best local translations with the original p95 bound instead of shearing the generated design.
-    for index in np.argsort(window, axis=None)[:32]:
-        row, column = np.unravel_index(index, window.shape)
-        match_x, match_y = int(column + start_x), int(row + start_y)
-        matched = distances[match_y:match_y + bottom - top, match_x:match_x + right - left][anchors]
-        if float(np.percentile(matched, 95)) <= MAX_ALIGNMENT_DISTANCE_PIXELS:
-            return np.array([[1, 0, left - match_x], [0, 1, top - match_y]], dtype=np.float32)
-
-    return None
-
-
-def save_guide_bytes(path: Path, payload: bytes) -> None:
-    """
-    Save bytes the guide keeps, such as a generated image, creating the folder.
-    """
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(payload)
-    except OSError:
-        raise GuideError("Codex images could not be saved. Check the drawing folder's permissions and free space.") from None
-
-
-def make_image_strokes(payload: bytes, canvas: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
-    """
-    Align a generated pencil image to the paper and keep only its new strokes, as an alpha mask at the canvas size.
-
-    Args:
-        payload (bytes): The generated image's encoded bytes.
-        canvas (np.ndarray): The grayscale paper area the image edited.
-
-    Returns:
-        tuple[np.ndarray, dict[str, Any]]: The new strokes' alpha mask and how the image was aligned.
-    """
-    # Composite transparent input onto white and normalize only the full page extent, preserving the native image separately.
-    if not payload or canvas.ndim != 2 or canvas.dtype != np.uint8:
-        raise GuideReplyError("Images need nonempty bytes and an 8-bit grayscale paper canvas.")
-
-    try:
-        image = cv2.imdecode(np.frombuffer(payload, np.uint8), cv2.IMREAD_UNCHANGED)
-    except cv2.error:
-        raise GuideReplyError("The generated image cannot be decoded.") from None
-
-    if image is None or image.dtype != np.uint8 or image.ndim not in (2, 3):
-        raise GuideReplyError("The generated image is not a readable 8-bit image.")
-
-    native_size = [int(image.shape[1]), int(image.shape[0])]
-    if image.ndim == 3:
-        if image.shape[2] not in (3, 4):
-            raise GuideReplyError("The generated image must be grayscale, RGB, or RGBA.")
-
-        if image.shape[2] == 4:
-            alpha = image[:, :, 3:4].astype(np.float32) / 255
-            image = np.rint(image[:, :, :3] * alpha + 255 * (1 - alpha)).astype(np.uint8)
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    height, width = canvas.shape
-    if abs((image.shape[1] / image.shape[0]) / (width / height) - 1) > MAX_ASPECT_RATIO_CHANGE:
-        raise GuideReplyError("The image changed the page proportions. Keep the reference page extent.")
-
-    normalized = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
-    source_ink = find_source_ink(canvas)
-    if np.count_nonzero(source_ink) < 30:
-        raise GuideReplyError("The paper has too few visible strokes to align an image safely.")
-
-    # Test the fixed anchors first, since a substantial completion can overwhelm whole-image correlation.
-    identity = IDENTITY_WARP
-    aligned, warp, distance = normalized, identity, measure_stroke_distance(normalized, source_ink)
-    anchor_distance = measure_stroke_distance(normalized, source_ink, 80)
-    fits_anchors = anchor_distance <= MAX_ANCHOR_DISTANCE_PIXELS and distance <= MAX_COMPLETION_DISTANCE_PIXELS
-    if distance > MAX_ALIGNMENT_DISTANCE_PIXELS:
-        translation = find_completion_translation(normalized, source_ink)
-        warp = translation if translation is not None else identity
-
-        # Retain a near-matching concept's geometry when only a minority of tentative source marks differs.
-        if translation is None and not fits_anchors:
-            warp = track_drawing(make_stroke_map(normalized), make_stroke_map(canvas), identity)
-        if warp is None:
-            raise GuideReplyError("The generated image cannot be aligned to the paper. Preserve the existing sketch as anchors.")
-
-        if not is_plausible_warp(warp, 1.15):
-            raise GuideReplyError("The image needs an implausible alignment. Keep the sketch's layout and scale.")
-
-        aligned = cv2.warpAffine(normalized, warp, (width, height), borderValue=255)
-        distance = measure_stroke_distance(aligned, source_ink)
-        anchor_distance = measure_stroke_distance(aligned, source_ink, 80)
-        if distance > MAX_ALIGNMENT_DISTANCE_PIXELS and not (np.array_equal(warp, identity) and fits_anchors):
-            raise GuideReplyError("The image changed too many existing strokes. Keep the sketch's anchors in your completion.")
-
-    # Suppress repeated source ink with a narrow distance mask, preserving pencil antialiasing and nearby new details.
-    source_distance = distance_to_mask(source_ink)
-    darkness = np.maximum(cv2.medianBlur(aligned, 31).astype(np.int16) - aligned.astype(np.int16), 0)
-    strokes = np.clip(darkness * 2, 0, 255).astype(np.uint8)
-    strokes[(source_distance <= REPEATED_STROKE_REACH_PIXELS) | (strokes < 24) | find_occluders(canvas)] = 0
-    strokes[~filter_components(strokes > 0, MIN_STROKE_COMPONENT_PIXELS)] = 0
-    if np.count_nonzero(strokes) < MIN_NEW_STROKE_PIXELS:
-        raise GuideReplyError("No usable new pencil strokes remain after removing the existing sketch.")
-
-    details = {
-        "native_size": native_size,
-        "canvas_size": [width, height],
-        "resized": native_size != [width, height],
-        "warp": warp.tolist(),
-        "alignment_method": ("unchanged" if np.array_equal(warp, identity) else
-                             "translated" if np.array_equal(warp[:, :2], identity[:, :2]) else "tracked"),
-        "alignment_distance_p80_pixels": round(anchor_distance, 3),
-        "alignment_distance_p95_pixels": round(distance, 3),
-        "new_stroke_pixels": int(np.count_nonzero(strokes)),
-        "repeated_stroke_reach_pixels": REPEATED_STROKE_REACH_PIXELS,
-    }
-    return strokes, details
 
 
 class CodexProcess:
@@ -606,12 +254,8 @@ class CodexProcess:
         """
         Kill a running turn with its process group, or with its process tree on Windows.
         """
-        # Stop the owned tool-host children too, so their output pipes cannot keep an obsolete turn blocking. A group that
-        # ended meanwhile has nothing left to stop, which macOS reports as a missing group or, with only exited members
-        # left, as not permitted.
+        # Stop owned tool-host children too, so their output pipes cannot keep an obsolete turn blocking.
         if os.name == "nt":
-            # Windows has no process groups here, so taskkill stops the turn's whole tree, and the kill covers a tree that
-            # taskkill could not reach.
             with suppress(OSError, subprocess.TimeoutExpired):
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False,
                                timeout=TASKKILL_TIMEOUT_SECONDS)
@@ -716,7 +360,7 @@ class CodexProcess:
         phase = text.rsplit(PHASE_LINE, 1)[-1].split("\n", 1)[0] if PHASE_LINE in text else None
         generate = phase in (None, CodexPhase.REFINE)
         if generate:
-            prompt = (f"{text}\nImage 1 is the full paper. Image 2 is the close-up edit target, with room for a completion.\n"
+            prompt = (f"{text}\nImage 1 is the full paper. Image 2 is the close-up edit target, with context around the part.\n"
                       f"Plain reference: {reference}\nReference: {right - left} x {bottom - top} pixels, corresponding to "
                       f"full-paper box [{left}, {top}, {right}, {bottom}]. Keep the REFERENCE extent and its existing anchors.")
         else:
@@ -724,8 +368,8 @@ class CodexProcess:
             bounds = [ink_box[0], ink_box[1], ink_box[2] - 1, ink_box[3] - 1] if ink_box is not None else None
             prompt = (f"{text}\nThe attached image is the FULL PAPER. Use its pixel coordinates for SVG paths.\n"
                       f"Existing drawing bounds [left, top, right, bottom]: {bounds}. Keep those marks fixed.\n"
-                      f"Keep the completion inside [{left}, {top}, {right}, {bottom}] in full-paper coordinates. "
-                      "Match the visible object's proportions. Avoid long bare lines that only fill blank space.")
+                      f"Choose ONE local part inside [{left}, {top}, {right}, {bottom}] in full-paper coordinates. "
+                      "Use Focus part bounds when present. Match the visible proportions. Do not complete the whole object.")
         previous = {path.name for path in (self._images_root / self._session).glob("*")} if self._session else set()
         started_ns = time.time_ns()
         exit_code, stdout = self._run_command(self._build_arguments(viewed, prompt, generate=generate), timeout_seconds)
@@ -779,12 +423,13 @@ class CodexProcess:
             shutil.rmtree(self._folder, ignore_errors=True)
 
 
-class CodexGuide(ClaudeGuide):
+class CodexGuide(OnlineGuide):
     """
-    The shared guide loop with Codex: a quick vector concept first, then one pencil image of it, registered onto the paper
+    Shared OnlineGuide loop with Codex: a quick vector part first, then one pencil image of it, registered onto the paper
     and shown only while its placement is verified.
     """
     key = "codex"
+    supports_focus = True
     warning = CODEX_WARNING
     name = "Codex"
     default_model = CODEX_MODEL
@@ -798,21 +443,21 @@ class CodexGuide(ClaudeGuide):
                  grid: bool = True, turns_per_session: int = 80, clock: Callable[[], float] = time.monotonic,
                  start_process: ProcessFactory = CodexProcess) -> None:
         """
-        Set up the guide as ClaudeGuide does, with the Codex session as its transport.
+        Set up the guide with CodexProcess as its default transport and single-part tracking state.
         """
         super().__init__(command, model=model, initial_prompt=initial_prompt, canvas_size=canvas_size, folder=folder,
-                         idle_seconds=idle_seconds, min_turn_seconds=min_turn_seconds, max_suggestions=max_suggestions,
+                         idle_seconds=idle_seconds, min_turn_seconds=min_turn_seconds, max_suggestions=1,
                          grid=grid, turns_per_session=turns_per_session, clock=clock, start_process=start_process)
         self._log.update(provider="OpenAI", replayable=False, image_processing_version="codex-image-v3",
-                         tracking_version="codex-tracking-v2", tracking=[], drawing_pause_seconds=DRAWING_PAUSE_SECONDS,
+                         tracking_version="codex-tracking-v3", tracking=[], drawing_pause_seconds=DRAWING_PAUSE_SECONDS,
                          retained_tracking_percentile=RETAINED_TRACKING_PERCENTILE)
         self._tracking_version = -1  # Frame version the tracking ink was found for
         self._tracking_ink: np.ndarray | None = None  # Drawing ink of the newest frame
         self._paper_ink: np.ndarray | None = None  # Every stroke and hand of the newest frame, kept clear of overlays
         self._placement_visible: dict[int, bool] = {}  # Whether each placement frame's suggestions are verified on screen
         self._reply_phase = CodexPhase.QUICK  # Phase of the running or latest turn
-        self._refinement_pending = False  # Whether the quick concept on screen still waits for its pencil image
-        self._refinement_attempts_left = 0  # Remaining refinement tries for the current quick concept
+        self._refinement_pending = False  # Whether the quick part on screen still waits for its pencil image
+        self._refinement_attempts_left = 0  # Remaining refinement tries for the current quick part
         self._request_revision = 0  # Counts page actions, so a turn started before the latest one is cancelled
         self._turn_revision = 0  # Page actions counted when the running turn started
         self._activity_ink: np.ndarray | None = None  # Previous frame's strokes for motion alignment in activity checks
@@ -820,9 +465,14 @@ class CodexGuide(ClaudeGuide):
         self._last_activity_at: float | None = None  # Last physical stroke change, in clock seconds
         self._review_after_pause = False  # Whether the next local pause should request a guide review
         self._verified_warps: dict[int, np.ndarray] = {}  # Placements whose original anchors were verified
-        self._fresh_concept_requested = False  # Explicit request kept until a fresh concept is accepted
+        self._fresh_concept_requested = False  # Explicit request kept until a fresh part is accepted
         self._fresh_attempts_left = 0  # Remaining automatic retries for an unfulfilled explicit request
         self._turn_requested = False  # Whether the running quick turn serves an explicit request
+        self._focus_region: tuple[tuple[int, int], ...] | None = None  # Area requested for the next alternative
+        self._turn_region: tuple[tuple[int, int], ...] | None = None  # Immutable source-frame area of the running turn
+        self._occluders: np.ndarray | None = None  # Current hand and filled-border mask
+        self._geometry: SheetGeometry | None = None  # Rectification geometry of the current paper frame
+        self._verified_geometry: SheetGeometry | None = None  # Paper geometry at the last verified placement
 
     @classmethod
     def _find_command(cls, configured: str | None) -> str | None:
@@ -851,6 +501,58 @@ class CodexGuide(ClaudeGuide):
         return tuple(GuideModel(name=name, label=label, note=CODEX_MODEL_NOTES.get(name, UNTRIED_NOTE))
                      for name, label in names.items())
 
+    def _find_current_region(self) -> tuple[tuple[int, int], ...] | None:
+        """
+        Find the current part's tracked region or bounds, retaining a pending focus when placement is hidden.
+
+        Returns:
+            tuple[tuple[int, int], ...] | None: The area to vary in current paper pixels, or None before a part is chosen.
+        """
+        if not self._suggestions:
+            return self._focus_region
+
+        suggestion = self._place(next(iter(self._suggestions.values())))
+        if suggestion.region is not None:
+            return suggestion.region
+
+        overlay = draw_guide_overlay((suggestion,), self._width, self._height)
+        box = mask_bounds(overlay[:, :, 3]) if overlay is not None else None
+        if box is None:
+            return self._focus_region
+
+        left, top, right, bottom = box
+        left, top = max(0, left - 12), max(0, top - 12)
+        right, bottom = min(self._width - 1, right + 12), min(self._height - 1, bottom + 12)
+        return ((left, top), (right, top), (right, bottom), (left, bottom))
+
+    def request_focus(self, points: Sequence[Sequence[int]]) -> None:
+        """
+        Request a new part in a circle or around one clicked point, leaving the current part visible.
+
+        Args:
+            points (Sequence[Sequence[int]]): One clicked point or a lasso path in current paper pixels.
+
+        Returns:
+            None: The validated area is queued for the next quiet turn.
+        """
+        if len(points) == 1:
+            point = points[0]
+            if (not isinstance(point, Sequence) or isinstance(point, str) or len(point) != 2
+                    or any(not isinstance(value, int) or isinstance(value, bool) for value in point)):
+                raise InvalidLassoError("Choose a point on the sketch to request a part.")
+
+            x, y = point
+            if not (0 <= x < self._width and 0 <= y < self._height):
+                raise InvalidLassoError("Choose a point inside the sketch to request a part.")
+
+            reach = max(24, round(min(self._width, self._height) * 0.15))
+            points = ((x - reach, y - reach), (x + reach, y - reach), (x + reach, y + reach), (x - reach, y + reach))
+
+        region = check_lasso(points, self._width, self._height, RevealParams())
+        with self._condition:
+            self._focus_region = region
+            self._add_event(FOCUS_EVENT, by_person=True)
+
     def _add_event(self, event: str, *, by_person: bool = False) -> None:
         """
         Queue an event, cancelling a running refinement when the person acts on the page.
@@ -863,28 +565,70 @@ class CodexGuide(ClaudeGuide):
                 return
 
             if by_person:
+                if event in (SUGGEST_EVENT, GUIDANCE_EVENT) and not self._fresh_concept_requested:
+                    self._focus_region = self._find_current_region()
+                elif event == RESET_EVENT:
+                    self._focus_region = None
+
                 self._request_revision += 1
+                self._refinement_pending = False
+                self._refinement_attempts_left = 0
                 if event in REQUEST_EVENTS:
                     self._fresh_concept_requested = True
                     self._fresh_attempts_left = MAX_REQUEST_ATTEMPTS
-                if self._reply_phase == CodexPhase.REFINE and self._thinking_since is not None and self._process is not None:
+                else:
+                    self._fresh_concept_requested = False
+                    self._fresh_attempts_left = 0
+                    self._focus_region = None
+
+                if self._thinking_since is not None and self._process is not None:
                     self._process.kill()
             super()._add_event(event, by_person=by_person)
 
+    def _can_hold_covered_pose(self, reference: np.ndarray, warp: np.ndarray) -> bool:
+        """
+        Retain a known pose only when unchanged paper geometry explains source anchors hidden by an occluder.
+
+        Args:
+            reference (np.ndarray): Source-frame drawing ink.
+            warp (np.ndarray): Previously verified map into the current paper frame.
+
+        Returns:
+            bool: Whether a partial occluder covers enough anchors on the same rectified sheet.
+        """
+        if (self._geometry is None or self._geometry != self._verified_geometry or self._occluders is None
+                or not 0 < np.mean(self._occluders) < 0.75):
+            return False
+
+        anchors = cv2.warpAffine(reference.astype(np.uint8), warp, (self._width, self._height)) > 0
+        return bool(np.count_nonzero(anchors & self._occluders) >= max(30, np.count_nonzero(anchors) * 0.5))
+
     def _is_drawing_now(self) -> bool:
         """
-        Tell whether local stroke changes were observed within DRAWING_PAUSE_SECONDS.
+        Tell whether recent strokes or covered source anchors prevent establishing a drawing pause.
         """
-        return self._last_activity_at is not None and self._clock() - self._last_activity_at < DRAWING_PAUSE_SECONDS
+        if self._last_activity_at is not None and self._clock() - self._last_activity_at < DRAWING_PAUSE_SECONDS:
+            return True
 
-    def observe(self, canvas: PaperCanvas) -> None:
+        # Covered anchors cannot establish a genuine pause, even if no new pencil pixels are visible yet.
+        return any(self._can_hold_covered_pose(self._reference_maps[turn], warp)
+                   for turn, warp in self._verified_warps.items() if turn in self._reference_maps)
+
+    def _observe_canvas(self, canvas: PaperCanvas, *, draw: bool = False) -> np.ndarray | None:
         """
-        Track continuous stroke-darkness changes for drawing-pause detection and update cached tracking masks.
+        Prepare a frame without blocking controls, then atomically commit it and optionally capture its overlay.
+
+        Args:
+            canvas (PaperCanvas): Exact paper frame supplied by the caller.
+            draw (bool, optional): Whether to capture placement before another frame commits. Defaults to False.
+
+        Returns:
+            np.ndarray | None: This frame's RGBA overlay when requested and visible, otherwise None.
         """
         # Run shading flattening, mask extraction, and motion alignment outside the lock to avoid stalling callers.
         gray = canvas.pixels if canvas.pixels is not None else decode_grayscale(canvas.payload)
         normalized = flatten_shading(gray)
-        masks = extract_ink_masks(normalized)
+        masks = extract_ink_masks(normalized, original=gray)
         ink = find_drawing_ink(normalized, include_small_parts=True, source_ink=masks.source_ink)
         ignored = masks.occluders
         if getattr(canvas, "filled_payload", b""):
@@ -896,6 +640,7 @@ class CodexGuide(ClaudeGuide):
             previous_dark = self._activity_darkness
 
         activity_detected = False
+        motion: np.ndarray | None = None
         if previous_ink_bool is not None and previous_dark is not None:
             previous_ink = previous_ink_bool.astype(np.uint8)
             distance = measure_tracking_distance(previous_ink_bool, ink, IDENTITY_WARP, RETAINED_TRACKING_PERCENTILE)
@@ -913,6 +658,13 @@ class CodexGuide(ClaudeGuide):
             activity_detected = np.count_nonzero(added) + np.count_nonzero(removed) >= DRAWING_CHANGE_PIXELS
 
         with self._condition:
+            self._occluders = ignored
+            self._geometry = getattr(canvas, "geometry", None)
+
+            # Keep queued focus on its selected part if the paper moves before the request is sent.
+            if motion is not None and self._activity_ink is previous_ink_bool:
+                self._focus_region = warp_region(self._focus_region, motion)
+
             if activity_detected:
                 self._last_activity_at = self._clock()
                 self._review_after_pause = True
@@ -928,6 +680,33 @@ class CodexGuide(ClaudeGuide):
             self._tracking_ink = ink
             self._paper_ink = masks.paper_ink
             self._tracking_version = self._newest_version
+
+            # Capture placement before another preview can replace this caller's frame.
+            if draw:
+                return draw_guide_overlay(self.list_suggestions(), self._width, self._height)
+
+        return None
+
+    def observe(self, canvas: PaperCanvas) -> None:
+        """
+        Track continuous stroke-darkness changes for drawing-pause detection and update cached tracking masks.
+        """
+        self._observe_canvas(canvas)
+
+    def draw_overlay(self, canvas: PaperCanvas | None = None) -> np.ndarray | None:
+        """
+        Render suggestions for the supplied frame, keeping expensive preparation outside the control lock.
+
+        Args:
+            canvas (PaperCanvas | None, optional): Frame to pair with the overlay, or the newest frame. Defaults to None.
+
+        Returns:
+            np.ndarray | None: RGBA suggestions aligned to the requested frame, or None when none are visible.
+        """
+        if canvas is None:
+            return super().draw_overlay()
+
+        return self._observe_canvas(canvas, draw=True)
 
     def _is_turn_due(self, now: float) -> bool:
         """
@@ -953,7 +732,7 @@ class CodexGuide(ClaudeGuide):
 
     def _wait_for_turn(self) -> tuple[np.ndarray, list[str], list[GuideSuggestion], str] | None:
         """
-        Wait for a turn as ClaudeGuide does, flushing any due pause review and noting page actions counted when it starts.
+        Wait for a turn as OnlineGuide does, flushing any due pause review and noting page actions counted when it starts.
         """
         with self._condition:
             while not self._closed and not self._is_turn_due(self._clock()):
@@ -973,6 +752,12 @@ class CodexGuide(ClaudeGuide):
                 self._process.close()
                 self._process = None
             return turn
+
+    def _is_turn_current(self) -> bool:
+        """
+        Tell whether a page action has superseded the turn, including during process construction.
+        """
+        return self._turn_revision == self._request_revision
 
     def _ask(self, image: np.ndarray, text: str) -> dict[str, object]:
         """
@@ -1008,7 +793,7 @@ class CodexGuide(ClaudeGuide):
     def _describe_turn(self, events: Sequence[str], suggestions: Sequence[GuideSuggestion], guidance: str,
                        carried_notes: Sequence[str]) -> str:
         """
-        Write the turn's text as ClaudeGuide does, choosing and naming its phase.
+        Write the turn's text as OnlineGuide does, choosing and naming its phase.
         """
         text = super()._describe_turn(events, suggestions, guidance, carried_notes)
         requested = self._fresh_concept_requested or any(event in REQUEST_EVENTS for event in events)
@@ -1029,17 +814,27 @@ class CodexGuide(ClaudeGuide):
             self._turn_requested = requested and phase == CodexPhase.QUICK
 
         # Repeat an unfulfilled request after a wait or refusal, even after its original page event was sent.
-        request = ("\nPending person request: Show a NEW complete concept for the current sketch and Guidance."
+        self._turn_region = (self._focus_region if self._turn_requested else
+                             self._find_current_region() if phase == CodexPhase.REFINE else None)
+        focus = ""
+        if self._turn_region is not None:
+            points = np.array(self._turn_region)
+            left, top = points.min(axis=0)
+            right, bottom = points.max(axis=0)
+            focus = f"\nFocus part bounds: [{left}, {top}, {right}, {bottom}] in FULL PAPER pixels. Edit only this part."
+
+        request = ("\nPending person request: Show a NEW alternative for ONE part, using the current sketch and Guidance."
                    if self._turn_requested else "")
-        return f"{text}{request}{PHASE_LINE}{phase}\nFollow this phase's tool and reply rules."
+        return f"{text}{request}{focus}{PHASE_LINE}{phase}\nFollow this phase's tool and reply rules."
 
     def describe(self) -> GuideStatus:
         """
-        Report the guide's state with its single-concept capacity, estimating a running turn from earlier same-phase turns.
+        Report the guide's state with its single-part capacity, estimating a running turn from earlier same-phase turns.
         """
         # Estimate each stage from that stage's timings, so quick observations do not promise a short image turn.
         with self._condition:
-            status = replace(super().describe(), max_suggestions=1)
+            status = super().describe()
+            status = replace(status, sketching=status.sketching or self._is_drawing_now())
             durations = [turn["latency_seconds"] for turn in self._log["turns"] if turn.get("phase") == self._reply_phase
                          and not turn.get("cancelled") and (self._reply_phase != CodexPhase.REFINE or turn.get("images"))][-10:]
             if status.thinking_seconds is not None:
@@ -1051,13 +846,13 @@ class CodexGuide(ClaudeGuide):
         """
         Map a frame's drawing ink, leaving out page edges, for tracking.
         """
-        return find_drawing_ink(flatten_shading(gray))
+        return find_drawing_ink(flatten_shading(gray), original=gray)
 
     def _make_tracking_map(self, gray: np.ndarray) -> np.ndarray:
         """
         Map the newest frame's drawing ink while keeping small existing parts, matching observe() and _place().
         """
-        return find_drawing_ink(flatten_shading(gray), include_small_parts=True)
+        return find_drawing_ink(flatten_shading(gray), include_small_parts=True, original=gray)
 
     def _track_reference(self, reference: np.ndarray, current: np.ndarray,
                          previous: np.ndarray | None) -> np.ndarray | None:
@@ -1079,36 +874,43 @@ class CodexGuide(ClaudeGuide):
             normalized = (self._newest_flattened[1]
                           if self._newest_flattened is not None and self._newest_flattened[0] == self._newest_version
                           else flatten_shading(self._newest))
-            masks = extract_ink_masks(normalized)
+            masks = extract_ink_masks(normalized, original=self._newest)
             self._tracking_ink = find_drawing_ink(normalized, include_small_parts=True, source_ink=masks.source_ink)
             self._paper_ink = masks.paper_ink
             self._tracking_version = self._newest_version
         warp = self._warps.get(suggestion.turn)
         distance = measure_tracking_distance(reference, self._tracking_ink, warp) if warp is not None else float("inf")
         retained_distance = float("inf")
+        retained_by_geometry = False
 
         # Check a known pose through partial line loss before searching for a different one.
         if distance > MAX_TRACKING_DISTANCE_PIXELS and suggestion.turn in self._verified_warps:
             previous = self._verified_warps[suggestion.turn]
             retained_distance = measure_tracking_distance(reference, self._tracking_ink, previous,
-                                                           RETAINED_TRACKING_PERCENTILE)
-            if retained_distance <= MAX_TRACKING_DISTANCE_PIXELS:
+                                                           RETAINED_TRACKING_PERCENTILE, ignored=self._occluders)
+            retained_by_geometry = self._can_hold_covered_pose(reference, previous)
+            if retained_distance <= MAX_TRACKING_DISTANCE_PIXELS or retained_by_geometry:
                 warp = previous
                 self._warps[suggestion.turn] = warp
 
         # A new pose must pass the full check on this frame, rather than waiting for the background tracker.
-        if distance > MAX_TRACKING_DISTANCE_PIXELS and retained_distance > MAX_TRACKING_DISTANCE_PIXELS:
+        if (distance > MAX_TRACKING_DISTANCE_PIXELS and retained_distance > MAX_TRACKING_DISTANCE_PIXELS
+                and not retained_by_geometry):
             warp = track_sketch_ink(reference, self._tracking_ink, warp)
             if warp is not None:
                 self._warps[suggestion.turn] = warp
             distance = measure_tracking_distance(reference, self._tracking_ink, warp) if warp is not None else float("inf")
-        visible = min(distance, retained_distance) <= MAX_TRACKING_DISTANCE_PIXELS
+        visible = bool(min(distance, retained_distance) <= MAX_TRACKING_DISTANCE_PIXELS or retained_by_geometry)
         if distance <= MAX_TRACKING_DISTANCE_PIXELS:
             assert warp is not None, "A verified placement has a warp."
             self._verified_warps[suggestion.turn] = warp.copy()
+            self._verified_geometry = self._geometry
 
         # Record visibility transitions and hide a lost placement until the background tracker recovers it.
-        if self._placement_visible.get(suggestion.turn) != visible:
+        previous = self._log["tracking"][-1] if self._log["tracking"] else {}
+        retention_changed = (previous.get("source_turn") == suggestion.turn
+                             and previous.get("retained_by_geometry", False) != retained_by_geometry)
+        if self._placement_visible.get(suggestion.turn) != visible or retention_changed:
             self._placement_visible[suggestion.turn] = visible
             self._log["tracking"].append({
                 "source_turn": suggestion.turn,
@@ -1117,6 +919,7 @@ class CodexGuide(ClaudeGuide):
                 "visible": visible,
                 "distance_p90_pixels": round(distance, 3) if np.isfinite(distance) else None,
                 "retained_distance_pixels": round(retained_distance, 3) if np.isfinite(retained_distance) else None,
+                "retained_by_geometry": retained_by_geometry,
                 "warp": warp.tolist() if warp is not None else None,
             })
         if not visible:
@@ -1131,6 +934,10 @@ class CodexGuide(ClaudeGuide):
         else:
             return placed
 
+        # Keep a focused alternative inside the chosen part as the paper moves.
+        if placed.region is not None:
+            alpha[fill_lasso(placed.region, self._width, self._height) == 0] = 0
+
         # The physical sketch remains visible when the person traces a proposed part during image generation.
         alpha[self._paper_ink] = 0
         return replace(placed, shapes=(), raster=alpha)
@@ -1141,59 +948,73 @@ class CodexGuide(ClaudeGuide):
         """
         super()._end_suggestion(suggestion_id, reason, by)
         used = {suggestion.turn for suggestion in self._suggestions.values()}
-        for turn in [turn for turn in self._verified_warps if turn not in used]:
-            self._verified_warps.pop(turn, None)
-        for turn in [turn for turn in self._placement_visible if turn not in used]:
-            self._placement_visible.pop(turn, None)
+        for cache in (self._verified_warps, self._placement_visible):
+            for turn in list(cache.keys() - used):
+                cache.pop(turn, None)
+
+        if not used:
+            self._verified_geometry = None
+
+    def _prepare_part(self, reply: GuideReply) -> GuideReply:
+        """
+        Keep one drawable part in the requested area and pair removals only with a usable replacement.
+
+        Args:
+            reply (GuideReply): The parsed reply before applying drawing and display guards.
+
+        Returns:
+            GuideReply: One bounded replacement or a wait that preserves the current part.
+        """
+        if not reply.show:
+            return replace(reply, remove=())
+
+        suggestion = replace(reply.show[0], region=self._turn_region or reply.show[0].region)
+        overlay = draw_guide_overlay((suggestion,), self._width, self._height)
+        visible = overlay[:, :, 3] > 0 if overlay is not None else np.zeros((self._height, self._width), dtype=bool)
+        if suggestion.region is not None:
+            visible &= fill_lasso(suggestion.region, self._width, self._height) > 0
+        if self._paper_ink is not None:
+            visible &= ~self._paper_ink
+        if np.count_nonzero(visible) < 12:
+            reason = "The app kept the current part because the replacement has no useful new strokes in the focus area."
+            return replace(reply, remove=(), show=(), refused=(*reply.refused, reason))
+
+        reasons = dict(reply.remove)
+        removals = tuple((identifier, reasons.get(identifier, "outdated")) for identifier in self._suggestions)
+        return replace(reply, show=(suggestion,), remove=removals)
 
     def _apply_reply(self, reply: GuideReply, turn: int, reference_map: np.ndarray | None,
                      allow_early_removal: frozenset[str] = frozenset()) -> list[str]:
         """
-        Apply a reply as one concept that replaces the previous one, and queue its pencil refinement.
+        Apply one local part while retaining the current guide through drawing, failed replies, and removal-only replies.
         """
         # A page action can supersede a reply even between transport completion and acquiring this lock.
         if self._turn_revision != self._request_revision:
-            self._refinement_pending = False
-            self._refinement_attempts_left = 0
-            return super()._apply_reply(replace(reply, show=(), remove=()), turn, None)
+            return []
 
         # A response to an older snapshot cannot take the guide away while physical drawing is still developing.
         changed_during_turn = (self._thinking_since is not None and self._last_activity_at is not None
                                and self._last_activity_at > self._thinking_since)
         if (reply.show or reply.remove) and (self._is_drawing_now() or changed_during_turn
                                              or reply.sketching == GuideSketching.DRAWING):
-            reason = ("The app kept the current concept while drawing changed. Review it after the person pauses."
+            reason = ("The app kept the current part while drawing changed. Review it after the person pauses."
                       if self._suggestions else
-                      "The app waited for the person to pause before showing a concept.")
+                      "The app waited for the person to pause before showing a part.")
             reply = replace(reply, show=(), remove=(), refused=(*reply.refused, reason))
 
-        # Replace a coherent concept atomically, letting a valid refinement replace its own young preview directly.
+        # A model cannot clear the guide without a drawable replacement, and the shared age guard protects automatic swaps.
+        reply = self._prepare_part(reply)
         early_removals = allow_early_removal
-        if self._turn_requested and self._reply_phase == CodexPhase.QUICK:
-            early_removals = early_removals | frozenset(self._suggestions)
-        if reply.show and reply.sketching != GuideSketching.DRAWING:
-            removals = dict(reply.remove)
-            refining_preview = self._reply_phase == CodexPhase.REFINE and reply.show[0].raster is not None
-            refined_previews = {suggestion_id for suggestion_id, suggestion in self._suggestions.items()
-                                if refining_preview and suggestion.raster is None}
-            protected = any(self._seconds() - suggestion.shown_at < MIN_SHOWN_SECONDS
-                            and removals.get(suggestion.id) != "followed"
-                            and suggestion.id not in refined_previews
-                            and suggestion.id not in early_removals
-                            for suggestion in self._suggestions.values())
-            if protected:
-                reply = replace(reply, show=(), refused=(*reply.refused, "The app kept the young completion. Try it first."))
-            else:
-                early_removals = early_removals | frozenset(refined_previews)
-                for suggestion_id in self._suggestions:
-                    removals.setdefault(suggestion_id, "outdated")
-                reply = replace(reply, show=reply.show[:1], remove=tuple(removals.items()))
-        elif reply.show or reply.refused:
-            reply = replace(reply, remove=tuple(removal for removal in reply.remove if removal[1] != "outdated"))
+        refining = self._reply_phase == CodexPhase.REFINE and reply.show and reply.show[0].image is not None
+        requested = self._turn_requested and self._reply_phase == CodexPhase.QUICK
+        if requested or refining:
+            early_removals |= frozenset(identifier for identifier, suggestion in self._suggestions.items()
+                                       if requested or suggestion.image is None)
+
         held = super()._apply_reply(reply, turn, reference_map, allow_early_removal=early_removals)
         accepted = [suggestion for suggestion in self._suggestions.values() if suggestion.turn == turn]
 
-        # A click is fulfilled only when its fresh concept lands; bound automatic retries after empty or refused replies.
+        # A click is fulfilled only when its fresh part lands; bound automatic retries after empty or refused replies.
         if self._turn_requested:
             if accepted:
                 self._fresh_concept_requested = False
@@ -1201,12 +1022,12 @@ class CodexGuide(ClaudeGuide):
             elif self._fresh_attempts_left > 0:
                 self._fresh_attempts_left -= 1
 
-        # Queue bounded pencil refinement after a quick concept lands, stopping after MAX_REFINEMENT_ATTEMPTS refusals.
-        if accepted and accepted[0].raster is None:
+        # Queue bounded pencil refinement after a quick part lands, stopping after MAX_REFINEMENT_ATTEMPTS refusals.
+        if accepted and accepted[0].image is None:
             self._refinement_pending = True
             self._refinement_attempts_left = MAX_REFINEMENT_ATTEMPTS
-            self._events.append("Refine the visible quick concept as a pencil image at a pause.")
-        elif any(suggestion.raster is not None for suggestion in accepted):
+            self._events.append("Refine the visible quick part as a pencil image at a pause.")
+        elif accepted:
             self._refinement_pending = False
             self._refinement_attempts_left = 0
         elif self._reply_phase == CodexPhase.REFINE and reply.sketching != GuideSketching.DRAWING:
@@ -1225,6 +1046,7 @@ class CodexGuide(ClaudeGuide):
         """
         entry["phase"] = str(self._reply_phase)
         entry["requested"] = self._turn_requested
+        entry["focus_region"] = [list(point) for point in self._turn_region] if self._turn_region is not None else None
         if "artifacts" in result:
             entry.update(images=result["artifacts"], cli_session=result.get("session_id"))
             self._log["cli_version"] = result.get("cli_version")
@@ -1308,4 +1130,3 @@ class CodexGuide(ClaudeGuide):
         shown = tuple(replace(suggestion, image=registered[resolve_image(suggestion.image)][1]["image"])
                       if suggestion.image is not None else suggestion for suggestion in reply.show)
         return replace(reply, show=shown)
-

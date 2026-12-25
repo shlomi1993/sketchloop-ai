@@ -46,6 +46,7 @@ def test_guide_suggestions_route_page_actions_to_the_guide() -> None:
     The guide refuses lassos and Another suggestion, hides a piece on a right click, and counts its resets.
     """
     guide, drawing = Mock(spec=Guide), Mock()
+    guide.supports_focus = False
     guide.describe.return_value = make_guide_status()
     suggestions = GuideSuggestions(guide, drawing)
 

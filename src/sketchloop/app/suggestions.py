@@ -81,9 +81,9 @@ class SuggestionSource(ABC):
         raise SketchLoopError(SUGGESTIONS_OFF_MESSAGE)
 
     @abstractmethod
-    def reveal_in_lasso(self, frame: FrameInput | None, points: Sequence[Sequence[int]]) -> RevealView:
+    def reveal_in_lasso(self, frame: FrameInput | None, points: Sequence[Sequence[int]]) -> RevealView | None:
         """
-        Show a suggestion inside a lasso the person drew, or refuse a lasso where suggestions come on their own.
+        Reveal a pool piece, queue a guide's area request with no reveal result, or refuse an unsupported lasso.
         """
 
     def reveal_another(self, frame: FrameInput | None, lasso: int) -> RevealView:
@@ -204,16 +204,23 @@ class GuideSuggestions(SuggestionSource):
         """
         self.guide.request_suggestion()
 
-    def reveal_in_lasso(self, frame: FrameInput | None, points: Sequence[Sequence[int]]) -> RevealView:
+    def reveal_in_lasso(self, frame: FrameInput | None, points: Sequence[Sequence[int]]) -> RevealView | None:
         """
-        Refuse a lasso, explaining how to ask the guide instead.
+        Queue a part request where supported, or explain how to ask an autonomous guide instead.
         """
-        raise InvalidLassoError(GUIDE_LASSO_MESSAGE)
+        if not self.guide.supports_focus:
+            raise InvalidLassoError(GUIDE_LASSO_MESSAGE)
+
+        self.guide.request_focus(points)
+        return None
 
     def show_next_at(self, frame: FrameInput | None, x: int, y: int) -> RevealView | None:
         """
-        Do nothing, since the guide decides its next suggestion itself.
+        Request a part at the clicked position when the guide supports focus.
         """
+        if self.guide.supports_focus:
+            self.guide.request_focus(((x, y),))
+
         return None
 
     def hide_piece_at(self, x: int, y: int) -> int | None:
@@ -265,7 +272,7 @@ class GuideSuggestions(SuggestionSource):
                                    job_seconds=status.thinking_seconds, typical_job_seconds=status.typical_turn_seconds,
                                    latest_lasso=None, latest_outcome=None, visible_reveals=status.shown,
                                    problem=status.problem, sketching=status.sketching, suggestion_resets=self._resets,
-                                   guided=True)
+                                   guided=True, guided_focus=self.guide.supports_focus)
 
     def close(self, keep_drops: bool = False) -> None:
         """
