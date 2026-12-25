@@ -786,3 +786,47 @@ def test_fast_refinement_replaces_young_preview_atomically(max_suggestions: int)
     swap = GuideReply(sketching=GuideSketching.PAUSING, note="swap", remove=(), show=(replace(refined, id="refined-2"),))
     assert guide._apply_reply(swap, 6, None), "Young raster must be kept"
     assert [item.id for item in guide.list_suggestions()] == ["refined"], "Young raster was replaced before 10 s"
+
+
+@pytest.mark.sanity
+def test_still_noisy_frames_do_not_trigger_drawing_activity_and_pause_fires_without_new_frames() -> None:
+    """
+    Webcam sensor noise around faint pencil strokes must not falsely mark drawing activity, while genuine new strokes wake
+    the pause review after 2 s even with no subsequent frames, and background tracking keeps small parts.
+    """
+    from types import SimpleNamespace
+
+    now = [0.0]
+    guide = CodexGuide([sys.executable], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None,
+                       idle_seconds=60.0, min_turn_seconds=2.0, clock=lambda: now[0])
+    base = np.full((360, 512), 235, np.uint8)
+    cv2.rectangle(base, (120, 100), (260, 220), 60, 2)
+    # Add faint lines near the 12-level ink threshold that flicker under Gaussian sensor noise.
+    cv2.line(base, (290, 140), (315, 140), 223, 1)
+    cv2.line(base, (290, 160), (315, 160), 224, 1)
+
+    rng = np.random.default_rng(42)
+    for step in range(10):
+        now[0] = step * 0.5
+        noisy = np.clip(base.astype(np.int16) + rng.normal(0, 2.5, base.shape).round().astype(np.int16), 0, 255).astype(np.uint8)
+        guide.observe(SimpleNamespace(pixels=noisy, payload=b""))  # type: ignore[arg-type]
+    assert guide._last_activity_at is None and not guide._review_after_pause, "Still noisy frames falsely triggered drawing"
+
+    # A genuine dark stroke triggers activity, and after 2 quiet seconds _is_turn_due wakes with zero extra frames.
+    drawn = base.copy()
+    cv2.line(drawn, (300, 120), (380, 200), 40, 2)
+    now[0] = 6.0
+    guide.observe(SimpleNamespace(pixels=drawn, payload=b""))  # type: ignore[arg-type]
+    guide._last_turn_at = 6.0
+    guide._sent = guide._shrink_newest()
+    guide._events.clear()
+    assert guide._is_drawing_now() and guide._review_after_pause, "Real stroke must mark drawing activity"
+    now[0] = 8.5
+    assert not guide._is_drawing_now() and guide._is_turn_due(now[0]), "Pause review must become due without a new frame"
+
+    # Background tracking map keeps small existing parts even beside a large component.
+    with_small = np.full((360, 512), 255, np.uint8)
+    cv2.rectangle(with_small, (50, 50), (350, 300), 40, 4)
+    cv2.line(with_small, (400, 180), (430, 180), 40, 2)
+    tracked = guide._make_tracking_map(with_small)
+    assert np.count_nonzero(tracked[170:190, 395:435]) > 0, "Background tracking map must preserve small existing parts"

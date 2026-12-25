@@ -25,8 +25,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from sketchloop.experiments.online_guides.claude_guide import (GUIDANCE_EVENT, MIN_SHOWN_SECONDS, RESET_EVENT,
-                                                               SUGGEST_EVENT, TRACK_SCALES, ClaudeGuide, GuideError,
-                                                               GuideReply, GuideReplyError, GuideSketching,
+                                                               SUGGEST_EVENT, TRACK_SCALES, WAIT_STEP_SECONDS, ClaudeGuide,
+                                                               GuideError, GuideReply, GuideReplyError, GuideSketching,
                                                                GuideSuggestion, ProcessFactory, make_stroke_map,
                                                                parse_guide_reply, track_drawing)
 from sketchloop.follow import find_occluders
@@ -129,6 +129,9 @@ RETAINED_TRACKING_PERCENTILE: Final = 60  # Source ink that must still fit a pre
 DRAWING_PAUSE_SECONDS: Final = 2.0  # Quiet time before the guide reviews new physical strokes
 DRAWING_CHANGE_PIXELS: Final = 24  # Changed stroke pixels outside the edge tolerance that mark drawing activity
 DRAWING_REACH_PIXELS: Final = 2  # Stroke-edge jitter ignored when finding local drawing activity
+DRAWING_DARKNESS_DELTA: Final = 20  # Minimum local darkness change (gray levels) required to ignore camera sensor noise
+DRAWING_MIN_DARKNESS: Final = 18  # Minimum local darkness of a real stroke change, above faint paper flicker
+PAUSE_REVIEW_EVENT: Final = "The person paused drawing. Review the latest strokes and keep or update the current concept."
 PHASE_LINE: Final = "\nGuide phase: "  # Starts the line of a turn's text that names its phase
 REQUEST_EVENTS: Final = (SUGGEST_EVENT, GUIDANCE_EVENT, RESET_EVENT)  # Page events that ask for a fresh quick concept
 IDENTITY_WARP: Final = np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)
@@ -742,7 +745,8 @@ class CodexGuide(ClaudeGuide):
         self._refinement_pending = False  # Whether the quick concept on screen still waits for its pencil image
         self._request_revision = 0  # Counts page actions, so a turn started before the latest one is cancelled
         self._turn_revision = 0  # Page actions counted when the running turn started
-        self._activity_ink: np.ndarray | None = None  # Previous frame's strokes for local drawing activity
+        self._activity_ink: np.ndarray | None = None  # Previous frame's strokes for motion alignment in activity checks
+        self._activity_darkness: np.ndarray | None = None  # Previous frame's local darkness map for noise-resistant diffs
         self._last_activity_at: float | None = None  # Last physical stroke change, in clock seconds
         self._review_after_pause = False  # Whether the next local pause should request a guide review
         self._verified_warps: dict[int, np.ndarray] = {}  # Placements whose original anchors were verified
@@ -797,54 +801,90 @@ class CodexGuide(ClaudeGuide):
             super()._add_event(event, by_person=by_person)
 
     def _is_drawing_now(self) -> bool:
+        """
+        Tell whether local stroke changes were observed within DRAWING_PAUSE_SECONDS.
+        """
         return self._last_activity_at is not None and self._clock() - self._last_activity_at < DRAWING_PAUSE_SECONDS
 
     def observe(self, canvas: PaperCanvas) -> None:
+        """
+        Track continuous stroke-darkness changes for drawing-pause detection and update cached tracking masks.
+        """
         gray = canvas.pixels if canvas.pixels is not None else decode_grayscale(canvas.payload)
         normalized = flatten_shading(gray)
         ink = find_drawing_ink(normalized, include_small_parts=True)
         occluders = find_occluders(normalized)
+        paper = cv2.medianBlur(normalized, 31).astype(np.int16)
+        darkness = np.clip(paper - normalized.astype(np.int16), 0, 255).astype(np.uint8)
         reach = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * DRAWING_REACH_PIXELS + 1,) * 2)
+        ignored = occluders
+        if getattr(canvas, "filled_payload", b""):
+            filled = decode_grayscale(canvas.filled_payload) > 0
+            ignored = ignored | (cv2.dilate(filled.astype(np.uint8), reach) > 0)
         with self._condition:
-            # Count actual stroke changes, allowing JPEG and pencil-edge flicker within the existing lines.
-            if self._activity_ink is not None:
-                previous = self._activity_ink.astype(np.uint8)
+            # Compare continuous darkness deltas outside dilated strokes, occluders, and synthetic filled borders.
+            if self._activity_ink is not None and self._activity_darkness is not None:
+                previous_ink = self._activity_ink.astype(np.uint8)
+                previous_dark = self._activity_darkness
                 distance = measure_tracking_distance(self._activity_ink, ink, IDENTITY_WARP,
                                                        RETAINED_TRACKING_PERCENTILE)
                 if distance > MAX_TRACKING_DISTANCE_PIXELS:
                     motion = track_sketch_ink(self._activity_ink, ink, IDENTITY_WARP)
                     if motion is not None:
-                        previous = cv2.warpAffine(previous, motion, ink.shape[::-1], flags=cv2.INTER_NEAREST)
-                added = ink & (cv2.dilate(previous, reach) == 0) & ~occluders
-                removed = (previous > 0) & (cv2.dilate(ink.astype(np.uint8), reach) == 0) & ~occluders
+                        previous_ink = cv2.warpAffine(previous_ink, motion, ink.shape[::-1], flags=cv2.INTER_NEAREST)
+                        previous_dark = cv2.warpAffine(previous_dark, motion, ink.shape[::-1], flags=cv2.INTER_LINEAR,
+                                                       borderValue=0)
+                delta = np.abs(darkness.astype(np.int16) - previous_dark.astype(np.int16)) >= DRAWING_DARKNESS_DELTA
+                added = delta & (darkness >= DRAWING_MIN_DARKNESS) & (cv2.dilate(previous_ink, reach) == 0) & ~ignored
+                removed = (delta & (previous_dark >= DRAWING_MIN_DARKNESS)
+                           & (cv2.dilate(ink.astype(np.uint8), reach) == 0) & ~ignored)
                 if np.count_nonzero(added) + np.count_nonzero(removed) >= DRAWING_CHANGE_PIXELS:
                     self._last_activity_at = self._clock()
                     self._review_after_pause = True
 
-            # Wake the next turn once drawing pauses, without clearing the current concept first.
+            # Queue the pause-review event as soon as a quiet frame arrives too; _wait_for_turn covers no-frame pauses.
             if self._review_after_pause and not self._is_drawing_now():
                 self._review_after_pause = False
-                self._add_event("The person paused drawing. Review the latest strokes and keep or update the current concept.")
+                self._add_event(PAUSE_REVIEW_EVENT)
 
             self._activity_ink = ink
+            self._activity_darkness = darkness
             super().observe(canvas)
             self._tracking_ink = ink
-            paper = cv2.medianBlur(normalized, 31).astype(np.int16)
-            self._paper_ink = ((paper - normalized.astype(np.int16)) >= 12) | occluders
+            self._paper_ink = (darkness >= 12) | occluders
             self._tracking_version = self._newest_version
 
     def _is_turn_due(self, now: float) -> bool:
+        """
+        Tell whether a Codex turn is due, holding explicit requests during drawing and waking once a drawing pause settles.
+        """
+        if self._paused or self._stopped or self._newest is None:
+            return False
+
         # Keep the request queued while drawing, so an observation cannot consume it before the pause.
         if self._fresh_concept_requested and self._is_drawing_now():
             return False
+
+        # Trigger the post-drawing review once the quiet period elapses even if no new camera frame arrived.
+        if self._review_after_pause and not self._is_drawing_now():
+            return True
 
         return super()._is_turn_due(now)
 
     def _wait_for_turn(self) -> tuple[np.ndarray, list[str], list[GuideSuggestion], str] | None:
         """
-        Wait for a turn as ClaudeGuide does, noting the page actions counted when it starts.
+        Wait for a turn as ClaudeGuide does, flushing any due pause review and noting page actions counted when it starts.
         """
         with self._condition:
+            while not self._closed and not self._is_turn_due(self._clock()):
+                self._condition.wait(WAIT_STEP_SECONDS)
+            if self._closed:
+                return None
+
+            if self._review_after_pause and not self._is_drawing_now():
+                self._review_after_pause = False
+                self._events.append(PAUSE_REVIEW_EVENT)
+
             turn = super()._wait_for_turn()
             self._turn_revision = self._request_revision
 
@@ -923,6 +963,12 @@ class CodexGuide(ClaudeGuide):
         Map a frame's drawing ink, leaving out page edges, for tracking.
         """
         return find_drawing_ink(flatten_shading(gray))
+
+    def _make_tracking_map(self, gray: np.ndarray) -> np.ndarray:
+        """
+        Map the newest frame's drawing ink while keeping small existing parts, matching observe() and _place().
+        """
+        return find_drawing_ink(flatten_shading(gray), include_small_parts=True)
 
     def _track_reference(self, reference: np.ndarray, current: np.ndarray,
                          previous: np.ndarray | None) -> np.ndarray | None:
