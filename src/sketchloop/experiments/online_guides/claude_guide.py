@@ -33,7 +33,7 @@ from sketchloop.preprocessing import PaperCanvas, decode_grayscale, flatten_shad
 from sketchloop.settings import DebugSettings
 
 
-CLAUDE_WARNING: Final = "Claude guides AI drawings: each view of the paper is sent to Anthropic. Use it only for your own test drawings."  # noqa: E501
+CLAUDE_WARNING: Final = "Caution: Claude guides AI drawings. Each frame is sent to Anthropic."
 CLAUDE_COMMAND: Final = "claude"  # Claude Code's command on the PATH
 CLAUDE_BUNDLED_COMMANDS: Final = ".vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"  # Under home
 CLAUDE_MODEL: Final = "opus"  # Model alias used unless debug.guide_model names another

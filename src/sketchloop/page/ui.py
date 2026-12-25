@@ -1272,7 +1272,14 @@ class SketchPage:
         Warn the experimenter about each component that stands in for a real one, or show nothing when all are real.
         """
         warnings = self.controller.list_stand_in_warnings()
-        return "".join(f'<p class="settings-warning">{escape(warning)}</p>' for warning in warnings)
+        if not warnings:
+            return ""
+
+        # Keep the warnings together in one popup, with a close button handled entirely in the browser.
+        messages = "".join(f"<p>{escape(warning)}</p>" for warning in warnings)
+        return (f'<div class="settings-warning" role="status"><div>{messages}</div>'
+                '<button type="button" class="dismiss-warning" aria-label="Dismiss warning" title="Dismiss warning">'
+                '\u00d7</button></div>')
 
     def _build_header_options(self) -> None:
         """
@@ -1303,6 +1310,7 @@ class SketchPage:
         # The large sketch, with the status ui.js shows from its help icon.
         with gr.Row(elem_id="participant"):
             with gr.Column(scale=1, elem_id="sketch-column"):
+                gr.HTML(self.describe_stand_ins(), elem_id="stand-in-warnings")
                 sketch_view = gr.Image(label=OPEN_DRAWING_LABEL, interactive=False, buttons=[], elem_id="study-sketch-view")
                 status = gr.Markdown(WAITING_STATUS, visible="hidden", elem_id="participant-status")
                 progress = gr.HTML("", visible="hidden", elem_id="candidate-progress")
@@ -1370,7 +1378,6 @@ class SketchPage:
                 sketching_light = (gr.HTML(describe_sketching_light(False), visible="hidden", elem_id="sketching-light")
                                    if self.show_sketching_light else None)
                 capture_notice = gr.Markdown(visible="hidden", elem_id="capture-notice")
-                gr.HTML(self.describe_stand_ins(), elem_id="stand-in-warnings")
 
                 # The newest hidden image appears when it is generated, and a click shows the next one.
                 if self.show_hidden_images:
