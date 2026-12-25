@@ -305,7 +305,8 @@ def test_claude_session_rotation_carries_notes() -> None:
 
 
 @pytest.mark.sanity
-def test_close_stops_process_started_in_parallel_and_flushes_paused_dismissal(tmp_path: Path) -> None:
+def test_close_stops_process_started_in_parallel_and_flushes_paused_dismissal(
+        tmp_path: Path, wait_until: Callable[[Callable[[], bool]], bool]) -> None:
     """
     Closing during process construction closes the late process without running ask(), GuideSuggestions.wait_until_stopped()
     joins guide threads, and close() flushes paused dismissal updates to guide.json.
@@ -344,7 +345,7 @@ def test_close_stops_process_started_in_parallel_and_flushes_paused_dismissal(tm
         Pause construction until close() has begun.
         """
         entered.set()
-        release.wait(timeout=2.0)
+        assert release.wait(timeout=15.0), "Process construction was not released after close began"
         return BlockingProcess()
 
     folder = tmp_path / "drawing-1"
@@ -358,10 +359,13 @@ def test_close_stops_process_started_in_parallel_and_flushes_paused_dismissal(tm
     # Close while _start_process is blocked; once released, the newly built process must close without calling ask().
     closer = threading.Thread(target=guide.close, args=(2.0,))
     closer.start()
-    while not guide._closed:
-        threading.Event().wait(0.01)
-    release.set()
-    closer.join(timeout=2.0)
+    try:
+        assert wait_until(lambda: guide._closed), "Close did not mark the guide closed before process construction finished"
+    finally:
+        release.set()
+        closer.join(timeout=5.0)
+
+    assert not closer.is_alive(), "Close did not finish after process construction was released"
     assert "ask" not in events and "close" in events, f"Expected late process closed without ask(), got {events}"
 
     # GuideSuggestions.wait_until_stopped delegates to the guide's threads.

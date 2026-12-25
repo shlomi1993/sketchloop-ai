@@ -27,7 +27,7 @@ from typing import Any, Final
 from sketchloop.experiments.online_guides.loop import (GUIDANCE_EVENT, MIN_SHOWN_SECONDS, RESET_EVENT, SUGGEST_EVENT,
                                                        WAIT_STEP_SECONDS, OnlineGuide, ProcessFactory, split_command)
 from sketchloop.experiments.online_guides.svg import (GuideError, GuideReply, GuideReplyError, GuideSketching,
-                                                      GuideSuggestion, parse_guide_reply)
+                                                      GuideSuggestion, draw_guide_overlay, parse_guide_reply)
 from sketchloop.experiments.online_guides.tracking import (IDENTITY_WARP, MAX_IMAGE_BYTES, MAX_TRACKING_DISTANCE_PIXELS,
                                                            RETAINED_TRACKING_PERCENTILE, InkMasks, choose_completion_box,
                                                            extract_ink_masks, find_drawing_ink, make_image_strokes,
@@ -524,9 +524,16 @@ class CodexGuide(OnlineGuide):
         """
         return self._last_activity_at is not None and self._clock() - self._last_activity_at < DRAWING_PAUSE_SECONDS
 
-    def observe(self, canvas: PaperCanvas) -> None:
+    def _observe_canvas(self, canvas: PaperCanvas, *, draw: bool = False) -> np.ndarray | None:
         """
-        Track continuous stroke-darkness changes for drawing-pause detection and update cached tracking masks.
+        Prepare a frame without blocking controls, then atomically commit it and optionally capture its overlay.
+
+        Args:
+            canvas (PaperCanvas): Exact paper frame supplied by the caller.
+            draw (bool, optional): Whether to capture placement before another frame commits. Defaults to False.
+
+        Returns:
+            np.ndarray | None: This frame's RGBA overlay when requested and visible, otherwise None.
         """
         # Run shading flattening, mask extraction, and motion alignment outside the lock to avoid stalling callers.
         gray = canvas.pixels if canvas.pixels is not None else decode_grayscale(canvas.payload)
@@ -575,6 +582,33 @@ class CodexGuide(OnlineGuide):
             self._tracking_ink = ink
             self._paper_ink = masks.paper_ink
             self._tracking_version = self._newest_version
+
+            # Capture placement before another preview can replace this caller's frame.
+            if draw:
+                return draw_guide_overlay(self.list_suggestions(), self._width, self._height)
+
+        return None
+
+    def observe(self, canvas: PaperCanvas) -> None:
+        """
+        Track continuous stroke-darkness changes for drawing-pause detection and update cached tracking masks.
+        """
+        self._observe_canvas(canvas)
+
+    def draw_overlay(self, canvas: PaperCanvas | None = None) -> np.ndarray | None:
+        """
+        Render suggestions for the supplied frame, keeping expensive preparation outside the control lock.
+
+        Args:
+            canvas (PaperCanvas | None, optional): Frame to pair with the overlay, or the newest frame. Defaults to None.
+
+        Returns:
+            np.ndarray | None: RGBA suggestions aligned to the requested frame, or None when none are visible.
+        """
+        if canvas is None:
+            return super().draw_overlay()
+
+        return self._observe_canvas(canvas, draw=True)
 
     def _is_turn_due(self, now: float) -> bool:
         """

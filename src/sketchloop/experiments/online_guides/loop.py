@@ -400,10 +400,11 @@ class OnlineGuide(Guide):
         """
         Return the RGBA overlay of the suggestions on screen, or None without one.
         """
-        # Run observation outside the lock so frame preprocessing and motion tracking never stall other callers.
-        if canvas is not None:
-            self.observe(canvas)
-        return draw_guide_overlay(self.list_suggestions(), self._width, self._height)
+        # Pair each frame with its placement before another caller can update the newest frame.
+        with self._condition:
+            if canvas is not None:
+                self.observe(canvas)
+            return draw_guide_overlay(self.list_suggestions(), self._width, self._height)
 
     def show_latest_turn(self) -> tuple[np.ndarray | None, int]:
         """

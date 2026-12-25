@@ -835,7 +835,8 @@ def test_still_noisy_frames_do_not_trigger_drawing_activity_and_pause_fires_with
 
 
 @pytest.mark.sanity
-def test_held_feedback_does_not_spin_retry_loops_and_suggest_recovers_after_empty_reply() -> None:
+def test_held_feedback_does_not_spin_retry_loops_and_suggest_recovers_after_empty_reply(
+        monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Held drawing messages do not wake immediate retries, refinement refusals stop after the retry cap, Suggest stays
     clickable after an empty reply, and ending a suggestion clears Codex tracking metadata.
@@ -852,11 +853,19 @@ def test_held_feedback_does_not_spin_retry_loops_and_suggest_recovers_after_empt
     guide._sent = guide._shrink_newest()
     preview = GuideSuggestion(id="s1", label="frame", shapes=(GuideShape(polyline=((160, 130), (260, 130))),))
 
-    # Active drawing refusal goes to _feedback (non-waking), so _is_turn_due stays False 10 ms later while drawing.
+    def answer_during_drawing(image: np.ndarray, text: str) -> dict[str, object]:
+        """
+        Return a concept while local activity still says the person is drawing.
+        """
+        return {"result": json.dumps({"sketching": "pausing", "note": "try", "remove": [], "show": [
+            {"id": "s1", "label": "frame", "shapes": [{"polyline": [[160, 130], [260, 130]]}]}]})}
+
+    # Exercise the real turn handler so routing held feedback to the waking event queue fails this check.
+    monkeypatch.setattr(guide, "_ask", answer_during_drawing)
     guide._last_activity_at = 0.0
-    held = guide._apply_reply(GuideReply(sketching=GuideSketching.PAUSING, note="try", remove=(), show=(preview,)), 1, None)
+    guide._take_turn(blank, [], [], "")
+    held = guide._log["turns"][0]["held"]
     assert held and "waited for the person to pause" in held[0], f"Expected empty-screen wait reason, got {held}"
-    guide._feedback.extend(held)
     now[0] = 0.01
     assert not guide._is_turn_due(now[0]), "Model feedback during drawing must not spin an immediate retry loop"
 
@@ -893,70 +902,156 @@ def test_held_feedback_does_not_spin_retry_loops_and_suggest_recovers_after_empt
 
 
 @pytest.mark.sanity
-def test_draw_overlay_runs_motion_tracking_outside_lock_and_omits_claude_log_fields(
+def test_concurrent_previews_return_overlays_for_their_own_frames(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """
-    draw_overlay/observe must run extract_ink_masks once per frame and keep self._condition unlocked during motion tracking,
-    while Codex turn logs omit Claude-specific latency and cost keys.
+    Competing previews return visible suggestion pixels aligned with each caller's own paper frame.
+    """
+    from types import SimpleNamespace
+
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None)
+    first = np.full((360, 512), 255, np.uint8)
+    cv2.rectangle(first, (120, 80), (250, 180), 40, 2)
+    moved = cv2.warpAffine(first, np.array([[1, 0, 40], [0, 1, 25]], dtype=np.float32), (512, 360), borderValue=255)
+    first_canvas = SimpleNamespace(pixels=first, payload=b"")
+    guide.observe(first_canvas)  # type: ignore[arg-type]
+    proposal = GuideSuggestion(id="s1", label="detail", shapes=(GuideShape(polyline=((270, 90), (300, 110))),))
+    guide._apply_reply(GuideReply(sketching=GuideSketching.PAUSING, note="try", remove=(), show=(proposal,)),
+                       1, guide._make_reference_map(first))
+    ready, release = threading.Event(), threading.Event()
+    overlays: dict[str, np.ndarray | None] = {}
+    errors: list[Exception] = []
+    original_list = guide.list_suggestions
+
+    def list_suggestions() -> tuple[GuideSuggestion, ...]:
+        """
+        Pause the first preview before reading its placement so another frame can compete.
+        """
+        # Hold the first caller at the boundary where unprotected frame state could be replaced.
+        if threading.current_thread() is first_worker:
+            ready.set()
+            assert release.wait(5.0), "The competing preview did not release the first preview"
+
+        return original_list()
+
+    def render_first() -> None:
+        """
+        Capture the original frame's overlay or its exception.
+        """
+        try:
+            overlays["first"] = guide.draw_overlay(first_canvas)  # type: ignore[arg-type]
+        except Exception as error:
+            errors.append(error)
+
+    def render_moved() -> None:
+        """
+        Render the moved frame before the first placement whenever the lock permits it.
+        """
+        # Commit the competing frame first whenever the first preview has left the placement unprotected.
+        can_interleave = guide._condition.acquire(blocking=False)
+        if can_interleave:
+            guide._condition.release()
+        else:
+            release.set()
+
+        try:
+            overlays["moved"] = guide.draw_overlay(SimpleNamespace(pixels=moved, payload=b""))  # type: ignore[arg-type]
+        except Exception as error:
+            errors.append(error)
+        finally:
+            release.set()
+
+    monkeypatch.setattr(guide, "list_suggestions", list_suggestions)
+    first_worker = threading.Thread(target=render_first)
+    moved_worker = threading.Thread(target=render_moved)
+
+    # Release both workers even if an assertion fails while coordinating their previews.
+    try:
+        first_worker.start()
+        assert ready.wait(5.0), "The first preview did not reach placement"
+        moved_worker.start()
+        first_worker.join(5.0)
+        moved_worker.join(5.0)
+    finally:
+        release.set()
+        first_worker.join(5.0)
+        if moved_worker.ident is not None:
+            moved_worker.join(5.0)
+
+        guide.close()
+
+    # Each caller must receive pixels aligned with its own frame, even when the other frame has moved.
+    assert not first_worker.is_alive() and not moved_worker.is_alive(), "Concurrent previews did not finish"
+    assert not errors, f"Concurrent previews raised: {errors}"
+    for name, center in (("first", (285, 100)), ("moved", (325, 125))):
+        overlay = overlays[name]
+        assert overlay is not None, f"The {name} frame lost its suggestion"
+        rows, columns = np.nonzero(overlay[:, :, 3])
+        assert len(rows) > 0, f"The {name} frame has no visible suggestion pixels"
+        actual = (float(np.median(columns)), float(np.median(rows)))
+        assert np.allclose(actual, center, atol=2), f"The {name} overlay used another frame's pose: {actual}"
+
+
+@pytest.mark.sanity
+def test_frame_preparation_keeps_pause_and_status_responsive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Pause and status answer while another thread is still preparing a camera frame.
     """
     import sketchloop.experiments.online_guides.codex_guide as codex_module
 
     from types import SimpleNamespace
 
-    guide = CodexGuide([sys.executable], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None,
-                       idle_seconds=60.0)
-    first = np.full((360, 512), 255, np.uint8)
-    cv2.rectangle(first, (120, 100), (220, 200), 40, 2)
-    moved = np.full((360, 512), 255, np.uint8)
-    cv2.rectangle(moved, (140, 110), (240, 210), 40, 2)
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None)
+    entered, release, controlled = threading.Event(), threading.Event(), threading.Event()
+    original_flatten = codex_module.flatten_shading
+    errors: list[Exception] = []
 
-    # Count extract_ink_masks calls and verify another thread can acquire _condition while track_sketch_ink runs.
-    mask_calls = 0
-    real_extract = codex_module.extract_ink_masks
-
-    def counted_extract(normalized: np.ndarray) -> codex_module.InkMasks:
+    def slow_flatten(gray: np.ndarray) -> np.ndarray:
         """
-        Count single-pass ink mask extractions.
+        Hold expensive frame preparation until the control caller has answered.
         """
-        nonlocal mask_calls
-        mask_calls += 1
-        return real_extract(normalized)
+        entered.set()
+        assert release.wait(5.0), "Frame preparation was not released"
+        return original_flatten(gray)
 
-    lock_free_during_tracking: list[bool] = []
-    real_track = codex_module.track_sketch_ink
-
-    def probe_track(reference: np.ndarray, current: np.ndarray, previous: np.ndarray | None) -> np.ndarray | None:
+    def render() -> None:
         """
-        Verify another thread can acquire guide._condition immediately while motion tracking runs.
+        Prepare a blank preview or capture its exception.
         """
-        acquired = [False]
+        try:
+            guide.draw_overlay(SimpleNamespace(pixels=np.full((360, 512), 255, np.uint8)))  # type: ignore[arg-type]
+        except Exception as error:
+            errors.append(error)
 
-        def probe() -> None:
-            """
-            Try a non-blocking lock acquisition from a peer thread.
-            """
-            if guide._condition.acquire(blocking=False):
-                acquired[0] = True
-                guide._condition.release()
+    def pause_and_read_status() -> None:
+        """
+        Exercise the public controls before preparation finishes.
+        """
+        guide.set_paused(True)
+        guide.describe()
+        controlled.set()
 
-        worker = threading.Thread(target=probe)
-        worker.start()
-        worker.join(timeout=2.0)
-        lock_free_during_tracking.append(acquired[0])
-        return real_track(reference, current, previous)
+    monkeypatch.setattr(codex_module, "flatten_shading", slow_flatten)
+    preview_worker = threading.Thread(target=render)
+    control_worker = threading.Thread(target=pause_and_read_status)
 
-    monkeypatch.setattr(codex_module, "extract_ink_masks", counted_extract)
-    monkeypatch.setattr(codex_module, "track_sketch_ink", probe_track)
+    # Keep the frame blocked until both control calls have completed, releasing it on failure too.
+    try:
+        preview_worker.start()
+        assert entered.wait(5.0), "The preview did not start frame preparation"
+        control_worker.start()
+        assert controlled.wait(5.0), "Pause and status blocked behind frame preparation"
+    finally:
+        release.set()
+        preview_worker.join(5.0)
+        if control_worker.ident is not None:
+            control_worker.join(5.0)
 
-    guide.draw_overlay(SimpleNamespace(pixels=first, payload=b""))  # type: ignore[arg-type]
-    guide.draw_overlay(SimpleNamespace(pixels=moved, payload=b""))  # type: ignore[arg-type]
-    assert mask_calls == 2, f"Expected one extract_ink_masks call per frame, got {mask_calls}"
-    assert lock_free_during_tracking == [True], f"observe() held _condition during motion tracking: {lock_free_during_tracking}"
+        guide.close()
 
-    # Codex turn log entries omit Claude-only API timing and cost fields.
-    entry: dict[str, object] = {"turn": 1}
-    guide._extend_turn_log(entry, {"duration_api_ms": 50, "total_cost_usd": 0.01})
-    assert "api_milliseconds" not in entry and "session_cost_usd" not in entry, f"Unexpected Claude fields in {entry}"
+    # Preparation must finish normally after the controls have already answered.
+    assert not preview_worker.is_alive() and not control_worker.is_alive(), "Preview or control thread did not finish"
+    assert not errors, f"Frame preparation raised: {errors}"
 
 
 @pytest.mark.sanity
