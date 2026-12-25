@@ -43,14 +43,15 @@ markers = [
     "sanity: takes under about 0.3 s with its setup, so scripts/check.py runs it locally, while CI runs every offline test",
 ]
 
-# Match pytest's helper path so Pylance and Pyright resolve script imports in tests.
+# Resolve this checkout's source before installed copies, and check active code rather than build or research snapshots.
 [tool.pyright]
-extraPaths = ["scripts"]
+include = ["src", "tests", "scripts", "install.py"]
+extraPaths = ["src", "scripts"]
 
 # Tests read optional record fields they just filled, where a None fails the test anyway, so these checks are off there.
 [[tool.pyright.executionEnvironments]]
 root = "tests"
-extraPaths = [".", "scripts"]
+extraPaths = ["src", ".", "scripts"]
 reportOptionalMemberAccess = false
 reportOptionalSubscript = false
 reportOptionalIterable = false

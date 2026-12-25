@@ -7,7 +7,7 @@ Guides are experiments: each is a Guide subclass with its own key, which [debug]
 import numpy as np
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, TypeAlias
@@ -55,6 +55,7 @@ class Guide(Approach, ABC):
     warning: ClassVar[str]  # Page warning that frames leave the machine, shown while the guide is chosen
     name: ClassVar[str]  # Provider name people read
     default_model: ClassVar[str]  # Model used unless [debug] guide_model names another
+    supports_focus: ClassVar[bool] = False  # Whether clicking or circling an area requests a part there
 
     @classmethod
     @abstractmethod
@@ -92,6 +93,12 @@ class Guide(Approach, ABC):
         Ask for a suggestion at once, as the person pressed Suggest.
         """
         ...
+
+    def request_focus(self, points: Sequence[Sequence[int]]) -> None:
+        """
+        Refuse area requests unless a guide explicitly supports them.
+        """
+        raise SketchLoopError("This guide does not accept area requests. Press Suggest to ask for guidance.")
 
     @abstractmethod
     def set_guidance(self, guidance: str) -> None:

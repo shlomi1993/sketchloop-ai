@@ -185,6 +185,9 @@ def test_live_tracking_follows_the_drawing_and_rejects_distracting_page_edges() 
 
 @pytest.mark.sanity
 def test_tracking_keeps_thin_interior_lines_and_leaves_out_page_edges() -> None:
+    """
+    Thin physical pencil lines remain anchors while boundary-connected page edges are excluded.
+    """
     points = np.array([(90, 180), (135, 168), (180, 180), (225, 168), (270, 180)], np.int32)
     masks = []
     for thickness in (1, 2):
@@ -204,6 +207,9 @@ def test_tracking_keeps_thin_interior_lines_and_leaves_out_page_edges() -> None:
 
 
 def test_overlay_recovers_a_move_on_its_first_frame_and_keeps_partial_anchors(sheet_frame: np.ndarray) -> None:
+    """
+    A guide follows the first moved frame, survives partial anchor loss, and hides when the drawing is lost.
+    """
     reference = draw_reference()
     canvas = replace(make_paper_canvas(sheet_frame, 0, 512, 360), pixels=reference)
     guide = CodexGuide(["unused"], model="test", initial_prompt="a car", canvas_size=(512, 360), folder=None)
@@ -240,6 +246,9 @@ def test_overlay_recovers_a_move_on_its_first_frame_and_keeps_partial_anchors(sh
 
 
 def test_physical_drawing_keeps_the_concept_until_a_pause_review(sheet_frame: np.ndarray) -> None:
+    """
+    Drawing and stale replies preserve the guide, and a pause allows a usable next part to replace it.
+    """
     now = [0.0]
     reference = draw_reference()
     canvas = replace(make_paper_canvas(sheet_frame, 0, 512, 360), pixels=reference)
@@ -279,13 +288,19 @@ def test_physical_drawing_keeps_the_concept_until_a_pause_review(sheet_frame: np
         assert guide.list_suggestions(), "An obsolete response erased the concept before the fresh review"
         guide._thinking_since = 23.0
         assert guide._apply_reply(removal, 4, None) == [], "A fresh pause decision was still held"
-        assert not guide.list_suggestions(), "The pause review could not end a followed concept"
+        assert guide.list_suggestions(), "A removal without a replacement left the person without a guide"
+        next_part = replace(first, show=(replace(suggestion, id="next-part"),))
+        guide._apply_reply(next_part, 5, guide._make_reference_map(changed))
+        assert [item.id for item in guide.list_suggestions()] == ["next-part"], "A valid next part could not replace the guide"
     finally:
         guide.close()
 
 
 @pytest.mark.sanity
 def test_suggest_waits_for_a_pause_and_requires_a_fresh_concept(sheet_frame: np.ndarray) -> None:
+    """
+    Suggest waits for a drawing pause, survives refusals, and permits a requested replacement before the age limit.
+    """
     now = [0.0]
     reference = draw_reference()
     canvas = replace(make_paper_canvas(sheet_frame, 0, 512, 360), pixels=reference)
@@ -348,8 +363,8 @@ def test_completion_replacement_preserves_the_previous_idea_until_the_new_one_ca
 
     guide = CodexGuide(["unused"], model="test", initial_prompt="a chair", canvas_size=(512, 360), folder=None,
                        clock=read_clock)
-    first = GuideSuggestion(id="first", label="curved frame", shapes=())
-    second = replace(first, id="second", label="sculpted frame")
+    first = GuideSuggestion(id="first", label="curved frame", shapes=(GuideShape(polyline=((370, 100), (400, 130))),))
+    second = replace(first, id="second", label="sculpted frame", shapes=(GuideShape(polyline=((370, 140), (400, 160))),))
     initial = GuideReply(sketching=GuideSketching.PAUSING, note="A complete frame.", remove=(), show=(first,))
     replacement = replace(initial, show=(second,))
     try:
@@ -359,6 +374,8 @@ def test_completion_replacement_preserves_the_previous_idea_until_the_new_one_ca
 
         # A competing completion cannot bypass the original ten-second minimum.
         assert [suggestion.id for suggestion in guide.list_suggestions()] == ["first"], "The young concept was replaced"
+        overlay = guide.draw_overlay()
+        assert overlay is not None and overlay[100, 370, 3] > 0, "The protected part has no visible guide pixels"
         now = 20.0
         refused = replace(initial, remove=(("first", "outdated"),), show=(), refused=("Image could not be aligned.",))
         guide._apply_reply(refused, 3, None)
@@ -371,6 +388,8 @@ def test_completion_replacement_preserves_the_previous_idea_until_the_new_one_ca
 
         # A successful replacement swaps the complete direction instead of accumulating overlapping whole objects.
         assert [suggestion.id for suggestion in guide.list_suggestions()] == ["second"], "Competing concepts were stacked"
+        overlay = guide.draw_overlay()
+        assert overlay is not None and overlay[140, 370, 3] > 0, "The replacement part has no visible guide pixels"
         assert guide._log["suggestions"]["first"]["removed_reason"] == "outdated", "The replaced idea was not recorded"
     finally:
         guide.close()
@@ -491,7 +510,7 @@ def test_quick_concept_stays_visible_during_refinement_and_tracks_a_moved_paper(
                                                                             fake_codex: Callable, wait_until: Callable,
                                                                             valid_image: bool) -> None:
     """
-    The quick concept shows while the image is made, follows the moved paper, and is replaced only by a valid image.
+    The quick part stays through image generation, tracks movement, and clips a valid refinement to that same part.
     """
     canvas = make_paper_canvas(sheet_frame, 0, 512, 360)
     assert canvas.pixels is not None, "The sheet must give a canvas"
@@ -500,6 +519,8 @@ def test_quick_concept_stays_visible_during_refinement_and_tracks_a_moved_paper(
     center = (right - 35, top + 35)
     generated = gray.copy()
     cv2.circle(generated, center, 24, 30, 2)
+    extra_center = (left + 25, bottom - 25)
+    cv2.circle(generated, extra_center, 12, 30, 2)
     image = generated[top:bottom, left:right] if valid_image else np.full((bottom - top, right - left), 255, np.uint8)
     image_path = tmp_path / "refined.png"
     cv2.imwrite(str(image_path), image)
@@ -539,6 +560,11 @@ def test_quick_concept_stays_visible_during_refinement_and_tracks_a_moved_paper(
         attached = wait_until(lambda: find_suggestion_at(guide.list_suggestions(), center[0] + 44, center[1] + 12,
                                                         512, 360) is not None)
         assert attached, "The completed guide used the old paper position"
+
+        # Extra native-image parts remain in the artifact but cannot escape the current part's display region.
+        if valid_image:
+            extra = find_suggestion_at(shown, extra_center[0] + 32, extra_center[1] + 12, 512, 360)
+            assert extra is None, "Native refinement displayed an unrelated part outside the focus region"
     finally:
         guide.close()
 
@@ -553,15 +579,19 @@ def test_quick_concept_stays_visible_during_refinement_and_tracks_a_moved_paper(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Owned descendant process-group termination is verified on POSIX.")
-def test_a_new_request_cancels_slow_refinement_without_waiting_for_its_timeout(tmp_path: Path, sheet_frame: np.ndarray,
-                                                                            fake_codex: Callable, wait_until: Callable) -> None:
+@pytest.mark.parametrize("phase", ["quick", "refine"])
+def test_a_new_request_cancels_slow_work_without_waiting_for_its_timeout(tmp_path: Path, sheet_frame: np.ndarray,
+                                                                            fake_codex: Callable, wait_until: Callable,
+                                                                            phase: str) -> None:
     """
-    Suggest stops a slow image and shows a new concept, and the stopped turn counts as cancelled rather than failed.
+    Suggest or focus interrupts obsolete quick or image work, delivering the new part without counting a provider failure.
     """
     quick = json.dumps({"sketching": "pausing", "note": "Try a curved frame.", "remove": [],
                         "show": [{"id": "draft", "label": "curved frame", "shapes": [{"ellipse": [430, 90, 24, 24]}]}]})
     fresh = quick.replace('"draft"', '"fresh"')
-    command, received, images_root = fake_codex([quick, IMAGE_REPLY, fresh, WAIT_REPLY], delays_seconds=[0, 30, 0, 1.5])
+    replies = [quick, IMAGE_REPLY, fresh, WAIT_REPLY] if phase == "refine" else [quick, fresh, WAIT_REPLY]
+    delays = [0, 30, 0, 1.5] if phase == "refine" else [30, 0, 1.5]
+    command, received, images_root = fake_codex(replies, delays_seconds=delays)
     now = 0.0
 
     def read_clock() -> float:
@@ -575,11 +605,15 @@ def test_a_new_request_cancels_slow_refinement_without_waiting_for_its_timeout(t
     guide.start_thread()
     try:
         guide.observe(make_paper_canvas(sheet_frame, 0, 512, 360))
-        refining = wait_until(lambda: received.exists() and len(received.read_text().splitlines()) >= 2)
-        assert refining, "The fake slow refinement did not start"
+        running_turn = 2 if phase == "refine" else 1
+        refining = wait_until(lambda: received.exists() and len(received.read_text().splitlines()) >= running_turn)
+        assert refining, f"The fake slow {phase} turn did not start"
         now = 20.0
         requested_at = time.monotonic()
-        guide.request_suggestion()
+        if phase == "refine":
+            guide.request_suggestion()
+        else:
+            guide.request_focus(((430, 90),))
         delivered = wait_until(lambda: any(item.id == "fresh" for item in guide.list_suggestions()))
 
         # A new idea is delivered promptly, and the obsolete image cannot reappear as a failure or a stale suggestion.
@@ -587,7 +621,7 @@ def test_a_new_request_cancels_slow_refinement_without_waiting_for_its_timeout(t
         assert any(turn.get("cancelled") for turn in guide._log["turns"]), "The interrupted refinement was not recorded"
         assert guide.describe().problem is None and not guide.describe().stopped, "Intentional cancellation counted as failure"
         assert all(item.image is None for item in guide.list_suggestions()), "An obsolete image replaced the fresh preview"
-        next_refinement = wait_until(lambda: len(received.read_text().splitlines()) >= 4)
+        next_refinement = wait_until(lambda: len(received.read_text().splitlines()) >= running_turn + 2)
         assert next_refinement and guide.describe().typical_turn_seconds is None, "Cancelled work supplied a false image estimate"
     finally:
         guide.close()
@@ -1092,6 +1126,199 @@ def test_codex_process_collects_quantized_mtime_images_and_keeps_reply_when_erro
         assert collected == {str(image_file): b"png-bytes"}, f"Expected quantized-mtime image collected, got {collected}"
     finally:
         process.close()
+
+
+@pytest.mark.parametrize("bad_kind", ["empty", "outside", "malformed-region"])
+def test_focused_replacement_keeps_the_old_part_until_a_visible_alternative_arrives(
+        tmp_path: Path, sheet_frame: np.ndarray, monkeypatch: pytest.MonkeyPatch, bad_kind: str) -> None:
+    """
+    Failed focused replies retain the old part, retries retain the chosen polygon, and valid alternatives track within it.
+    """
+    from sketchloop.candidates.reveal import fill_lasso
+
+    now = [0.0]
+    reference = draw_reference()
+    canvas = replace(make_paper_canvas(sheet_frame, 0, 512, 360), pixels=reference)
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a car", canvas_size=(512, 360), folder=tmp_path,
+                       clock=lambda: now[0])
+    original = GuideSuggestion(id="original", label="wheel", shapes=(GuideShape(polyline=((380, 100), (440, 110))),))
+    region = ((380, 120), (470, 120), (450, 210), (400, 210))
+    reply = {"sketching": "pausing", "note": "Another wheel.", "remove": [{"id": "original", "reason": "outdated"}],
+             "show": [{"id": "new", "label": "wheel", "shapes": [{"polyline": [[0, 150], [511, 150]]}]}]}
+    bad = json.loads(json.dumps(reply))
+    if bad_kind == "empty":
+        bad["show"] = []
+    elif bad_kind == "outside":
+        bad["show"][0]["shapes"] = [{"polyline": [[10, 30], [80, 30]]}]
+    else:
+        bad["show"][0]["region"] = [0, 0, 999, 999]
+
+    initial = {"sketching": "pausing", "note": "wheel", "remove": [],
+               "show": [{"id": original.id, "label": original.label, "shapes": [shape.to_json() for shape in original.shapes]}]}
+    answers = iter((initial, bad, reply))
+
+    def answer(image: np.ndarray, text: str) -> dict[str, object]:
+        """
+        Return the initial part, a failed alternative, and a usable replacement through the real turn handler.
+        """
+        return {"result": json.dumps(next(answers))}
+
+    monkeypatch.setattr(guide, "_ask", answer)
+    try:
+        guide.observe(canvas)
+        guide._take_turn(reference, [], [], "")
+        guide.draw_overlay(canvas)
+        now[0] = 1.0
+        guide.request_focus(region)
+        turn = guide._wait_for_turn()
+        assert turn is not None, "The focused request never became a turn"
+        guide._take_turn(*turn)
+
+        # Empty, out-of-area, and malformed replies cannot clear a guide that is still useful to copy.
+        held = guide.draw_overlay(canvas)
+        assert held is not None and held[100, 380, 3] > 0, f"The {bad_kind} reply erased the old guide"
+        guide.request_suggestion()
+        shift = np.array([[1, 0, 20], [0, 1, 12]], dtype=np.float32)
+        moved = cv2.warpAffine(reference, shift, (512, 360), borderValue=255)
+        canvas = replace(canvas, pixels=moved)
+        guide.observe(canvas)
+        turn = guide._wait_for_turn()
+        assert turn is not None, "Suggest could not retry a failed part request"
+        guide._take_turn(*turn)
+        overlay = guide.draw_overlay(canvas)
+
+        # Even a model that draws across the whole sheet is displayed only inside the chosen polygon.
+        focus_mask = cv2.warpAffine(fill_lasso(region, 512, 360), shift, (512, 360)) > 0
+        tolerated_focus = cv2.dilate(focus_mask.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        assert overlay is not None and np.any(overlay[:, :, 3]), "The usable focused alternative was not shown"
+        assert not np.any(overlay[:, :, 3][~tolerated_focus]), "The model's whole sketch leaked outside the requested part"
+        assert guide._log["suggestions"]["original"]["removed_reason"] == "outdated", "Replacement provenance was lost"
+
+        # Part bounds and their displayed pixels follow the same paper move.
+        moved = cv2.warpAffine(moved, shift, (512, 360), borderValue=255)
+        placed = guide.draw_overlay(replace(canvas, pixels=moved))
+        moved_mask = cv2.warpAffine(focus_mask.astype(np.uint8), shift, (512, 360)) > 0
+        tolerated = cv2.dilate(moved_mask.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        assert placed is not None and np.any(placed[:, :, 3]), "The focused part disappeared after paper movement"
+        assert not np.any(placed[:, :, 3][~tolerated]), "The focus region stayed behind when the part moved"
+        before_rows, before_columns = np.nonzero(overlay[:, :, 3])
+        after_rows, after_columns = np.nonzero(placed[:, :, 3])
+        movement = (np.median(after_columns) - np.median(before_columns), np.median(after_rows) - np.median(before_rows))
+        assert np.allclose(movement, (20, 12), atol=2), f"The part moved independently of the paper: {movement}"
+    finally:
+        guide.close()
+
+    # Focus geometry is retained alongside the raw reply so the displayed part can be interpreted later.
+    log = json.loads((tmp_path / "guide.json").read_text())
+    recorded = log["turns"][-1]["focus_region"]
+    assert np.allclose(recorded, np.array(region) + (20, 12), atol=2), "The queued focus did not follow paper movement"
+    assert log["suggestions"]["new"]["region"] == recorded, "The displayed crop was not recorded"
+
+
+@pytest.mark.sanity
+def test_hand_coverage_keeps_the_verified_guide_on_stable_paper_and_hides_a_lost_sheet(
+        tmp_path: Path, sheet_frame: np.ndarray) -> None:
+    """
+    Covered anchors retain a verified guide on stable paper, while changed geometry or blank paper still hides it.
+    """
+    reference = draw_reference()
+    canvas = replace(make_paper_canvas(sheet_frame, 0, 512, 360), pixels=reference)
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a car", canvas_size=(512, 360), folder=tmp_path)
+    proposal = GuideSuggestion(id="part", label="window", shapes=(GuideShape(polyline=((400, 100), (440, 130))),))
+    try:
+        guide.observe(canvas)
+        guide._apply_reply(GuideReply(sketching=GuideSketching.PAUSING, note="window", remove=(), show=(proposal,)),
+                           1, guide._make_reference_map(reference))
+        baseline = guide.draw_overlay(canvas)
+        assert baseline is not None and baseline[:, :, 3].any(), "The guide did not obtain an initial verified pose"
+        covered = reference.copy()
+        cv2.rectangle(covered, (100, 70), (370, 310), 35, -1)
+        held = guide.draw_overlay(replace(canvas, pixels=covered))
+
+        # A hand covering the original anchors must not remove the part still visible beside it.
+        assert held is not None and held[100, 400, 3] > 0, "A hand erased the entire guide on stationary paper"
+        assert not held[70:311, 100:371, 3].any(), "Guide pixels were painted over the hand"
+        next_part = GuideReply(sketching=GuideSketching.PAUSING, note="next", remove=(("part", "followed"),),
+                               show=(replace(proposal, id="next"),))
+        guide._apply_reply(next_part, 2, guide._make_reference_map(reference))
+        assert [item.id for item in guide.list_suggestions()] == ["part"], "Occlusion allowed premature replacement"
+        assert canvas.geometry is not None, "The synthetic camera frame did not supply paper geometry"
+        changed_geometry = replace(canvas.geometry, rotation=(canvas.geometry.rotation + 90) % 360)
+        unsafe = guide.draw_overlay(replace(canvas, pixels=covered, geometry=changed_geometry))
+        assert unsafe is not None and not unsafe[:, :, 3].any(), "An unverified changed sheet retained a floating guide"
+        lost = guide.draw_overlay(replace(canvas, pixels=np.full_like(reference, 255)))
+        assert lost is not None and not lost[:, :, 3].any(), "Blank paper retained a guide without placement evidence"
+    finally:
+        guide.close()
+
+    # Retaining geometry is distinct from a measured ink match in the saved tracking evidence.
+    log = json.loads((tmp_path / "guide.json").read_text())
+    assert any(item["retained_by_geometry"] for item in log["tracking"]), "The held pose has no recorded geometry evidence"
+
+
+@pytest.mark.sanity
+def test_focus_change_during_process_construction_prevents_the_obsolete_call() -> None:
+    """
+    A focus request made during transport construction cancels the old turn before it can call the model.
+    """
+    entered, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+    results: list[dict[str, object]] = []
+
+    class Process:
+        """
+        Record whether the superseded turn ever reaches transport.
+        """
+        def ask(self, content: list[dict[str, object]], timeout_seconds: float) -> dict[str, object]:
+            """
+            Record an unexpected model call.
+            """
+            calls.append("ask")
+            return {"result": WAIT_REPLY}
+
+        def kill(self) -> None:
+            """
+            Record cancellation of an already running call.
+            """
+            calls.append("kill")
+
+        def close(self) -> None:
+            """
+            Record disposal of the superseded transport.
+            """
+            calls.append("close")
+
+    def construct(*args: object) -> Process:
+        """
+        Hold construction until a different focus has been selected.
+        """
+        entered.set()
+        assert release.wait(5.0), "Process construction was not released"
+        return Process()
+
+    guide = CodexGuide(["unused"], model="test", initial_prompt="a car", canvas_size=(512, 360), folder=None,
+                       start_process=construct)
+
+    def ask() -> None:
+        """
+        Attempt the old turn and capture its cancellation result.
+        """
+        results.append(guide._ask(draw_reference(), "Guide phase: quick"))
+
+    worker = threading.Thread(target=ask)
+    try:
+        worker.start()
+        assert entered.wait(5.0), "The old turn did not start constructing its process"
+        guide.request_focus(((430, 150),))
+    finally:
+        release.set()
+        worker.join(5.0)
+        guide.close()
+
+    # A request superseded before transport is ready must not spend a model call or count as a provider failure.
+    assert not worker.is_alive(), "The obsolete turn did not stop"
+    assert calls == ["close"], f"The old request launched a model call after focus changed: {calls}"
+    assert len(results) == 1 and results[0].get("cancelled"), f"Intentional cancellation was not identified: {results}"
 
 
 @pytest.mark.sanity

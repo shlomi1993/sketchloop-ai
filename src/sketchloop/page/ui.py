@@ -290,6 +290,9 @@ def build_study_drawing_outputs(view: DrawingView | None, candidates: CandidateS
     another = gr.Button(visible=shows_ai, interactive=has_lasso)
     sketch_update: dict[str, Any] = {"value": None} if clear_sketch else {}
     sketch_classes = [GUIDE_VIEW_CLASS] if is_guided else ([LASSO_CLASS] if shows_ai else [])
+    if is_guided and candidates is not None and candidates.guided_focus:
+        sketch_classes.append(LASSO_CLASS)
+
     sketch_view = gr.Image(elem_classes=sketch_classes, **sketch_update)
 
     # Lock the name and condition gray while a drawing is open, showing the open drawing's name as a placeholder and its

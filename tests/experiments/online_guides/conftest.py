@@ -182,11 +182,16 @@ def check_guide_in_app(tmp_path: Path, sheet_frame: np.ndarray) -> Callable[[Gui
             assert shown and status.guided and red > blue + 60, f"Expected a reddish line, got {(red, green, blue)}"
             assert controller.list_stand_in_warnings() == (warning,), "Expected the guide's own privacy warning"
 
-            # A lasso explains how to ask the guide, and a right click on the line hides it. The guide may show the same line
-            # again on its next turn, since the stand-in always replies with it, so the hide is checked where the guide hears it.
-            with pytest.raises(InvalidLassoError, match=GUIDE_LASSO_MESSAGE):
-                frame = FrameInput(sketch=sheet_frame, source=SketchSource.WEBCAM, rotation=0)
+            # Codex routes circles and clicks to part requests. Other guides retain their explicit lasso refusal.
+            controller.set_generation_paused(True)
+            frame = FrameInput(sketch=sheet_frame, source=SketchSource.WEBCAM, rotation=0)
+            if status.guided_focus:
                 controller.reveal_in_lasso(frame, points=LOWER_LASSO, experiment="p1", drawing_number=1)
+                controller.show_next_at(frame, x=250, y=300, experiment="p1", drawing_number=1)
+            else:
+                with pytest.raises(InvalidLassoError, match=GUIDE_LASSO_MESSAGE):
+                    controller.reveal_in_lasso(frame, points=LOWER_LASSO, experiment="p1", drawing_number=1)
+
             hidden = controller.hide_piece_at(250, 302, experiment="p1", drawing_number=1)
             assert hidden == 1, "Expected the right click to hit the line"
 
@@ -199,6 +204,8 @@ def check_guide_in_app(tmp_path: Path, sheet_frame: np.ndarray) -> Callable[[Gui
             delivered = poll_until(lambda: received.exists() and "Reset Suggestions" in received.read_text())
             text = received.read_text() if delivered else ""
             assert "with a right click" in text and "pressed Suggest" in text, "The guide did not receive the page events"
+            if status.guided_focus:
+                assert "selected an area" in text, "The circle and click never reached the guide's next turn"
         finally:
             controller.finish_drawing(FrameInput(sketch=sheet_frame, source=SketchSource.WEBCAM, rotation=0))
 

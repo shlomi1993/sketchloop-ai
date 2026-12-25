@@ -678,3 +678,8 @@ def test_guide_mode_uses_guide_view_class_and_omits_pool_fraction() -> None:
     # Progress HTML omits the x/y pool count in guide mode.
     progress_html = describe_candidate_progress(drawing, guided_status)
     assert 'data-ready=""' in progress_html, f"Expected empty data-ready in guide mode, got {progress_html}"
+
+    # A guide that accepts part focus gets the existing click and circle gesture layer as well.
+    _, another, sketch_view, *_ = build_study_drawing_outputs(drawing, replace(guided_status, guided_focus=True))
+    assert set(sketch_view.elem_classes) == {GUIDE_VIEW_CLASS, LASSO_CLASS}, "Codex cannot receive area gestures"
+    assert another.interactive, "Part focus disabled the Suggest button"

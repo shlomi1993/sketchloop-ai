@@ -21,7 +21,7 @@ from typing import Any, ClassVar, Final, Protocol
 from sketchloop.experiments.online_guides.svg import (SUGGESTION_COLORS, GuideError, GuideReply, GuideReplyError,
                                                       GuideSketching, GuideSuggestion, Warp, add_coordinate_grid,
                                                       describe_place, draw_guide_overlay, find_suggestion_at,
-                                                      parse_guide_reply, warp_shapes)
+                                                      parse_guide_reply, warp_region, warp_shapes)
 from sketchloop.experiments.stores import write_json_atomic
 from sketchloop.follow import find_occluders, make_darkness_map
 from sketchloop.guide import Guide, GuideFactory, GuideStatus
@@ -335,7 +335,8 @@ class OnlineGuide(Guide):
         raster = suggestion.raster
         if raster is not None and warp is not None:
             raster = cv2.warpAffine(raster, warp, (self._width, self._height), borderValue=0)
-        return replace(suggestion, shapes=warp_shapes(suggestion.shapes, warp), raster=raster)
+        return replace(suggestion, shapes=warp_shapes(suggestion.shapes, warp), raster=raster,
+                       region=warp_region(suggestion.region, warp))
 
     def _end_suggestion(self, suggestion_id: str, reason: str, by: str) -> None:
         """
@@ -510,6 +511,12 @@ class OnlineGuide(Guide):
                          + " | ".join(carried_notes))
         return "\n".join(lines)
 
+    def _is_turn_current(self) -> bool:
+        """
+        Permit the transport call unless a provider implements superseded-request detection.
+        """
+        return True
+
     def _ask(self, image: np.ndarray, text: str) -> dict[str, object]:
         """
         Send one turn, starting a session first, or a fresh one once this one took its share of turns.
@@ -552,6 +559,9 @@ class OnlineGuide(Guide):
         with self._condition:
             if self._closed:
                 raise GuideError(f"The {self.name} guide is closed.")
+
+            if not self._is_turn_current():
+                raise GuideError(f"The {self.name} turn was superseded by a newer request.")
 
             self._session_turns += 1
         return process.ask(content, self.timeout_seconds)
@@ -617,6 +627,8 @@ class OnlineGuide(Guide):
             }
             if suggestion.image is not None:
                 self._log["suggestions"][suggestion_id]["image"] = suggestion.image
+            if suggestion.region is not None:
+                self._log["suggestions"][suggestion_id]["region"] = [list(point) for point in suggestion.region]
         return held
 
     def _write_log_file(self) -> None:
@@ -784,6 +796,9 @@ class OnlineGuide(Guide):
                                                  warps.get(turn, np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)))
                      for turn, reference in references.items()}
             with self._condition:
+                if self._newest_version != tracked_version:
+                    continue
+
                 kept = {turn: warp for turn, warp in found.items() if warp is not None and turn in self._reference_maps}
                 self._warps.update(kept)
 

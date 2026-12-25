@@ -78,6 +78,7 @@ class GuideSuggestion:
     shown_at: float = 0.0  # Guide seconds when it appeared
     raster: np.ndarray | None = None  # Canvas-sized alpha mask of generated pencil strokes, or None for vectors
     image: str | None = None  # Generated image reference, kept apart from the vector strokes
+    region: tuple[tuple[int, int], ...] | None = None  # Source-frame polygon limiting this suggestion to one part
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -293,6 +294,28 @@ def read_shape(shape: object, width: int, height: int) -> list[GuideShape]:
     return [clipped for clipped in (clip_line(line, width, height) for line in finite) if clipped is not None]
 
 
+def read_region(box: object, width: int, height: int) -> tuple[tuple[int, int], ...]:
+    """
+    Validate a model's local part box and return its four corners.
+
+    Args:
+        box (object): Inclusive left, top, right, and bottom pixel coordinates from the reply.
+        width (int): Paper width in pixels.
+        height (int): Paper height in pixels.
+
+    Returns:
+        tuple[tuple[int, int], ...]: The part's polygon in source-frame paper pixels.
+    """
+    if not isinstance(box, list) or len(box) != 4 or any(isinstance(value, bool) for value in box):
+        raise ValueError("region must be [left, top, right, bottom]")
+
+    left, top, right, bottom = (round(read_number(value)) for value in box)
+    if not (0 <= left < right < width and 0 <= top < bottom < height):
+        raise ValueError("region must enclose a part inside the paper")
+
+    return ((left, top), (right, top), (right, bottom), (left, bottom))
+
+
 def parse_guide_reply(text: str, width: int, height: int,
                       read_image: Callable[[str], np.ndarray] | None = None) -> GuideReply:
     """
@@ -336,6 +359,12 @@ def parse_guide_reply(text: str, width: int, height: int,
         if not isinstance(item, dict) or "id" not in item:
             continue
 
+        try:
+            region = read_region(item["region"], width, height) if item.get("region") is not None else None
+        except (TypeError, ValueError):
+            refused.append(f"The app refused {item['id']}: region must enclose a part inside the paper.")
+            continue
+
         raw_shapes = item.get("shapes") or []
         if not isinstance(raw_shapes, list):
             raise GuideReplyError("Suggestion shapes must be a list.")
@@ -357,7 +386,7 @@ def parse_guide_reply(text: str, width: int, height: int,
 
         if shapes or raster is not None:
             show.append(GuideSuggestion(id=str(item["id"]), label=str(item.get("label", "")), shapes=shapes,
-                                        raster=raster, image=image if raster is not None else None))
+                                        raster=raster, image=image if raster is not None else None, region=region))
     return GuideReply(sketching=sketching, note=str(data.get("note", "")), remove=remove, show=tuple(show),
                       refused=tuple(refused))
 
@@ -374,6 +403,17 @@ def warp_shapes(shapes: Sequence[GuideShape], warp: Warp | None) -> tuple[GuideS
         points = np.array(shape.polyline, dtype=np.float64) @ warp[:, :2].T.astype(np.float64) + warp[:, 2]
         mapped.append(GuideShape(polyline=tuple((round(x), round(y)) for x, y in points)))
     return tuple(mapped)
+
+
+def warp_region(region: tuple[tuple[int, int], ...] | None, warp: Warp | None) -> tuple[tuple[int, int], ...] | None:
+    """
+    Move a part polygon through the same affine map as its strokes, leaving an absent region or map unchanged.
+    """
+    if region is None or warp is None:
+        return region
+
+    points = np.array(region, dtype=np.float64) @ warp[:, :2].T + warp[:, 2]
+    return tuple((round(x), round(y)) for x, y in points)
 
 
 def draw_shapes(image: np.ndarray, shapes: Sequence[GuideShape], color: tuple[int, ...], thickness: int) -> None:

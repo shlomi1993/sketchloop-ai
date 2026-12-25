@@ -75,14 +75,31 @@ def distance_to_mask(mask: np.ndarray) -> np.ndarray:
     return cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_L2, 5)
 
 
-def extract_ink_masks(normalized: np.ndarray) -> InkMasks:
+def extract_ink_masks(normalized: np.ndarray, *, original: np.ndarray | None = None) -> InkMasks:
     """
     Extract darkness, occluders, sharp source ink, and paper mask once from a shading-flattened canvas.
+
+    Args:
+        normalized (np.ndarray): Shading-flattened grayscale paper.
+        original (np.ndarray | None, optional): Unflattened frame for hand detection. Defaults to None.
+
+    Returns:
+        InkMasks: Shared per-frame masks, with the original hand interior retained when available.
     """
     # Compute the 31x31 paper estimate and occluder mask once per frame so callers never repeat them.
     paper = cv2.medianBlur(normalized, 31).astype(np.int16)
     darkness = np.clip(paper - normalized.astype(np.int16), 0, 255).astype(np.uint8)
-    occluders = find_occluders(normalized)
+
+    # Filled white borders must not make the darker paper itself look like a hand.
+    source = normalized if original is None else np.minimum(original, np.percentile(original, 80)).astype(np.uint8)
+    occluders = find_occluders(source)
+
+    # Flattening whitens a hand's interior, so detect it on the original frame and fill its enclosed interior.
+    if original is not None and np.any(occluders):
+        filled = occluders.astype(np.uint8)
+        contours, _ = cv2.findContours(filled, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(filled, contours, -1, 1, cv2.FILLED)
+        occluders = filled > 0
     raw_ink = darkness >= 12
     source_ink = filter_components(raw_ink & ~occluders, MIN_STROKE_COMPONENT_PIXELS)
     return InkMasks(darkness=darkness, occluders=occluders, source_ink=source_ink, paper_ink=raw_ink | occluders)
@@ -104,12 +121,21 @@ def measure_stroke_distance(image: np.ndarray, source_ink: np.ndarray, percentil
 
 
 def find_drawing_ink(canvas: np.ndarray, *, include_small_parts: bool = False,
-                     source_ink: np.ndarray | None = None) -> np.ndarray:
+                     source_ink: np.ndarray | None = None, original: np.ndarray | None = None) -> np.ndarray:
     """
     Mask the drawing's significant strokes, leaving out page edges, specks, and parts under 5% of the largest one.
+
+    Args:
+        canvas (np.ndarray): Shading-flattened grayscale paper.
+        include_small_parts (bool, optional): Keep all parts of at least 12 pixels. Defaults to False.
+        source_ink (np.ndarray | None, optional): Already extracted source mask. Defaults to None.
+        original (np.ndarray | None, optional): Unflattened frame for occluders when extracting a mask. Defaults to None.
+
+    Returns:
+        np.ndarray: Boolean mask of drawing anchors outside occluders.
     """
     # Exclude page edges and specks from live tracking, retaining significant parts of the actual drawing.
-    sharp_ink = source_ink if source_ink is not None else find_source_ink(canvas)
+    sharp_ink = source_ink if source_ink is not None else extract_ink_masks(canvas, original=original).source_ink
     count, labels, stats, _ = cv2.connectedComponentsWithStats(sharp_ink.astype(np.uint8))
     height, width = canvas.shape
     parts = []
@@ -127,10 +153,19 @@ def find_drawing_ink(canvas: np.ndarray, *, include_small_parts: bool = False,
 
 
 def measure_tracking_distance(reference: np.ndarray, current: np.ndarray, warp: np.ndarray,
-                              percentile: float = 90) -> float:
+                              percentile: float = 90, *, ignored: np.ndarray | None = None) -> float:
     """
-    Return the p90 distance from the placement frame's drawing ink, warped, to the current ink, or infinity when the warp
-    distorts or the drawing is mostly off the page.
+    Return a source-to-current ink distance, or infinity when the pose or visible evidence is insufficient.
+
+    Args:
+        reference (np.ndarray): Source-frame drawing ink.
+        current (np.ndarray): Current drawing ink.
+        warp (np.ndarray): Affine source-to-current map.
+        percentile (float, optional): Source-ink distance percentile. Defaults to 90.
+        ignored (np.ndarray | None, optional): Current-frame occluders excluded from the evidence. Defaults to None.
+
+    Returns:
+        float: Distance in pixels at the requested percentile, or infinity for an unsupported pose.
     """
     # Reject distortion and partial off-page matches before checking the original drawing's ink against this frame.
     if not is_plausible_warp(warp, 1.12):
@@ -141,6 +176,12 @@ def measure_tracking_distance(reference: np.ndarray, current: np.ndarray, warp: 
     expected_pixels = np.count_nonzero(reference) * determinant
     if expected_pixels < 30 or np.count_nonzero(current) < 30 or np.count_nonzero(transformed) < expected_pixels * 0.85:
         return float("inf")
+
+    # Hands are unavailable evidence, rather than evidence that the source strokes moved or disappeared.
+    if ignored is not None:
+        transformed &= ~ignored
+        if np.count_nonzero(transformed) < 30:
+            return float("inf")
 
     distances = distance_to_mask(current)
     return float(np.percentile(distances[transformed], percentile))
